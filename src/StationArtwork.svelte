@@ -1,6 +1,7 @@
 <script lang="ts">
   let {
     src,
+    fallbackSrc,
     alt,
     fallbackLabel,
     imageClass,
@@ -9,6 +10,7 @@
     onImageError,
   }: {
     src?: string | null;
+    fallbackSrc?: string | null;
     alt: string;
     fallbackLabel: string;
     imageClass: string;
@@ -29,16 +31,23 @@
     }
   }
 
-  const imageUrl = $derived(imageSource(src));
-  let failed = $state(false);
-  $effect(() => {
-    src;
-    failed = false;
-  });
+  const primary = $derived(imageSource(src));
+  const fallback = $derived(imageSource(fallbackSrc));
+  let failed = $state<string | null>(null);
+  let failedFallback = $state<string | null>(null);
+  $effect(() => { primary; failed = null; });
+  $effect(() => { fallback; failedFallback = null; });
+  const imageUrl = $derived(primary && failed !== primary ? primary :
+    fallback && fallback !== primary && failedFallback !== fallback ? fallback : null);
 </script>
 
-{#if imageUrl && !failed}
-  <img class={imageClass} src={imageUrl} {alt} onerror={() => { failed = true; onImageError?.(); }} />
+{#if imageUrl}
+  {@const displayed = imageUrl}
+  {@const isPrimary = displayed === primary}
+  {#key displayed}<img class={imageClass} src={displayed} alt={isPrimary ? alt : ""} referrerpolicy="no-referrer" onerror={() => {
+    if (isPrimary && displayed === primary) { failed = displayed; onImageError?.(); }
+    else if (!isPrimary && displayed === fallback) failedFallback = displayed;
+  }} />{/key}
 {:else}
   <div class={placeholderClass} role="img" aria-label={fallbackLabel}>{symbol}</div>
 {/if}

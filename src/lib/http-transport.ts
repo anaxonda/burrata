@@ -1,3 +1,4 @@
+import type { GuestRadioFavorite } from "./guest-radio";
 import { WEB_EMPTY_RESULTS, supportsOnWeb, toolFor } from "./http-commands";
 import { SHARED_ONLY_TOOLS } from "./shared-tools";
 import { withDeadline } from "./deadline";
@@ -196,6 +197,18 @@ export class HttpTransport implements Transport {
   /** Whether another tab's `storage` event changed this guest's likes. */
   isGuestLikeKey(key: string | null): boolean {
     return Boolean(this.guestPersonal?.isLikeKey(key));
+  }
+
+  guestRadioFavorites(): GuestRadioFavorite[] {
+    return this.guestPersonal?.radioFavorites() ?? [];
+  }
+
+  setGuestRadioFavorite(station: GuestRadioFavorite, saved: boolean): boolean {
+    return this.guestPersonal?.setRadioFavorite(station, saved) ?? false;
+  }
+
+  isGuestRadioFavoriteKey(key: string | null): boolean {
+    return this.guestPersonal?.isRadioFavoriteKey(key) ?? false;
   }
 
   /** The plays this browser keeps for the guest, shown or not; null for anyone else. */

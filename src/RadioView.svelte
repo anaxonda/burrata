@@ -22,7 +22,7 @@
   import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
   import StationLogo from "./StationLogo.svelte";
   import StationSearch, { type StationSearchState } from "./StationSearch.svelte";
-  import { directStationLogo } from "./lib/radio-station-art";
+  import { directStationLogo, resolveStationLogo, type StationLogoLookup } from "./lib/radio-station-art";
   import { isPhone } from "./lib/phone.svelte";
   import { radioSecondary } from "./lib/phone-list";
   import ActionSheet from "./ActionSheet.svelte";
@@ -63,9 +63,12 @@
       playingTrack?: Track | null; bufferingTrack?: Track | null;
       playingTrackId?: string; bufferingTrackId?: string; paused?: boolean;
       favoriteTrackIds?: string[];
-      /** A guest: stations come from the public directory only. Nothing of the host's (its stations, listening history,
-          recognition, playlists) is asked for, shown or changed. */
-      directory?: { canSearch?: boolean; search: StationSearchState; onSearch: (search: StationSearchState) => void; onOpen: (station: RadioStation) => void };
+      /** A guest can use the public directory and stations explicitly shared with them. */
+      directory?: {
+        canSearch?: boolean; search: StationSearchState; onSearch: (search: StationSearchState) => void;
+        onOpen: (station: RadioStation) => void; resolveLogo?: StationLogoLookup;
+        favorites?: { stations: RadioStation[]; show: boolean; onShow: (show: boolean) => void; onToggle: (station: RadioStation) => void };
+      };
       /** Phone: Back and page options share the station heading; there is no bar above it. */
       mobileBack?: import("svelte").Snippet; mobileOptions?: import("svelte").Snippet;
     } = $props();
@@ -270,7 +273,7 @@
   let identificationClock = $state(Date.now());
   onMount(() => { const timer = setInterval(() => identificationClock = Date.now(), 60_000); return () => clearInterval(timer); });
   const recentLastIdentified = $derived(lastIdentifiedMetadata && showLastIdentification(lastIdentifiedMetadata.observedAt, identificationClock, playingStationId === selectedStationId) ? lastIdentifiedMetadata : null);
-  const displayedNowPlaying = $derived(currentAudioMetadata ?? metadata?.nowPlaying ?? recentLastIdentified);
+  const displayedNowPlaying = $derived(currentAudioMetadata ?? (directory ? null : metadata?.nowPlaying ?? recentLastIdentified));
   const showingLastIdentified = $derived(!currentAudioMetadata && !metadata?.nowPlaying && Boolean(displayedNowPlaying));
   const lastIdentifiedAge = $derived(showingLastIdentified ? identifiedAgoLabel(displayedNowPlaying?.observedAt, identificationClock) : "");
   let stationMoreMenu = $state<{ x: number; y: number } | null>(null);
@@ -290,9 +293,29 @@
   const selectedStationWebsite = $derived(selectedStation?.homepageUrl || (["main", "mellow", "rock", "global"].includes(selectedStation?.id ?? "") ? selectedStation?.sourceUrl : "") || "");
   const originalStationFavicon = $derived(directStationLogo(selectedStation?.faviconUrl || selectedStation?.favicon));
   const artworkIdentity = $derived(selectedStation ? JSON.stringify([selectedStation.id, selectedStation.streamUrl, originalStationFavicon, selectedStation.homepageUrl]) : "");
+  const logoLookup = $derived(directory?.resolveLogo ?? resolveStationLogo);
+  let guestArtwork = $state.raw<{ identity: string; lookup: StationLogoLookup; url: string } | null>(null);
+  let failedGuestLogo = $state("");
   let recoveredArtwork = $state<Record<string, string>>({});
   const artworkRequests = new Set<string>();
-  const selectedStationFavicon = $derived(recoveredArtwork[artworkIdentity] || originalStationFavicon);
+  const selectedStationFavicon = $derived(directory
+    ? (guestArtwork?.identity === artworkIdentity && guestArtwork.lookup === logoLookup ? guestArtwork.url : null) ||
+      (failedGuestLogo !== artworkIdentity ? originalStationFavicon : "")
+    : recoveredArtwork[artworkIdentity] || originalStationFavicon);
+  $effect(() => {
+    const station = selectedStation, identity = artworkIdentity, lookup = logoLookup;
+    if (!directory || !station || (originalStationFavicon && failedGuestLogo !== identity)) return;
+    let current = true;
+    void lookup(station.id).then(url => {
+      if (current && artworkIdentity === identity && logoLookup === lookup && url) guestArtwork = { identity, lookup, url };
+    });
+    return () => { current = false; };
+  });
+  function stationFaviconFailed(identity: string) {
+    if (identity !== artworkIdentity) return;
+    if (directory) failedGuestLogo = identity;
+    else void recoverStationArtwork();
+  }
   async function recoverStationArtwork() {
     const station = selectedStation;
     const identity = artworkIdentity;
@@ -305,7 +328,7 @@
     } catch { /* Keep the clean placeholder when recovery is unavailable. */ }
   }
   $effect(() => {
-    if (selectedStation && !originalStationFavicon) void recoverStationArtwork();
+    if (!directory && selectedStation && !originalStationFavicon) void recoverStationArtwork();
   });
   let requestedDetailsStationId = "";
   $effect(() => {
@@ -458,7 +481,8 @@
   function contextHistoryTrack(track: Track, event: MouseEvent) { void hydrateHistoryTrack(track).then(canonical => onTrackContext?.(canonical, event)); }
   function infoHistoryTrack(track: Track) { void hydrateHistoryTrack(track).then(canonical => onInfoTrack?.(canonical)); }
   function openArtistForMetadata(item: RadioTrackMetadata) {
-    void hydrateRadioSong(item).then(track => onArtist(track));
+    if (directory) onArtist(trackForMetadata(item));
+    else void hydrateRadioSong(item).then(track => onArtist(track));
   }
   $effect(() => {
     const items = visibleHistory.slice(historyPage * historyPageSize, (historyPage + 1) * historyPageSize);
@@ -663,8 +687,9 @@
     <div class="station-identity">
     {#if !selectedStation}{@render mobileBack?.()}{/if}
     {#if selectedStation}
+      {@const identity = artworkIdentity}
       {#key `${selectedStation.id}:${selectedStationFavicon}`}
-        <StationArtwork src={selectedStationFavicon} onImageError={() => void recoverStationArtwork()} alt="" fallbackLabel={`${selectedStation.name} station artwork`} imageClass="station-favicon" placeholderClass="station-art-placeholder" />
+        <StationArtwork src={selectedStationFavicon} onImageError={() => stationFaviconFailed(identity)} alt="" fallbackLabel={`${selectedStation.name} station artwork`} imageClass="station-favicon" placeholderClass="station-art-placeholder" />
       {/key}
     {/if}
     <div class="station-copy"><p class="eyebrow">LIVE RADIO</p><h1>{selectedStation?.name ?? "Radio"}</h1>{#if !directory || selectedStation}<p>{selectedStation?.description || (selectedStation?.country ? `Live internet radio from ${selectedStation.country}.` : "Live internet radio stream.")}</p>{/if}</div>{#if mobileOptions}<span class="station-page-options">{@render mobileOptions()}</span>{/if}</div><div class="heading-actions">{#if selectedStationWebsite}<a href={selectedStationWebsite} target="_blank" rel="noreferrer">Station website ↗︎</a>{/if}</div></header>
@@ -674,7 +699,7 @@
       <EntityCard class="station-card" layout={isPhone() ? "list" : "grid"} title={station.name} subtitle={station.country || ""} icon="♫"
         meta={[station.codec, (station.bitrateKbps ?? station.bitrate) ? `${station.bitrateKbps ?? station.bitrate} kbps` : ""].filter(Boolean).join(" · ") || (playingStationId === station.id ? "Playing" : "Live stream")}
         active={(directory ? playingStationId : selectedStationId) === station.id} onOpen={() => void chooseStation(station)} onPlay={isPhone() ? undefined : () => playFromCard(station)} playLabel={`Play ${station.name}`}>
-        {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl || station.favicon} name={station.name} recover={true} />{/snippet}
+        {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl || station.favicon} name={station.name} lookup={logoLookup} />{/snippet}
       </EntityCard>
       {#if !directory && removable(station)}<button class="danger" aria-label={`Remove ${station.name}`} onclick={() => void removeStation(station)}>Remove</button>{/if}
     {/each}
@@ -682,10 +707,22 @@
   {#if directory}
     {#if !selectedStation}
       {@const shared = stations.filter(s => s.id.startsWith("shared:"))}
-      {#if shared.length}{@render stationCards(shared)}{/if}
-      {#if directory.canSearch !== false}
-      <StationSearch initial={directory.search} onFound={directory.onSearch} results={stationCards} />
-      {#if !shared.length && !directory.search.found}<p class="radio-empty">Search for a station to start listening.</p>{/if}
+      {#if directory.favorites}
+        <div class="radio-directory-options" role="group" aria-label="Radio station views">
+          <button type="button" aria-pressed={!directory.favorites.show} onclick={() => directory?.favorites?.onShow(false)}>Browse stations</button>
+          <button type="button" aria-pressed={directory.favorites.show} onclick={() => directory?.favorites?.onShow(true)}>Radio favorites</button>
+        </div>
+      {/if}
+      {#if directory.favorites?.show}
+        {#if directory.favorites.stations.length}
+          {@render stationCards(directory.favorites.stations)}
+        {:else}<p class="radio-empty" role="status">No favorite stations available. Open a station to add it to Radio favorites.</p>{/if}
+      {:else}
+        {#if shared.length}{@render stationCards(shared)}{/if}
+        {#if directory.canSearch !== false}
+          <StationSearch initial={directory.search} onFound={directory.onSearch} results={stationCards} />
+          {#if !shared.length && !directory.search.found}<p class="radio-empty">Search for a station to start listening.</p>{/if}
+        {/if}
       {/if}
     {/if}
   {:else if stations.length && !requestedStationId}<ListHeader dock bind:value={stationFilter} ariaLabel="Filter stations" listName="stations" />{@render stationCards(stations.filter(station => matchesListFilter(stationFilter, station.name, station.country, station.description)))}{/if}
@@ -697,6 +734,13 @@
         <p class="station-details">{[selectedStation.country, selectedStation.language, stationTags(selectedStation).join(" · "), selectedStation.codec, (selectedStation.bitrateKbps ?? selectedStation.bitrate) ? `${selectedStation.bitrateKbps ?? selectedStation.bitrate} kbps` : ""].filter(Boolean).join(" · ")}</p>
       {/if}
       <CollectionActions class="station-actions" name={selectedStation.name} playTitle="Play station" onPlay={() => onPlayStation(selectedStation)} onPause={playingStationId === selectedStation.id ? onPausePlayback : undefined} moreLabel={`More actions for ${selectedStation.name}`} onMore={directory ? undefined : (button) => { const rect = button.getBoundingClientRect(); stationMoreMenu = stationMoreMenu ? null : { x: rect.left, y: rect.bottom + 4 }; }} />
+      {#if directory?.favorites}
+        {@const station = selectedStation}
+        {@const saved = directory.favorites.stations.some(favorite => favorite.id === station.id)}
+        <button type="button" class="station-favorite" aria-pressed={saved} aria-label={saved ? `Remove ${station.name} from Radio favorites` : `Add ${station.name} to Radio favorites`} onclick={() => directory?.favorites?.onToggle(station)}>
+          <HeartIcon filled={saved} />{saved ? "Favorited station" : "Favorite station"}
+        </button>
+      {/if}
       {#if stationMoreMenu}{@const station = selectedStation}<ActionSheet class="station-more-menu" label={`Actions for ${station.name}`} title={station.name} anchor={stationMoreMenu} closeLabel="Close station actions" onClose={() => stationMoreMenu = null}
         groups={buildActionGroups("station", {
           play: () => onPlayStation(station),
@@ -714,9 +758,11 @@
         {@const song = trackForMetadata(item)}
         {@const liked = pendingHistoryFavorites.get(radioIdentityKey(item)) ?? isFavorite(song)}
         <div class="radio-track-card">
-          <StationArtwork src={item.artworkUrl} alt={`Album artwork for ${item.title}`} fallbackLabel={`No artwork available for ${item.title}`} imageClass="" placeholderClass="art-placeholder" />
+          {#key radioIdentityKey(item)}
+            <StationArtwork src={item.artworkUrl} fallbackSrc={directory ? selectedStationFavicon : null} alt={`Album artwork for ${item.title}`} fallbackLabel={`No artwork available for ${item.title}`} imageClass="" placeholderClass="art-placeholder" />
+          {/key}
           <div class="radio-track-copy">
-            {#if onFavoriteTrack}
+            {#if !directory && onFavoriteTrack}
               <button class="icon-button radio-heart" aria-label={liked ? `Remove ${item.title} from favorites` : `Add ${item.title} to favorites`} aria-pressed={liked} onclick={() => favoriteHistoryTrack(song, item)}><HeartIcon filled={liked} /></button>
             {/if}
             <h2>{item.title}</h2><button class="artist-link" aria-label={`Search artist information for ${item.artist}`} onclick={() => openArtistForMetadata(item)}>{item.artist}</button>{#if item.album}<p>{item.album}{item.year ? ` · ${item.year}` : ""}</p>{/if}</div>
@@ -753,6 +799,11 @@
 
 <style>
   .radio-heart { float: right; }
+  .radio-directory-options { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+  .radio-directory-options button, .station-favorite { min-height: 44px; }
+  .radio-directory-options button[aria-pressed="true"], .station-favorite[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+  .station-favorite { display: inline-flex; gap: 8px; align-items: center; }
+  .station-favorite :global(svg) { width: 16px; height: 16px; }
   .radio-page{box-sizing:border-box;flex:1 1 auto;min-height:0;min-width:0;width:100%;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;overflow-wrap:anywhere;margin:0;--radio-inset:clamp(16px,2%,32px);padding:var(--radio-inset);color:var(--text);container-type:inline-size}.page-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:24px}.page-heading h1{margin:3px 0;font-size:clamp(24px,4vw,34px)}.page-heading p:not(.eyebrow){margin:5px 0;color:var(--muted)}.heading-actions{display:flex;align-items:center;gap:12px}.heading-actions>a{color:var(--accent);font-size:13px}.eyebrow{margin:0;color:var(--muted);font-size:10px;font-weight:650;letter-spacing:.12em}.stations{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(var(--grid-card-min,190px),100%),1fr));gap:1rem}
   :global(.app-shell.phone) .stations{grid-template-columns:minmax(0,1fr);gap:0}.radio-now-playing,.history{margin-top:26px;padding:18px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}.station-details{margin:7px 0;color:var(--muted);font-size:12px;line-height:1.5}.radio-now-playing :global(.station-actions){margin:10px 0}.radio-track-card{display:grid;grid-template-columns:128px minmax(0,1fr);gap:18px;align-items:center;margin-top:12px}.radio-track-card :global(img),:global(.art-placeholder){width:128px;aspect-ratio:1;object-fit:cover;border-radius:9px;background:var(--raised)}:global(.art-placeholder){display:grid;place-items:center;color:var(--muted);font-size:44px}.radio-track-copy{min-width:0}.radio-track-copy h2{margin:0 0 6px;font-size:22px}.radio-track-copy p{margin:8px 0;color:var(--muted);font-size:13px}.artist-link{border:0;padding:0;background:transparent;color:var(--accent);text-align:left;font-size:16px;text-decoration:underline}.radio-empty{color:var(--muted);font-size:12px;line-height:1.5}.history h2{margin:0 0 9px;font-size:15px}.history h2 small{color:var(--muted);font-weight:400}.error{padding:12px;border:1px solid #a44;border-radius:8px;color:#ff9c9c}@media(max-width:560px){.page-heading{display:block}.heading-actions{margin-top:10px;flex-wrap:wrap}.radio-track-card{grid-template-columns:88px minmax(0,1fr);gap:12px}.radio-track-card :global(img),:global(.art-placeholder){width:88px}.radio-track-copy h2{font-size:18px}.radio-now-playing,.history{padding:13px}}
   /* The guest's search on the page: as wide as in the Add station dialog. */

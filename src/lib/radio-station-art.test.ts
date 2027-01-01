@@ -3,7 +3,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 const call = vi.fn();
 vi.mock("./api", () => ({ call: (...args: unknown[]) => call(...args) }));
 
-import { directStationLogo, radioCover, resetStationLogoCache, resolveStationLogo } from "./radio-station-art";
+import { createStationLogoResolver, directStationLogo, radioCover, resetStationLogoCache, resolveStationLogo } from "./radio-station-art";
 
 beforeEach(() => { call.mockReset(); resetStationLogoCache(); });
 
@@ -53,4 +53,19 @@ describe("resolved station logos", () => {
     release(null);
     expect(await slow).toBeNull();
   });
+
+  it("discards work from revoked guest access and keeps station art within its resolver", async () => {
+    const image = "data:image/png;base64,AA", later = "data:image/png;base64,BB";
+    const grant = new AbortController();
+    let finishFirst!: (image: string) => void;
+    const first = createStationLogoResolver(() => new Promise(resolve => { finishFirst = resolve; }), grant.signal);
+    const pending = first.resolve("shared:main");
+    grant.abort();
+    const next = createStationLogoResolver(vi.fn().mockResolvedValue(later), new AbortController().signal);
+    finishFirst(image);
+    expect(await pending).toBeNull();
+    expect(await first.resolve("shared:main")).toBeNull();
+    expect(await next.resolve("shared:main")).toBe(later);
+  });
+
 });
