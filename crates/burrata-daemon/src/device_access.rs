@@ -253,6 +253,9 @@ pub fn gate(perms: &DevicePermissions, spec: &CommandSpec) -> Result<(), Command
     if has(Effect::Destructive) && !perms.delete {
         return Err(denied(name, "Deleting"));
     }
+    if has(Effect::Playback) && !perms.control_here() {
+        return Err(denied(name, "Playback"));
+    }
     match spec.scope {
         Scope::Read => {
             if crate::party::is_library_read_tool(name) && perms.shared.library.mode == Reach::None
@@ -261,6 +264,17 @@ pub fn gate(perms: &DevicePermissions, spec: &CommandSpec) -> Result<(), Command
             }
         }
         Scope::Control => {
+            // Deletion-class playlist changes still use the remote deletion policy.
+            if !perms.edits_library()
+                && (crate::guest_access::playlist_write(name)
+                    || matches!(
+                        name,
+                        "create_collection" | "rename_collection" | "add_to_collection"
+                    ))
+                && crate::remote::classify(spec) != crate::remote::Class::Deletion
+            {
+                return Err(denied(name, "Edit playlists"));
+            }
             if !(perms.control_here() || perms.edits_library()) {
                 return Err(denied(name, "Playback or Library editing"));
             }
@@ -368,12 +382,53 @@ mod tests {
     }
 
     #[test]
+    fn playback_and_ordinary_playlist_writes_require_their_own_switches() {
+        let mut editing = base();
+        editing.shared.edit_playlists = PlaylistAccess::all();
+        editing.settings = true;
+        let mut playing = base();
+        playing.shared.playback = PlaybackAccess::Full;
+        playing.settings = true;
+
+        for name in [
+            "playback_command",
+            "set_pause_after",
+            "measure_output_delay",
+        ] {
+            assert!(gate(&editing, spec(name)).is_err(), "{name}");
+            assert!(gate(&playing, spec(name)).is_ok(), "{name}");
+        }
+        for name in [
+            "create_playlist",
+            "add_tracks_to_playlist",
+            "append_playlist_entries",
+            "move_playlist_entry",
+            "create_collection",
+            "rename_collection",
+            "add_to_collection",
+        ] {
+            assert!(gate(&editing, spec(name)).is_ok(), "{name}");
+            assert!(gate(&playing, spec(name)).is_err(), "{name}");
+        }
+
+        // A retained legacy Queue value must not supply full playback access.
+        editing.shared.playback = PlaybackAccess::Queue;
+        for name in ["queue_tracks", "playback_command", "set_pause_after"] {
+            assert!(gate(&editing, spec(name)).is_err(), "{name}");
+        }
+
+        // Removing occurrences remains subject to the remote deletion policy,
+        // rather than gaining a new requirement in this switch gate.
+        assert!(gate(&playing, spec("remove_playlist_entries")).is_ok());
+    }
+
+    #[test]
     fn every_switch_gates_exactly_its_tools() {
         let library_only = base();
         assert!(gate(&library_only, spec("list_playlists")).is_ok());
         // Library off hides the library reads.
         assert!(gate(&DevicePermissions::default(), spec("list_tracks")).is_err());
-        // Playback: control tools need Control playback here or playlist editing.
+        // Playback effects need Control playback here.
         assert!(gate(&library_only, spec("pause_playback")).is_err());
         let mut playing = base();
         playing.shared.playback = PlaybackAccess::Full;

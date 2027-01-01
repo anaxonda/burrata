@@ -311,6 +311,97 @@ async fn tiers_limit_what_a_device_token_can_call() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn paired_playback_and_playlist_editing_are_independent() {
+    use burrata_daemon::{
+        device_access::DevicePermissions,
+        guest_access::{PlaybackAccess, PlaylistAccess},
+    };
+
+    let net = net(false).await;
+    let (device, token) = net
+        .daemon
+        .devices
+        .create("phone-switches", Tier::Control)
+        .unwrap();
+    let playback_calls = [
+        ("playback_command", json!({"command":{"action":"pause"}})),
+        ("set_pause_after", json!({"target":"clear"})),
+    ];
+
+    for (playback, edits) in [
+        (PlaybackAccess::None, true),
+        (PlaybackAccess::Queue, true),
+        (PlaybackAccess::Full, false),
+        (PlaybackAccess::Full, true),
+    ] {
+        let mut permissions = DevicePermissions::default();
+        permissions.shared.playback = playback;
+        if edits {
+            permissions.shared.edit_playlists = PlaylistAccess::all();
+        }
+        net.daemon
+            .devices
+            .set_permissions(&device.id, permissions)
+            .unwrap();
+
+        let tools = net.tool_names(&token).await;
+        let capabilities = net
+            .call(&token, "get_capabilities", json!({}))
+            .await
+            .unwrap();
+        let capability_tools = capabilities["tools"].as_array().unwrap();
+        let is_visible = |name: &str, expected: bool| {
+            assert_eq!(tools.iter().any(|tool| tool == name), expected, "{name}");
+            assert_eq!(
+                capability_tools.iter().any(|tool| tool["name"] == name),
+                expected,
+                "{name}"
+            );
+        };
+        let full = playback == PlaybackAccess::Full;
+        for (name, arguments) in &playback_calls {
+            is_visible(name, full);
+            let error = net.call(&token, name, arguments.clone()).await.unwrap_err();
+            // An allowed call reaches the no-speakers daemon, which cannot play.
+            assert_eq!(
+                error,
+                if full {
+                    "UNSUPPORTED"
+                } else {
+                    "TOKEN_SCOPE_DENIED"
+                },
+                "{name}"
+            );
+        }
+        for name in [
+            "add_tracks_to_playlist",
+            "append_playlist_entries",
+            "move_playlist_entry",
+            "rename_collection",
+            "add_to_collection",
+        ] {
+            is_visible(name, edits);
+        }
+        for name in ["create_playlist", "create_collection"] {
+            is_visible(name, edits);
+            let created = net
+                .call(
+                    &token,
+                    name,
+                    json!({"name":format!("Playlist fixture {name} {playback:?}")}),
+                )
+                .await;
+            if edits {
+                assert!(created.is_ok(), "{name}: {created:?}");
+            } else {
+                assert_eq!(created.unwrap_err(), "TOKEN_SCOPE_DENIED", "{name}");
+            }
+        }
+    }
+    net.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn remote_manage_is_off_unless_configured() {
     let net = net(false).await;
     let manage = net.mint("manage-device", Tier::Manage);
