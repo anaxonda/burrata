@@ -184,7 +184,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04]
+        os: ["${{ github.event_name == 'workflow_dispatch' && github.ref_name == 'codex/integration-69-resume-test' && inputs.test_filter == 'a_pending_stop_notice_cannot_overtake_named_resume' && 'windows-2022' || 'ubuntu-22.04' }}"]
     steps: &checks_steps
       - uses: actions/checkout@v7
         with:
@@ -397,7 +397,7 @@ jobs:
           if-no-files-found: warn
       - name: Run focused native tests
         if: inputs.test_filter
-        timeout-minutes: 20
+        timeout-minutes: ${{ runner.os == 'Windows' && 45 || 20 }}
         shell: bash
         env:
           TEST_FILTER: ${{ inputs.test_filter }}
@@ -426,6 +426,27 @@ jobs:
             targets+=(--package "$package")
           done
           if [[ "$TEST_ALL_TARGETS" != true ]]; then targets+=(--lib); fi
+          if [[ "$RUNNER_OS" == Windows && "$TEST_PACKAGES" == burrata-daemon && "$TEST_ALL_TARGETS" == true && "$TEST_FILTER" == a_pending_stop_notice_cannot_overtake_named_resume ]]; then
+            set -euo pipefail
+            fixture=(--locked -p burrata-daemon --test device_sync --color never)
+            cargo test "${fixture[@]}" --no-run
+            test_tmp="$(mktemp -d "$(cygpath -m "$RUNNER_TEMP")/bt.XXXXXXXX")"
+            test_tmp="$(cygpath -m "$test_tmp")"
+            page=an_exchange_over_the_page_limit_goes_on_by_itself
+            status=0
+            # Run the unmodified pagination test on both temporary volumes
+            # before the separate regression. Every failure stays visible.
+            for root in default job; do
+              echo "Pagination fixture using $root temporary storage"
+              (
+                if [[ "$root" == job ]]; then export TMP="$test_tmp" TEMP="$test_tmp" TMPDIR="$test_tmp"; fi
+                cargo test "${fixture[@]}" "$page" -- --exact --nocapture
+              ) || status=$?
+            done
+            echo "Concurrent stop regression with the previous implementation"
+            TMP="$test_tmp" TEMP="$test_tmp" TMPDIR="$test_tmp" cargo test "${fixture[@]}" "$TEST_FILTER" -- --exact --nocapture || status=$?
+            exit "$status"
+          fi
           cargo test --locked --no-fail-fast "${targets[@]}" "$TEST_FILTER"
       - name: Run requested Vitest files
         if: inputs.vitest_files
