@@ -5922,6 +5922,63 @@ async fn wait_link(server: &Node, id: &str, name: &str) -> (burrata_remote::Remo
     (client, args)
 }
 
+async fn dispatch_wait_request(
+    server: &Node,
+    args: Value,
+) -> Result<Value, burrata_service::CommandError> {
+    let service = &server.daemon.service;
+    burrata_service::catalog::registry()
+        .dispatch(
+            service.as_ref(),
+            &service.idempotency,
+            burrata_service::Request {
+                name: "device_sync_peer".into(),
+                arguments: args,
+                principal: burrata_service::Principal::Full,
+                dry_run: false,
+                idempotency_key: None,
+            },
+        )
+        .await
+}
+
+#[test]
+fn sync_wait_permission_check_yields_and_enforces_control_on_one_thread() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(within(20, async {
+        let server = node("Server", true).await;
+        let store = server.store();
+        // Occupy the sole worker after disabling control. Inline preflight
+        // would return the denial immediately instead of yielding here.
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let worker = tokio::task::spawn_blocking(move || {
+            store
+                .set_json_preference(
+                    burrata_daemon::service::PERMISSIONS_KEY,
+                    &json!({"read":true,"control":false,"manage":true}),
+                )
+                .unwrap();
+            entered.send(()).unwrap();
+            held.recv().unwrap();
+        });
+        started.await.unwrap();
+        let args = json!({"op":"wait","from":"fixture-reader","seen":"previous-process"});
+        let mut request = Box::pin(dispatch_wait_request(&server, args));
+        assert!(futures_util::poll!(&mut request).is_pending());
+        release.send(()).unwrap();
+        worker.await.unwrap();
+        let denied = request.await.unwrap_err();
+        assert_eq!(denied.code, burrata_service::ErrorCode::PermissionDenied);
+        assert_eq!(denied.message, "control permission is disabled");
+        server.daemon.shutdown().await;
+    }));
+}
+
 // Exercise the same handler under the fixture's authenticated caller even
 // after the listener has shut down, or when dropping its future directly.
 async fn dispatch_wait(server: &Node, args: Value) -> Result<Value, burrata_service::CommandError> {
@@ -5939,10 +5996,7 @@ async fn dispatch_wait(server: &Node, args: Value) -> Result<Value, burrata_serv
         local: false,
     };
     CALLER
-        .scope(
-            caller,
-            burrata_service::handlers::call(&server.daemon.service.ctx, "device_sync_peer", args),
-        )
+        .scope(caller, dispatch_wait_request(server, args))
         .await
 }
 

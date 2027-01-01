@@ -108,6 +108,15 @@ pub trait Handler: Send + Sync {
         Ok(())
     }
 
+    /// A host may offload a sync wait's permission read when its only
+    /// executor thread must stay free to observe request cancellation.
+    fn check_sync_wait_permission<'a>(
+        &'a self,
+        spec: &'a CommandSpec,
+    ) -> BoxFuture<'a, Result<(), CommandError>> {
+        Box::pin(async move { self.check_permission(spec) })
+    }
+
     fn call<'a>(
         &'a self,
         spec: &'a CommandSpec,
@@ -349,7 +358,16 @@ impl Registry {
             check_idempotency_key(key)?;
         }
         handler.check_arguments(spec, request.principal, &request.arguments)?;
-        handler.check_permission(spec)?;
+        if spec.name == "device_sync_peer"
+            && request.arguments["op"] == "wait"
+            && tokio::runtime::Handle::try_current().is_ok_and(|handle| {
+                handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::CurrentThread
+            })
+        {
+            handler.check_sync_wait_permission(spec).await?;
+        } else {
+            handler.check_permission(spec)?;
+        }
         if request.dry_run && !spec.dry_run {
             return Err(CommandError::new(
                 ErrorCode::Unsupported,
