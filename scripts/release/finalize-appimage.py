@@ -20,7 +20,7 @@ TOOLS = {
     # the asset digest published by GitHub.
     'linuxdeploy-plugin-appimage.AppImage': (
         'https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage',
-        '31e9f25d8f6169cd27cf443facf36232f95a47dd890b007adcda375cacc1b098'),
+        '04b51931f9c2625c5137e5c583d436908cfcbb83ca675558a0e539d23c1ebe13'),
 }
 
 
