@@ -1,5 +1,5 @@
 //! Bounded, read-only owner-library evidence for the artist Places browser.
-use super::{err, track_entities, Result, Store, Track};
+use super::{apply_hydration_metadata, err, track_entities, Result, Store, Track};
 use rusqlite::params;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -43,7 +43,13 @@ impl Store {
                         'disambiguation', json_extract(payload,'$.disambiguation'),
                         'begin-area', json_extract(payload,'$."begin-area"'),
                         'area', json_extract(payload,'$.area'),
-                        'country', json_extract(payload,'$.country')
+                        'country', json_extract(payload,'$.country'),
+                        'genres', json(CASE WHEN json_type(payload,'$.genres')='array'
+                            AND length(CAST(json_extract(payload,'$.genres') AS BLOB)) <= 8192
+                            THEN json_extract(payload,'$.genres') END),
+                        'tags', json(CASE WHEN json_type(payload,'$.tags')='array'
+                            AND length(CAST(json_extract(payload,'$.tags') AS BLOB)) <= 8192
+                            THEN json_extract(payload,'$.tags') END)
                     ) END
                 FROM provider_cache WHERE namespace='artists.profile.musicbrainz'
                 ORDER BY key LIMIT ?1 OFFSET ?2"#,
@@ -126,12 +132,16 @@ impl Store {
                  SELECT refs.mbid, refs.ref,
                     EXISTS(SELECT 1 FROM library_entity_saves s
                         WHERE s.id=refs.ref AND s.kind='artist' AND s.explicit_saved=1),
-                    (SELECT json_group_array(json(metadata)) FROM (
-                        SELECT c.metadata,c.in_library FROM library_entity_tracks t
-                        JOIN catalog_listings c ON c.id=t.listing_id
+                    (SELECT json_group_array(json_array(json(c.metadata),r.manual_metadata)) FROM (
+                        SELECT t.listing_id FROM library_entity_tracks t
                         WHERE t.entity_id=refs.ref
                         ORDER BY t.position,t.listing_id LIMIT 6
-                     ) WHERE in_library=1 AND length(CAST(metadata AS BLOB))<=16384 AND json_valid(metadata))
+                     ) t
+                        JOIN catalog_listings c ON c.id=t.listing_id
+                        JOIN recordings r ON r.id=c.recording_id
+                        WHERE c.in_library=1
+                          AND length(CAST(c.metadata AS BLOB))<=16384 AND json_valid(c.metadata)
+                          AND length(CAST(r.manual_metadata AS BLOB))<=16384 AND json_valid(r.manual_metadata))
                  FROM refs",
             )
             .map_err(err)?;
@@ -147,10 +157,16 @@ impl Store {
             }
             let raw: String = row.get(3).map_err(err)?;
             let tracks: Vec<Value> = serde_json::from_str(&raw).map_err(err)?;
-            for track in tracks
+            for (track, manual) in tracks
                 .into_iter()
-                .filter_map(|raw| serde_json::from_value::<Track>(raw).ok())
+                .filter_map(|raw| serde_json::from_value::<(Track, String)>(raw).ok())
             {
+                // The projection can still point to the previous credit. Use the
+                // same manual overlay as Library before treating any ID as evidence.
+                let values = (track.favorite, track.disposition.clone(), manual);
+                let Ok((track, _)) = apply_hydration_metadata(track, values) else {
+                    continue;
+                };
                 group.current_track_refs.extend(
                     track_entities(&track)
                         .into_iter()
@@ -173,7 +189,10 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::{artist_links::Decision, library::LibraryEntity};
+    use crate::storage::{
+        artist_links::Decision,
+        library::{LibraryArtistCredit, LibraryEntity},
+    };
     use burrata_core::artist_ref::ArtistRef;
     use serde_json::json;
 
@@ -263,6 +282,60 @@ mod tests {
     }
 
     #[test]
+    fn places_membership_honors_credit_and_artist_edits_before_projection_refresh() {
+        let (_dir, store) = db();
+        let mut track = Track {
+            id: "local:embedded-credit".into(),
+            provider: "local".into(),
+            provider_id: "embedded-credit".into(),
+            artist: "Same name".into(),
+            title: "Fixture recording".into(),
+            provenance: json!({"embeddedIdentifiers":{"musicbrainzArtistId":A}}),
+            ..Default::default()
+        };
+        store.save_track(&track).unwrap();
+        saved_artist(&store, "musicbrainz", C, "Same name");
+        store.refresh_library_entities_if_dirty().unwrap();
+        let wanted = [A.to_owned(), B.to_owned(), C.to_owned()];
+        let members = || {
+            store
+                .musicbrainz_artist_library_membership(&wanted)
+                .unwrap()
+        };
+        let with_embedded_credit = HashSet::from([A.to_owned(), C.to_owned()]);
+        let only_explicit_save = HashSet::from([C.to_owned()]);
+        assert_eq!(members(), with_embedded_credit);
+
+        // The manually entered name could also describe another artist. It
+        // supplies neither the old embedded ID nor a new identity by name.
+        store
+            .update_library_artist_credits(
+                &track.id,
+                vec![LibraryArtistCredit {
+                    name: "Same name".into(),
+                    role: "artist".into(),
+                }],
+            )
+            .unwrap();
+        assert!(store.library_entities_dirty().unwrap());
+        assert_eq!(members(), only_explicit_save);
+        assert!(store.library_entities_dirty().unwrap());
+
+        store
+            .update_library_artist_credits(&track.id, Vec::new())
+            .unwrap();
+        assert_eq!(members(), with_embedded_credit);
+
+        track.artist = "Same Name".into();
+        store.update_track(&track).unwrap();
+        assert_eq!(members(), only_explicit_save);
+        track.artist.clear();
+        assert!(store.update_track(&track).unwrap().artist.is_empty());
+        assert_eq!(members(), only_explicit_save);
+        assert!(store.library_entities_dirty().unwrap());
+    }
+
+    #[test]
     fn places_membership_requires_unambiguous_links_and_respects_unlink() {
         let (_dir, store) = db();
         saved_artist(&store, "spotify", "FixtureArtist", "Same name");
@@ -325,7 +398,8 @@ mod tests {
             .unwrap();
         let profile = json!({
             "id":C,"name":"Independent", "begin-area":{"id":B,"name":"Place"},
-            "area":{"id":A,"name":"Other place"},"biography":"Not a Places field"
+            "area":{"id":A,"name":"Other place"},"biography":"Not a Places field",
+            "tags":[{"name":"folk rock","count":2}], "genres":[{"name":"folk","count":1}]
         });
         store
             .set_provider_cache(namespace, C, &profile, 60)
@@ -343,6 +417,8 @@ mod tests {
         assert_eq!(page.len(), 1);
         assert_eq!(row["begin-area"], profile["begin-area"]);
         assert_eq!(row["area"], profile["area"]);
+        assert_eq!(row["tags"], profile["tags"]);
+        assert_eq!(row["genres"], profile["genres"]);
         assert!(row.get("biography").is_none());
     }
 }

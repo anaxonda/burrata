@@ -26,6 +26,7 @@ struct ArtistsByArea {
     area_mbid: String,
     #[serde(default)]
     relationship: PlaceRelationship,
+    genre: Option<String>,
     offset: Option<u32>,
     limit: Option<u32>,
 }
@@ -43,9 +44,9 @@ fn args<T: DeserializeOwned>(value: Value) -> Result<T, CommandError> {
 
 fn provider_error(provider: &str, error: PlaceError) -> CommandError {
     match error {
-        PlaceError::Invalid => {
-            CommandError::invalid_argument("Check the place query, MusicBrainz IDs or page bounds")
-        }
+        PlaceError::Invalid => CommandError::invalid_argument(
+            "Check the place query, genre tag, MusicBrainz IDs or page bounds",
+        ),
         PlaceError::Unavailable => {
             CommandError::failed(format!("{provider} is temporarily unavailable"))
         }
@@ -123,6 +124,7 @@ async fn public_read(ctx: &ServiceCtx, name: &str, value: Value) -> Result<Value
                 .list_artists_by_area(
                     &args.area_mbid,
                     args.relationship,
+                    args.genre.as_deref(),
                     args.offset.unwrap_or(0),
                     args.limit.unwrap_or(25),
                 )
