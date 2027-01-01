@@ -63,6 +63,21 @@ function render(props: Record<string, unknown>) {
 function stubStorage(){const stored=new Map<string,string>();vi.stubGlobal("localStorage",{getItem:(k:string)=>stored.get(k)??null,setItem:(k:string,v:string)=>stored.set(k,v),removeItem:(k:string)=>stored.delete(k),clear:()=>stored.clear()});}
 
 describe("ArtistPage", () => {
+  it("links loaded artist places with distinct origin and association labels", async () => {
+    const ref = { ...artist("location-artist", "Fixture Artist"), artistType: "Group", country: "CA" };
+    const beginArea = { mbid: "00000000-0000-4000-8000-000000000001", name: "Montréal", type: "City" };
+    const associatedArea = { mbid: "00000000-0000-4000-8000-000000000002", name: "Canada", type: "Country", countryCode: "CA" };
+    const getArtistProfile = vi.fn(async () => ({ ...profile(ref), beginArea, associatedArea }));
+    const onExploreArtistPlace = vi.fn();
+    const target = render({ initialArtistRef: ref.artist, getArtistProfile, onExploreArtistPlace });
+    await settle();
+    expect(onExploreArtistPlace).not.toHaveBeenCalled();
+    target.querySelector<HTMLButtonElement>('[aria-label="Explore artists in Montréal · Formed in"]')!.click();
+    target.querySelector<HTMLButtonElement>('[aria-label="Explore artists in Canada · Main association"]')!.click();
+    expect(onExploreArtistPlace.mock.calls).toEqual([[{ area: beginArea }], [{ area: associatedArea }]]);
+    expect(getArtistProfile).toHaveBeenCalledTimes(1);
+  });
+
   const storefront = { provider: "bandcamp", id: "https://fixture.bandcamp.com" } as const;
   function labelRelease(id: string, title: string, credit: string): ArtistReleaseRef {
     const sourceUrl = `${storefront.id}/album/${id}`;

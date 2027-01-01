@@ -55,6 +55,7 @@ export interface LoadedPlaces<T> {
 }
 export interface ArtistPlacesEntry {
   draft?: string;
+  area?: ArtistArea;
   source?: PlaceSource;
 }
 export interface PlaceBrowse {
@@ -100,7 +101,7 @@ export function isCountry(area: ArtistArea): boolean {
 export function initialArtistPlaces(entry: ArtistPlacesEntry = {}, allowLibrary = false): ArtistPlacesState {
   return {
     draft: Array.from(entry.draft ?? "").slice(0, PLACE_QUERY_LIMIT).join(""),
-    query: "", choices: emptyPlacePage(), places: [], choosing: false, source: allowLibrary ? entry.source ?? "all" : "all",
+    query: "", choices: emptyPlacePage(), places: entry.area ? [emptyPlaceBrowse(entry.area)] : [], choosing: false, source: allowLibrary ? entry.source ?? "all" : "all",
     relationship: "any", sort: "name", genre: "", genreDraft: "",
     popularity: {}, popularityFailed: false, scroll: 0,
   };

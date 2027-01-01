@@ -266,3 +266,15 @@ it("applies custom genre only on submit and ignores an obsolete result after gen
   expect(view.rows().map(row => row.querySelector("strong")?.textContent)).toEqual(["Fixture Ensemble"]);
   expect(view.target.textContent).not.toContain("Removed country");
 });
+
+it("opens a confirmed linked area without a request until Show artists", async () => {
+  const call = vi.fn().mockResolvedValue({ area: other, items: [], nextOffset: null });
+  const view = setup({ call, allowLibrary: false, allowPopularity: false, entry: { area: other } });
+  await settle();
+  expect(view.target.querySelector("h2")?.textContent).toContain("Portland");
+  expect(view.target.querySelector("h2")?.textContent).toContain("Maine");
+  expect(call).not.toHaveBeenCalled();
+  view.button("Show artists")!.click();
+  await settle();
+  expect(call).toHaveBeenCalledExactlyOnceWith("list_artists_by_area", { areaMbid: other.mbid, relationship: "any", offset: 0, limit: 25 });
+});
