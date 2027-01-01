@@ -23,6 +23,10 @@ on:
         description: Run all platforms and Linux bundles unless limited by other inputs
         type: boolean
         default: false
+      fixture_qualification:
+        description: With a full matrix and bundles, package the Linux daemon and qualify installed playback using local fixtures
+        type: boolean
+        default: false
       macos_arm_runner:
         description: Apple Silicon runner image for manual full-matrix checks
         type: choice
@@ -779,6 +783,44 @@ jobs:
             release-artifacts/*
           if-no-files-found: error
           retention-days: 14
+      - name: Package the Linux x64 daemon and CLI for fixture qualification
+        if: github.event_name == 'workflow_dispatch' && inputs.fixture_qualification && inputs.full_matrix && !inputs.tests_only && !inputs.linux_only && !inputs.live_only && !inputs.test_filter && !inputs.vitest_files
+        shell: bash
+        env:
+          TARGET: x86_64-unknown-linux-gnu
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --target "$TARGET" -p burrata-daemon -p burrata-cli
+          output="$RUNNER_TEMP/fixture-daemon-artifacts"
+          name="burrata-daemon-linux-x64-fixture-$GITHUB_SHA"
+          binaries="src-tauri/target/$TARGET/release"
+          mkdir -p "$output"
+          python3 scripts/release/test-package-daemon.py
+          python3 scripts/release/package-daemon.py --destination "$output/$name" --target "$TARGET" \
+            --dist dist --resources src-tauri/resources \
+            --binary "$binaries/burrata-daemon" --binary "$binaries/burrata-cli" \
+            --file packaging/burrata-daemon.service --file docs/daemon.md \
+            --file LICENSE --file scripts/release/THIRD_PARTY_NOTICES.md
+          expected_version="$(awk -F '"' '/^version = "/ { print $2; exit }' src-tauri/Cargo.toml)"
+          test -n "$expected_version"
+          expected_identity="$expected_version (${GITHUB_SHA:0:12})"
+          test "$("$output/$name/burrata-daemon" --version)" = "burrata-daemon $expected_identity"
+          test "$("$output/$name/burrata-cli" --version)" = "burrata-cli $expected_identity"
+          "$output/$name/burrata-cli" help | grep -F 'tui [--control] [--line]'
+          test -x "$output/$name/tools/yt-dlp"
+          test -x "$output/$name/tools/node"
+          test -f "$output/$name/youtube-support/bgutil/server/build/main.js"
+          test -f "$output/$name/web/index.html"
+          "$output/$name/tools/yt-dlp" --version
+          tar -C "$output" -czf "$output/$name.tar.gz" "$name"
+          (cd "$output" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'workflow_dispatch' && inputs.fixture_qualification && inputs.full_matrix && !inputs.tests_only && !inputs.linux_only && !inputs.live_only && !inputs.test_filter && !inputs.vitest_files
+        with:
+          name: fixture-daemon-linux-x64-${{ github.sha }}
+          path: ${{ runner.temp }}/fixture-daemon-artifacts/*.tar.gz*
+          if-no-files-found: error
+          retention-days: 7
       - name: Preserve Linux installers for smoke diagnostics on failure
         if: failure()
         shell: bash
@@ -845,6 +887,8 @@ jobs:
           fi
       - name: Qualify the verified DEB with empty-profile startup and local PCM
         shell: bash
+        env:
+          FIXTURE_QUALIFICATION: ${{ github.event_name == 'workflow_dispatch' && inputs.fixture_qualification && inputs.full_matrix && !inputs.tests_only && !inputs.linux_only && !inputs.live_only && !inputs.test_filter && !inputs.vitest_files }}
         run: |
           artifact_dir="$RUNNER_TEMP/burrata-live-artifact"
           (cd "$artifact_dir" && sha256sum --check SHA256SUMS.txt)
@@ -852,8 +896,10 @@ jobs:
           test "${#installers[@]}" -eq 1 && test -f "${installers[0]}"
           mkdir -p "$RUNNER_TEMP/burrata-live-receipts"
           status=0
+          qualification_args=()
+          if [[ "$FIXTURE_QUALIFICATION" == true ]]; then qualification_args+=(--fixture-qualification); fi
           timeout --kill-after=15s 10m env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 TMPDIR="$RUNNER_TEMP" \
-            python scripts/release/smoke-installed.py --headless-weston --installer "${installers[0]}" \
+            python scripts/release/smoke-installed.py --headless-weston "${qualification_args[@]}" --installer "${installers[0]}" \
               --source-commit "$GITHUB_SHA" --source-run-id "$GITHUB_RUN_ID" --harness-commit "$GITHUB_SHA" \
               --evidence "$RUNNER_TEMP/ci-live-private.json" > "$RUNNER_TEMP/ci-live-private.log" 2>&1 || status=$?
           python scripts/release/ci-live-receipt.py "$RUNNER_TEMP/ci-live-private.json" \

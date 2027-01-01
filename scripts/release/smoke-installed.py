@@ -720,7 +720,8 @@ def bundled_media_checks(resource_root: pathlib.Path, target: str, env: dict[str
 
 def build_native_audio_fixture(resource_root: pathlib.Path, target: str,
                                 env: dict[str, str], temp: pathlib.Path,
-                                app_data: pathlib.Path, *, queue_copy: bool = False) -> dict[str, str | float]:
+                                app_data: pathlib.Path, *, queue_copy: bool = False,
+                                fixture_qualification: bool = False) -> dict[str, str | float]:
     """Generate and register a short AAC asset for installed Native playback."""
     ext = ".exe" if sys.platform == "win32" else ""
     tools = resource_root / "tools" / target
@@ -750,7 +751,8 @@ def build_native_audio_fixture(resource_root: pathlib.Path, target: str,
     if not math.isfinite(duration) or not 11.5 <= duration <= 13.0:
         raise SmokeFailure("Native audio setup", "AAC fixture is too short for sustained playback qualification")
     fixture = register_native_audio_fixture(
-        app_data, audio, duration, temp, extractor_target=tools / "yt-dlp" if queue_copy else None
+        app_data, audio, duration, temp, extractor_target=tools / "yt-dlp" if queue_copy else None,
+        fixture_qualification=fixture_qualification,
     )
     return {"trackId": fixture["trackId"], "codec": codec, "mimeType": "audio/mp4", "durationSeconds": fixture["durationSeconds"],
             "registered": "isolated local asset"}
@@ -758,7 +760,8 @@ def build_native_audio_fixture(resource_root: pathlib.Path, target: str,
 
 def register_native_audio_fixture(app_data: pathlib.Path, audio_path: pathlib.Path,
                                    duration_seconds: float, temp_root: pathlib.Path, *,
-                                   extractor_target: pathlib.Path | None = None) -> dict[str, str | float]:
+                                   extractor_target: pathlib.Path | None = None,
+                                   fixture_qualification: bool = False) -> dict[str, str | float]:
     """Register one generated AAC file in the smoke-owned, isolated app database."""
     root = temp_root.resolve(strict=True)
     path = audio_path.resolve(strict=True)
@@ -811,19 +814,20 @@ def register_native_audio_fixture(app_data: pathlib.Path, audio_path: pathlib.Pa
                     fault = shlex.quote(str(temp_root / "deny-youtube"))
                     hit = shlex.quote(str(temp_root / "youtube-fault-hit"))
                     target = shlex.quote(str(extractor_target))
-                    extractor.write_text(
+                    extractor_script = (
+                        "#!/bin/sh\nexit 1\n" if fixture_qualification else
                         f'#!/bin/sh\nif [ -f {fault} ]; then\n'
                         f'  case "$*" in *youtube.com/watch*|*youtu.be/*) : > {hit}; exit 1;; esac\n'
-                        f'fi\nexec {target} "$@"\n',
-                        encoding="utf-8",
+                        f'fi\nexec {target} "$@"\n'
                     )
+                    extractor.write_text(extractor_script, encoding="utf-8")
                     extractor.chmod(0o700)
                     settings = {
                         "musicDirectory": str(path.parent), "autoPreview": False, "previewDelayMs": 1500,
                         "theme": "midnight", "ytDlpPath": str(extractor), "ffmpegPath": "", "ffprobePath": "",
                         "jsRuntimePath": "", "crossfadeEnabled": True, "crossfadeSeconds": 4,
                         "softNextEnabled": True,
-                        "streamingFallbackEnabled": True, "streamingFallbackPolicyVersion": 1,
+                        "streamingFallbackEnabled": not fixture_qualification, "streamingFallbackPolicyVersion": 1,
                         "streamingFallbackSources": ["bandcamp"], "playlistMirroringEnabled": False,
                     }
                     connection.execute("INSERT INTO settings(key,value) VALUES('application',?1)",
@@ -1540,7 +1544,8 @@ def check_local_queue_undo(discovery: pathlib.Path, original: str, incoming: str
             "claimedIncomingRetained": True, "tokenConsumed": True, "mixerPcmObserved": True}
 
 
-def check_public_live_cases(discovery: pathlib.Path, temp: pathlib.Path, original: str) -> dict:
+def check_public_live_cases(discovery: pathlib.Path, temp: pathlib.Path, original: str, *,
+                            fixture_qualification: bool = False) -> dict:
     """Collect fixed result categories even if a provider blocks a hosted runner."""
     cases = {}
     bandcamp_ids = []
@@ -1625,12 +1630,15 @@ def check_public_live_cases(discovery: pathlib.Path, temp: pathlib.Path, origina
                 and after.get("generation") == before.get("generation") and after.get("queueUndo") is None
                 and not after.get("pendingSelectionTrackId") and not after.get("transition"))
 
-    for name, check in (
+    live_checks = (
         ("gojiraExact", lambda: exact_playback("bda5e235-d138-47d4-9921-e75ab4ef5e0e", "youtube", "youtube:zgychWIo6UA")),
         ("bandcampAlbum", bandcamp_album),
         ("strictFaultFallback", strict_fallback),
         ("queueUndoA", remote_queue_undo),
-    ):
+    )
+    if fixture_qualification:
+        return dict.fromkeys((name for name, _ in live_checks), "not run")
+    for name, check in live_checks:
         try:
             cases[name] = "observed" if check() else "unexpected result"
         except SmokeFailure as failure:
@@ -1729,6 +1737,13 @@ Get-CimInstance Win32_Process | Where-Object {
         process.wait(timeout=5)
 
 
+def record_headless_playback_checks(checks: dict, discovery: pathlib.Path, temp: pathlib.Path,
+                                    original: str, incoming: str, *, fixture_qualification: bool = False) -> None:
+    checks["queueUndo"] = check_local_queue_undo(discovery, original, incoming)
+    checks["informational"] = check_public_live_cases(
+        discovery, temp, original, fixture_qualification=fixture_qualification)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--installer", type=pathlib.Path, required=True)
@@ -1738,6 +1753,8 @@ def main() -> int:
     parser.add_argument("--source-version")
     parser.add_argument("--harness-commit")
     parser.add_argument("--headless-weston", action="store_true", help="Use private headless Weston and time empty-profile startup")
+    parser.add_argument("--fixture-qualification", action="store_true",
+                        help="Run Linux headless qualification with local fixtures and omit public music probes")
     parser.add_argument("--windows-diagnostic", action="store_true", help="Muted Windows diagnosis only; never package qualification")
     parser.add_argument("--defer-windows-audio-output", action="store_true", help="Windows only: explicitly defer unavailable output devices; never report audio verified")
     args = parser.parse_args()
@@ -1745,6 +1762,8 @@ def main() -> int:
         parser.error("Windows audio output deferral requires Windows and cannot be combined with diagnostic-only mode")
     if args.windows_diagnostic and sys.platform != "win32":
         parser.error("Windows diagnostic is Windows only")
+    if args.fixture_qualification and not args.headless_weston:
+        parser.error("fixture qualification requires --headless-weston")
     if args.headless_weston and (sys.platform != "linux" or pathlib.Path(args.installer).suffix.lower() != ".deb"):
         parser.error("headless Weston qualification requires a Linux DEB")
     if args.headless_weston:
@@ -1844,7 +1863,8 @@ def main() -> int:
             stop_process(app_process, temp)
             app_process = None
         audio_fixture = build_native_audio_fixture(resource_root, target, env, temp, app_data)
-        queue_fixture = (build_native_audio_fixture(resource_root, target, env, temp, app_data, queue_copy=True)
+        queue_fixture = (build_native_audio_fixture(resource_root, target, env, temp, app_data, queue_copy=True,
+                                                    fixture_qualification=args.fixture_qualification)
                          if args.headless_weston else None)
         evidence["checks"]["nativeAudioFixture"] = {
             key: value for key, value in audio_fixture.items() if key != "trackId"
@@ -1884,10 +1904,10 @@ def main() -> int:
         if evidence["checks"]["nativeAudio"].get("status") != "deferred":
             evidence["checks"]["nativeAudio"]["proofScope"] = ("Linux private OS monitor after Player gain; no physical hardware" if sys.platform == "linux" else "Muted pre-Player-gain mixer PCM; no OS loopback/physical proof")
         if queue_fixture is not None:
-            evidence["checks"]["queueUndo"] = check_local_queue_undo(
-                discovery, str(audio_fixture["trackId"]), str(queue_fixture["trackId"])
+            record_headless_playback_checks(
+                evidence["checks"], discovery, temp, str(audio_fixture["trackId"]), str(queue_fixture["trackId"]),
+                fixture_qualification=args.fixture_qualification,
             )
-            evidence["checks"]["informational"] = check_public_live_cases(discovery, temp, str(audio_fixture["trackId"]))
         if isinstance(package_name, RpmInstallation):
             evidence["checks"]["rpmRuntimeCleanup"] = verify_rpm_profile_stopped(temp, rpm_registry)
             app_process = None

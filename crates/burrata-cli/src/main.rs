@@ -1049,6 +1049,7 @@ struct ReleaseReq {
 #[derive(Debug, PartialEq)]
 enum Action {
     Help,
+    Version,
     Tools,
     Terminal(terminal::Options),
     Now,
@@ -1081,6 +1082,7 @@ struct Parsed {
 }
 
 const USAGE: &str = "usage: burrata-cli [global options] <command> [args]
+       burrata-cli --version | -V
 global options:
   --format json|compact|table   output format (default compact: one line per item)
   --fields a,b,c                columns/fields to show (dotted paths, e.g. track.title)
@@ -2791,6 +2793,8 @@ fn parse_args(args: &[String], env_data_dir: Option<String>) -> Result<Parsed, S
 fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, String> {
     Ok(match cmd {
         "help" | "--help" | "-h" => Action::Help,
+        "--version" | "-V" if rest.is_empty() => Action::Version,
+        "--version" | "-V" => return Err("--version takes no arguments".into()),
         "tools" => Action::Tools,
         "tui" => Action::Terminal(terminal::parse(rest)?),
         "concerts" => Action::Concerts(concerts::parse(rest, g)?),
@@ -4846,6 +4850,11 @@ fn run() -> Result<(), CliError> {
             println!("{USAGE}");
             return Ok(());
         }
+        Action::Version => {
+            let info = client_info();
+            println!("burrata-cli {} ({})", info.app_version, info.build_id);
+            return Ok(());
+        }
         Action::Terminal(options) => return terminal::run(options, &g),
         a if g.read_only && is_mutating(a) => {
             return Err(CliError::Usage(
@@ -4856,7 +4865,7 @@ fn run() -> Result<(), CliError> {
     }
     let (ep, token) = automation_endpoint(&g)?;
     match p.action {
-        Action::Help | Action::Terminal(_) => {}
+        Action::Help | Action::Version | Action::Terminal(_) => {}
         Action::Tools => {
             let (status, resp) =
                 http(&ep, &token, "GET", "/tools", None).map_err(CliError::Unreachable)?;
@@ -6516,6 +6525,14 @@ mod tests {
         assert_eq!(fmt_clock(3725.0), "1:02:05");
         assert_eq!(truncate("abcdef", 4), "abc…");
         assert_eq!(truncate("abc", 4), "abc");
+    }
+
+    #[test]
+    fn cli_version_aliases_select_the_local_action() {
+        for flag in ["--version", "-V"] {
+            assert_eq!(action_of(&[flag]), Action::Version);
+            assert!(parse_args(&s(&[flag, "unexpected"]), None).is_err());
+        }
     }
 
     #[test]

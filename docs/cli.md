@@ -6,7 +6,8 @@ Desktop installers ship the app and its bundled helpers. Obtain the CLI separate
 On Linux x64, get and verify the [daemon workflow artifact](daemon.md#install),
 which contains both executables. Run `./burrata-cli help` from the extracted
 directory, or add that directory to your shell's `PATH`. An attached CLI needs
-only its own executable.
+only its own executable. Use `burrata-cli --version` or `-V` to see its app
+version and build ID without connecting to Burrata.
 
 On macOS and Windows, build the CLI from a checkout with
 `cargo build --release --locked -p burrata-cli`. Run
