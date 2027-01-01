@@ -5412,6 +5412,7 @@ impl Store {
         hydrate_tracks: bool,
         include_sort_availability: bool,
         allow_sort_pending: bool,
+        release: Option<ReleaseWindow>,
     ) -> Result<(
         Vec<TrackPageRow>,
         usize,
@@ -5431,12 +5432,12 @@ impl Store {
             availability,
             provider,
             added_from,
-            false,
+            has_note,
             hydrate_tracks,
             include_sort_availability,
             allow_sort_pending,
             true,
-            None,
+            release,
         )
     }
     /// The expensive read/decode/hydrate work for a page runs on a WAL reader
@@ -24884,6 +24885,7 @@ mod tests {
         source.provider = "spotify".into();
         source.id = "spotify:reuse".into();
         source.title = "Needle".into();
+        source.release_date = Some("1990".into());
         source.duration_seconds = Some(180.0);
         store.save_track(&source).unwrap();
         for name in ["a", "b"] {
@@ -24896,13 +24898,14 @@ mod tests {
         // "projection pending / backfill needed" state.
         let mut single = track("single", "");
         single.title = "Needle Two".into();
+        single.release_date = Some("1985".into());
         store.save_track(&single).unwrap();
         let single_path = dir.path().join("single.flac");
         std::fs::write(&single_path, b"one").unwrap();
         store
             .save_asset(&asset("single-asset", &single, &single_path, "single-hash"))
             .unwrap();
-        let rows = |pending: bool, legacy: bool| {
+        let rows = |pending: bool, legacy: bool, release: Option<ReleaseWindow>| {
             let f = if legacy {
                 Store::track_page_rows_filtered_legacy
             } else {
@@ -24926,15 +24929,16 @@ mod tests {
                 true,
                 true,
                 pending,
+                release,
             )
             .unwrap()
         };
         // Sort projections are not backfilled yet: the pending-tolerant call
         // reports pending, the strict call still returns rows.
-        let tolerant = rows(true, false);
+        let tolerant = rows(true, false, None);
         assert!(tolerant.0.is_empty() && tolerant.3);
-        let strict = rows(false, false);
-        let oracle = rows(false, true);
+        let strict = rows(false, false, None);
+        let oracle = rows(false, true, None);
         assert_eq!(strict.0.len(), 2);
         assert_eq!(
             strict
@@ -24950,8 +24954,8 @@ mod tests {
         );
         assert_eq!(strict.1, oracle.1);
         while store.backfill_sort_availability_batch(20).unwrap() != 0 {}
-        let settled = rows(true, false);
-        let settled_oracle = rows(true, true);
+        let settled = rows(true, false, None);
+        let settled_oracle = rows(true, true, None);
         assert_eq!(settled.0.len(), 2);
         assert_eq!(
             settled
@@ -24966,6 +24970,17 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert!(!settled.3);
+
+        // A year-only release overlaps a narrower month. Both paths must
+        // filter the same effective dates before counting and hydration.
+        let window = ReleaseWindow::parse(Some("1985-07"), Some("1985-07")).unwrap();
+        let filtered = rows(false, false, window);
+        let filtered_oracle = rows(false, true, window);
+        assert_eq!((filtered.1, filtered_oracle.1), (1, 1));
+        assert_eq!(filtered.0.len(), 1);
+        assert_eq!(filtered_oracle.0.len(), 1);
+        assert_eq!(filtered.0[0].listing_id, filtered_oracle.0[0].listing_id);
+        assert_eq!(filtered.0[0].track.as_ref().unwrap().title, "Needle Two");
     }
 
     #[test]
@@ -25097,6 +25112,7 @@ mod tests {
                                             hydrate,
                                             include,
                                             pending,
+                                            None,
                                         )
                                         .map(normalize)
                                         .map_err(|e| e.to_string())
