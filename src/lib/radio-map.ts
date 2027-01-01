@@ -10,6 +10,7 @@ export interface MapView { x: number; y: number; zoom: number }
 export type MapProjection = "map" | "globe";
 export const worldView: MapView = { x: 0.5, y: 0.5, zoom: 1 };
 export const maxMapZoom = 8;
+export const mapPinSize = 44;
 
 export function stationPoint(location: StationLocation | null | undefined): MapPoint | null {
   const latitude = location?.latitude, longitude = location?.longitude;
@@ -68,13 +69,25 @@ export function globeTextureProjector(center: MapPoint) {
 export function fitRadioMap(positions: readonly MapPoint[], projection: MapProjection): MapView {
   if (!positions.length) return worldView;
   const first = positions[0]!.x;
-  const xs = positions.map(({ x }) => first + ((x - first + 1.5) % 1) - 0.5);
+  // A flat map ends at the date line. Only the globe can turn across it.
+  const xs = positions.map(({ x }) => projection === "map" ? x : first + ((x - first + 1.5) % 1) - 0.5);
   const ys = positions.map(({ y }) => y);
   const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
   const spread = Math.max(maxX - minX, maxY - minY, 0.08);
-  if (spread > 0.5) return worldView;
+  if (spread > 0.5) return projection === "map" ? worldView : { ...positions[0]!, zoom: 1 };
   const x = ((minX + maxX) / 2 + 1) % 1, y = (minY + maxY) / 2;
-  return limitMapView({ x, y, zoom: Math.min(4, 0.7 / spread) }, projection);
+  if (projection === "map") return limitMapView({ x, y, zoom: Math.min(4, 0.7 / spread) });
+  // Latitude and longitude do not scale linearly on the globe. Fit what
+  // actually gets projected, leaving room for the edges of the buttons.
+  const center = { x, y, zoom: 1 };
+  let zoom = 4;
+  for (const point of positions) {
+    const projected = globePosition(point, center);
+    if (!projected) return { ...positions[0]!, zoom: 1 };
+    const extent = Math.max(Math.abs(projected.x - 0.5), Math.abs(projected.y - 0.5));
+    if (extent > 0) zoom = Math.min(zoom, 0.36 / extent);
+  }
+  return limitMapView({ x, y, zoom }, projection);
 }
 
 export interface MapCluster<T> extends MapPoint { id: string; stations: T[] }
@@ -82,9 +95,11 @@ export interface MapCluster<T> extends MapPoint { id: string; stations: T[] }
 export function clusterStations<T extends { id: string; location?: StationLocation | null }>(
   stations: readonly T[], view: MapView, width: number, projection: MapProjection = "map",
 ): MapCluster<T>[] {
-  const bins = new Map<string, MapCluster<T>>();
-  const columns = Math.max(5, Math.round(width / 40));
-  const rows = Math.max(3, Math.round(columns / 2));
+  // Keep the first station as each fixed anchor. Moving the center as a
+  // group grows can leave two previously separate touch targets overlapping.
+  const groups: MapCluster<T>[] = [];
+  const viewport = Number.isFinite(width) && width > 0 ? width : 360;
+  const clamp = (fraction: number, size: number) => Math.max(mapPinSize / 2, Math.min(size - mapPinSize / 2, fraction * size));
   for (const station of stations) {
     const point = stationPoint(station.location);
     if (!point) continue;
@@ -92,15 +107,22 @@ export function clusterStations<T extends { id: string; location?: StationLocati
     if (!projected) continue;
     const { x, y } = projected;
     if (x < 0 || x > 1 || y < 0 || y > 1) continue;
-    const id = `${Math.min(columns - 1, Math.floor(x * columns))}:${Math.min(rows - 1, Math.floor(y * rows))}`;
-    const group = bins.get(id);
-    if (!group) bins.set(id, { id, x, y, stations: [station] });
-    else {
-      const size = group.stations.length;
-      group.x = (group.x * size + x) / (size + 1);
-      group.y = (group.y * size + y) / (size + 1);
-      group.stations.push(station);
+    // Compare the same edge-clamped rectangles used by the 2:1 viewport.
+    // The station directory returns a small bounded page (normally 20).
+    const left = clamp(x, viewport), top = clamp(y, viewport / 2);
+    let nearest: MapCluster<T> | undefined;
+    let distance = Infinity;
+    for (const group of groups) {
+      const dx = left - clamp(group.x, viewport), dy = top - clamp(group.y, viewport / 2);
+      if (Math.abs(dx) >= mapPinSize + 2 || Math.abs(dy) >= mapPinSize + 2) continue;
+      const squared = dx * dx + dy * dy;
+      if (squared < distance) {
+        nearest = group;
+        distance = squared;
+      }
     }
+    if (nearest) nearest.stations.push(station);
+    else groups.push({ id: station.id, x, y, stations: [station] });
   }
-  return [...bins.values()];
+  return groups;
 }

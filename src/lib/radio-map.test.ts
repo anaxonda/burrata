@@ -24,6 +24,35 @@ describe("radio station map", () => {
     expect(limitMapView({ x: -1, y: 2, zoom: 2 })).toEqual({ x: 0.25, y: 0.75, zoom: 2 });
   });
 
+  it("keeps touch targets separate across old grid boundaries and clamped edges", () => {
+    const stations = [-179, -123, -7, 7, 110, 177].map((longitude, index) =>
+      ({ id: String(index), location: { latitude: index % 2 ? -1 : 1, longitude } }));
+    const clusters = clusterStations(stations, worldView, 400);
+    expect(clusters.map(group => group.stations.map(row => row.id))).toEqual([["0", "1"], ["2", "3"], ["4"], ["5"]]);
+    expect(clusters[1]!.x).toBeCloseTo(stationPoint(stations[2]!.location)!.x);
+    const zoomed = clusterStations(stations, { ...worldView, zoom: 4 }, 400);
+    expect(zoomed.map(group => group.id)).toEqual(["2", "3"]);
+  });
+
+  it("keeps every visible station reachable exactly once on narrow and wide screens", () => {
+    const stations = Array.from({ length: 50 }, (_, index) => ({
+      id: String(index), location: { latitude: (index * 43 % 180) - 90, longitude: (index * 107 % 360) - 180 },
+    }));
+    for (const projection of ["map", "globe"] as const) {
+      const visible = stations.filter(row => projection === "map" || globePosition(stationPoint(row.location)!, worldView));
+      for (const width of [237, 320, 390, 769, 1365]) {
+        const pins = clusterStations(stations, worldView, width, projection);
+        expect(pins.flatMap(pin => pin.stations.map(row => row.id)).sort()).toEqual(visible.map(row => row.id).sort());
+        const clamp = (value: number, size: number) => Math.max(22, Math.min(size - 22, size * value));
+        for (const [index, pin] of pins.entries()) {
+          const left = clamp(pin.x, width), top = clamp(pin.y, width / 2);
+          expect(pins.slice(index + 1).some(other =>
+            Math.abs(left - clamp(other.x, width)) < 44 && Math.abs(top - clamp(other.y, width / 2)) < 44)).toBe(false);
+        }
+      }
+    }
+  });
+
   it("keeps the hidden hemisphere out of globe clusters and wraps after a turn", () => {
     const front = { id: "near", location: { latitude: 0, longitude: 0 } };
     const back = { id: "far", location: { latitude: 0, longitude: 170 } };
@@ -62,6 +91,19 @@ describe("radio station map", () => {
     expect(view.zoom).toBeGreaterThan(1);
     expect(globePosition(location(179), view)).not.toBeNull();
     expect(globePosition(location(-179), view)).not.toBeNull();
+    expect(fitRadioMap([location(179), location(-179)], "map")).toEqual(worldView);
+    const nearby = [179, -179].map(n => ({ id: String(n), location: { latitude: 52, longitude: n } }));
+    expect(clusterStations(nearby, view, 390, "globe")).toHaveLength(1);
+  });
+
+  it("fits the north and south ends of a tall region on a globe", () => {
+    const points = [9, 50, 64].map(latitude => stationPoint({ latitude, longitude: -114 })!);
+    const view = fitRadioMap(points, "globe");
+    for (const point of points) {
+      const projected = globePosition(point, view)!;
+      expect(projected.y).toBeGreaterThanOrEqual(0);
+      expect(projected.y).toBeLessThanOrEqual(1);
+    }
   });
 
 });

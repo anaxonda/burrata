@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import type { RadioStation } from "./RadioView.svelte";
-  import { clusterStations, limitMapView, maxMapZoom, stationPoint, worldView, type MapProjection, type MapView } from "./lib/radio-map";
+  import { clusterStations, limitMapView, mapPinSize, maxMapZoom, stationPoint, worldView, type MapProjection, type MapView } from "./lib/radio-map";
   import { drawRadioGlobe, drawRadioMap } from "./lib/radio-map-render";
 
   let { stations, view, projection, onView, onProjection, onOpen, onPlay }: {
@@ -81,18 +81,19 @@
 </script>
 
 <div class="radio-station-map">
-  <div class="map-viewport" bind:clientWidth={width}>
+  <div class="map-viewport" bind:clientWidth={width} style:--pin-size={`${mapPinSize}px`}>
     <canvas bind:this={canvas} width="1200" height="600" class:can-drag={canPan} aria-hidden="true"
       onpointerdown={startDrag} onpointermove={moveDrag} onpointerup={endDrag}
       onpointercancel={endDrag} onlostpointercapture={endDrag}></canvas>
-    {#each clusters as cluster (cluster.stations[0]!.id)}
+    {#each clusters as cluster (cluster.id)}
       {@const single = cluster.stations.length === 1 ? cluster.stations[0] : undefined}
       <button type="button" class="map-pin" class:pin-active={selected?.id === cluster.id}
         aria-label={single ? `Select ${single.name} on map` : `${cluster.stations.length} stations near this location`}
         aria-pressed={selected?.id === cluster.id} aria-controls={selected?.id === cluster.id ? selectedStationsId : undefined} title={single?.name}
-        style:left={`clamp(22px, ${cluster.x * 100}%, calc(100% - 22px))`} style:top={`clamp(22px, ${cluster.y * 100}%, calc(100% - 22px))`}
-        onclick={event => void selectLocation(cluster.stations[0]!.id, event.detail === 0)}>
-        {single ? "•" : cluster.stations.length}
+        style:left={`clamp(${mapPinSize / 2}px, ${cluster.x * 100}%, calc(100% - ${mapPinSize / 2}px))`}
+        style:top={`clamp(${mapPinSize / 2}px, ${cluster.y * 100}%, calc(100% - ${mapPinSize / 2}px))`}
+        onclick={event => void selectLocation(cluster.id, event.detail === 0)}>
+        <span>{single ? "•" : cluster.stations.length}</span>
       </button>
     {/each}
   </div>
@@ -147,10 +148,10 @@
   canvas { display: block; width: 100%; height: 100%; }
   canvas.can-drag { cursor: grab; touch-action: pan-y pinch-zoom; }
   canvas.can-drag:active { cursor: grabbing; }
-  .map-pin { position: absolute; min-width: 34px; height: 34px; padding: 0 6px; transform: translate(-50%, -50%); border: 1px solid #e6f8f3; border-radius: 999px; background: #184638; color: #fff; font-weight: 700; }
-  .map-pin::before { content: ""; position: absolute; inset: -6px 0; min-width: 44px; left: 50%; transform: translateX(-50%); }
-  .map-pin.pin-active { background: #e6f8f3; color: #184638; }
-  .map-pin:focus-visible { z-index: 1; outline: 2px solid #fff; outline-offset: 2px; }
+  .map-pin { position: absolute; display: grid; place-items: center; width: var(--pin-size); height: var(--pin-size); padding: 0; transform: translate(-50%, -50%); border: none; border-radius: 50%; background: transparent; }
+  .map-pin span { display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid #e6f8f3; border-radius: 50%; background: #184638; color: #fff; font-weight: 700; }
+  .map-pin.pin-active span { background: #e6f8f3; color: #184638; }
+  .map-pin:focus-visible span { outline: 2px solid #fff; outline-offset: 2px; }
   .map-status { margin: 8px 0; color: var(--muted); font-size: 12px; }
   .map-stations { margin: 8px 0 0; padding: 0; list-style: none; }
   .map-stations li { display: flex; justify-content: space-between; gap: 8px; align-items: center; }

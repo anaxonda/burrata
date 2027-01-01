@@ -101,7 +101,7 @@
         searchResults = found;
         resultFilters = submitted;
         regionFilter = "";
-        mapView = mapOpen && country ? defaultLocationView(found) : worldView;
+        mapView = mapOpen && (country || mapProjection === "globe") ? defaultLocationView(found) : worldView;
         onFound?.({ ...draft(), found });
       }
     } catch {
@@ -111,15 +111,30 @@
     }
   }
   function defaultLocationView(rows: RadioStation[]): MapView {
-    return fitRadioMap(rows.flatMap(station => {
+    const fitted = fitRadioMap(rows.flatMap(station => {
       const point = stationPoint(station.location);
       return point ? [point] : [];
     }), mapProjection);
+    // Keep the whole globe in view for unfiltered searches, turned toward
+    // the matches so a search on the far side of the world has visible pins.
+    return mapProjection === "globe" && !countryFilter && !regionFilter ? { ...fitted, zoom: 1 } : fitted;
+  }
+  function changeProjection(projection: MapProjection) {
+    if (projection === mapProjection) return;
+    mapProjection = projection;
+    mapView = projection === "globe" && mapView.zoom === 1
+      ? defaultLocationView(shown) : limitMapView(mapView, projection);
+    announceDraft();
+  }
+  function changeRegion(region: string) {
+    regionFilter = region;
+    if (mapOpen) mapView = region || countryFilter || mapProjection === "globe" ? defaultLocationView(shown) : worldView;
+    announceDraft();
   }
   // Only an explicit open moves the phone viewport. Restored map state leaves Back in charge.
   async function showMap() {
     mapOpen = true;
-    if (mapView === worldView && countryFilter) mapView = defaultLocationView(shown);
+    if (mapView === worldView && (countryFilter || regionFilter || mapProjection === "globe")) mapView = defaultLocationView(shown);
     announceDraft();
     if (!searched && !searching && countryFilter) void searchStations();
     await tick();
@@ -186,7 +201,7 @@
           {:then RadioStationMap}
             <RadioStationMap stations={shown} view={mapView} projection={mapProjection}
               onView={view => { mapView = view; announceDraft(); }}
-              onProjection={projection => { mapProjection = projection; mapView = limitMapView(mapView, projection); announceDraft(); }}
+              onProjection={changeProjection}
               onOpen={map.onOpen} onPlay={map.onPlay} />
           {:catch}
             <p role="status" class="radio-empty">The station map is unavailable.</p>
@@ -200,7 +215,7 @@
           <h2>Stations</h2>
           {#if canFilterRegion || regionFilter}
             <label>Region in results
-              <select aria-label="Region in station results" value={regionFilter} onchange={event => { regionFilter = event.currentTarget.value; announceDraft(); }}>
+              <select aria-label="Region in station results" value={regionFilter} onchange={event => changeRegion(event.currentTarget.value)}>
                 <option value="">All reported regions</option>
                 {#if regionFilter && !regions.includes(regionFilter)}<option value={regionFilter}>{regionFilter}</option>{/if}
                 {#each regions as region}<option value={region}>{region}</option>{/each}

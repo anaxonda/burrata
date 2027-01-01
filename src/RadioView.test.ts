@@ -144,6 +144,25 @@ describe("RadioView for a guest", () => {
     } finally { canvas.mockRestore(); }
   });
 
+  it("turns the globe toward results on the far side without running another search", async () => {
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    const onDraft = vi.fn(), onSearch = vi.fn();
+    try {
+      const station = { ...found, name: "West Coast", location: { latitude: 49, longitude: -123 } };
+      await show({ directory: {
+        search: { ...nothing, query: "West Coast", found: [station], mapOpen: true },
+        onOpen: vi.fn(), onSearch, onDraft, resolveLogo: vi.fn().mockResolvedValue(null),
+      } });
+      await import("./RadioStationMap.svelte");
+      await settle();
+      [...document.querySelectorAll<HTMLButtonElement>(".map-controls button")].find(button => button.textContent === "Globe")!.click();
+      await settle();
+      expect(onDraft).toHaveBeenLastCalledWith(expect.objectContaining({ mapProjection: "globe", mapView: expect.objectContaining({ zoom: 1 }) }));
+      expect(document.querySelector('[aria-label="Select West Coast on map"]')).not.toBeNull();
+      expect(onSearch).not.toHaveBeenCalled();
+    } finally { canvas.mockRestore(); }
+  });
+
   it("browses a country without a station name and narrows its results by reported region", async () => {
     const quebec = { ...found, location: { region: "Québec", latitude: 46.8, longitude: -71.2 } };
     const ontario = { ...found, id: "rb:158796ee-34db-4310-b9b0-d59cfb462135", name: "Lake City", location: { region: "Ontario" } };
