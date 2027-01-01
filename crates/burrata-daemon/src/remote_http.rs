@@ -1415,6 +1415,7 @@ async fn gated_call(
                 name,
                 "list_search_sources"
                     | "list_radio_stations"
+                    | "search_radio_stations"
                     | "get_station_details"
                     | "resolve_radio_station_artwork"
             ));
@@ -2146,6 +2147,132 @@ mod tests {
     );
     tokio::task_local! {
         static RADIO_FIXTURE: RadioFixture;
+    }
+
+    type RadioSearchFixture = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+    tokio::task_local! {
+        static RADIO_SEARCH_FIXTURE: RadioSearchFixture;
+    }
+
+    #[tokio::test]
+    async fn guest_radio_search_withholds_in_flight_results_after_permission_changes() {
+        static FIXTURE: burrata_service::handlers::TaskContext =
+            burrata_service::handlers::TaskContext {
+                capture: || {
+                    RADIO_SEARCH_FIXTURE
+                        .try_with(|fixture| {
+                            Box::new(fixture.clone()) as Box<dyn std::any::Any + Send>
+                        })
+                        .ok()
+                },
+                wrap: |value, work| {
+                    let (started, release) = *value.downcast::<RadioSearchFixture>().unwrap();
+                    // The real provider future is never polled in this offline test.
+                    drop(work);
+                    Box::pin(async move {
+                        started.notify_one();
+                        release.notified().await;
+                        Ok(json!({"stations":[{
+                            "id":"rb:550e8400-e29b-41d4-a716-446655440000",
+                            "name":"Synthetic directory station"
+                        }],"count":1}))
+                    })
+                },
+            };
+        burrata_service::handlers::register_task_context(&FIXTURE);
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = crate::DaemonConfig::new(dir.path().join("data"));
+        config.start_playback = false;
+        config.use_memory_credentials();
+        let host = crate::start(config).await.unwrap();
+        let remote = RemoteState::new(
+            host.service.clone(),
+            host.devices.clone(),
+            RemotePolicy {
+                remote_manage: false,
+            },
+            host.web.signer(),
+        );
+        let allowed = crate::guest_access::GuestPermissions {
+            search_online: true,
+            ..Default::default()
+        };
+        let withdrawn = crate::guest_access::GuestPermissions {
+            search_online: false,
+            ..allowed.clone()
+        };
+
+        for (label, update, restore) in [
+            ("unchanged", false, false),
+            ("withdrawn", true, false),
+            ("restored", true, true),
+        ] {
+            let (info, token) = host
+                .devices
+                .create_guest(
+                    &format!("guest-radio-search-{label}"),
+                    Tier::Read,
+                    None,
+                    Some(allowed.clone()),
+                )
+                .unwrap();
+            let headers = HeaderMap::from_iter([(
+                header::AUTHORIZATION,
+                format!("Bearer {token}").parse().unwrap(),
+            )]);
+            let call = ToolCall {
+                name: "search_radio_stations".into(),
+                arguments: json!({"country":"CA","limit":20}),
+                dry_run: Value::Null,
+                idempotency_key: Value::Null,
+                confirmation_token: Value::Null,
+            };
+            let started = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            let response = RADIO_SEARCH_FIXTURE.scope(
+                (started.clone(), release.clone()),
+                call_response(&remote, &headers, Ok(Json(call)), false),
+            );
+            let ((status, Json(body)), ()) = tokio::join!(response, async {
+                tokio::time::timeout(Duration::from_secs(5), started.notified())
+                    .await
+                    .expect("the search reached the provider boundary");
+                if update {
+                    host.devices
+                        .set_guest_permissions(&info.id, withdrawn.clone())
+                        .unwrap();
+                }
+                if restore {
+                    host.devices
+                        .set_guest_permissions(&info.id, allowed.clone())
+                        .unwrap();
+                }
+                release.notify_one();
+            });
+            assert_eq!(status, StatusCode::OK);
+            if update {
+                assert_eq!(
+                    body["structuredContent"]["error"]["code"],
+                    ErrorCode::TokenScopeDenied.as_str()
+                );
+                assert!(!body.to_string().contains("Synthetic directory station"));
+            } else {
+                assert_eq!(
+                    body["structuredContent"]["result"]["stations"][0]["name"],
+                    "Synthetic directory station"
+                );
+            }
+
+            // The rejected response must not refund an already-dispatched network search.
+            let budget = remote.budgets.for_tool("search_radio_stations");
+            let now = std::time::Instant::now();
+            for _ in 0..19 {
+                assert!(budget.admit(&info.id, true, now).is_some());
+            }
+            assert!(budget.admit(&info.id, true, now).is_none());
+        }
+        host.shutdown().await;
     }
 
     #[tokio::test]
