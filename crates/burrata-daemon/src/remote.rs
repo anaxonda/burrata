@@ -211,6 +211,19 @@ impl RemotePolicy {
         device: &Device,
         spec: &CommandSpec,
     ) -> Result<Verdict, CommandError> {
+        if spec.name == "library_artists_by_area"
+            && !device.is_embedded()
+            && (crate::web::role_of(device) != crate::web::Role::Owner
+                || device.tier < Tier::Control
+                || !crate::device_access::of(device)
+                    .shared
+                    .shares_saved_library())
+        {
+            return Err(CommandError::new(
+                ErrorCode::TokenScopeDenied,
+                "Artist library membership is available to the library owner",
+            ));
+        }
         if spec.name == "get_stream_beats" && !crate::stream::web_beats::allowed(device) {
             return Err(CommandError::new(
                 ErrorCode::TokenScopeDenied,
@@ -302,6 +315,7 @@ struct Pending {
 /// Any read tool not named here is allowed, so new read tools need a decision:
 /// the `guest_policy` test pins the resulting allowed set.
 pub const GUEST_DENIED_READ: &[&str] = &[
+    "library_artists_by_area",
     // They read or change saved songs by id, or search the host's own sources.
     "discover_music",
     "get_track_details",
@@ -1152,6 +1166,9 @@ mod tests {
         "list_composer_works",
         "get_catalog_work",
         "list_work_recordings",
+        "search_artist_areas",
+        "list_artists_by_area",
+        "get_artist_popularity",
         "youtube_upload_dates",
         "ui_list_library_entities",
         "ui_list_tracks_page",

@@ -148,6 +148,9 @@ const LIBRARY_INIT_SQL: &str = "        CREATE TABLE IF NOT EXISTS library_entit
         CREATE TRIGGER IF NOT EXISTS library_entities_reconcile_update AFTER UPDATE ON library_album_reconciliation BEGIN UPDATE library_entity_state SET dirty=1; END;
         CREATE TRIGGER IF NOT EXISTS library_entities_reconcile_delete AFTER DELETE ON library_album_reconciliation BEGIN UPDATE library_entity_state SET dirty=1; END;
 ";
+#[path = "storage_artist_places.rs"]
+mod artist_places;
+
 pub(super) const LIBRARY_INIT_MARKER: &str = "schema.libraryInit.hash";
 
 #[cfg(test)]

@@ -8,6 +8,8 @@ use serde_json::Value;
 
 mod album_fallback;
 mod analysis;
+mod artist_places;
+mod artist_places_local;
 mod artists;
 mod backups;
 mod beat_correction;
@@ -340,6 +342,7 @@ type Call =
 const GROUPS: &[(&[&str], Call)] = &[
     (library::NAMES, library::call),
     (history::NAMES, history::call),
+    (artist_places::NAMES, artist_places::call),
     (artists::NAMES, artists::call),
     (album_fallback::NAMES, album_fallback::call),
     (downloads::NAMES, downloads::call),

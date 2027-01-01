@@ -27,6 +27,15 @@ it("requires public search and the anchor provider for guest artist crosswalks",
   expect(refusedLocally("catalog_artist_crosswalk", spotifyArtist, { ...spotifyOnly, searchOnline: true })).toBe(false);
 });
 
+it("exposes only public artist place tools to a guest with Search online", () => {
+  const grant = { ...jellyfinOnly, libraryAccess: { ...jellyfinOnly.libraryAccess!, savedLibrary: true }, connectedServices: true };
+  for (const tool of GUEST_TOOL_LISTS.ARTIST_PLACE_TOOLS) {
+    expect(refusedLocally(tool, {}, grant), tool).toBe(false);
+    expect(refusedLocally(tool, {}, { ...grant, searchOnline: false }), tool).toBe(true);
+  }
+  expect(refusedLocally("library_artists_by_area", { areaMbid: "00000000-0000-4000-8000-000000000081" }, grant)).toBe(true);
+});
+
 
 it("only asks for permitted guest suggestions, including matching without Spotify search", async () => {
   let perms = jellyfinOnly;
