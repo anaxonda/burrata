@@ -998,6 +998,14 @@ async fn gated_call(
                     ErrorCode::Busy,
                     "This song could not be looked up just now. Try again in a moment.",
                 ),
+                crate::stream::Refused::Spotify(reason) => {
+                    use burrata_providers::remote_playlists::GuestSpotifyLookupFailure;
+                    if reason == GuestSpotifyLookupFailure::TrackUnavailable {
+                        CommandError::failed(reason.message())
+                    } else {
+                        CommandError::new(ErrorCode::Busy, reason.message())
+                    }
+                }
             })?;
             let track = grant.track.ok_or_else(|| {
                 CommandError::new(ErrorCode::TokenScopeDenied, "Track not shared")

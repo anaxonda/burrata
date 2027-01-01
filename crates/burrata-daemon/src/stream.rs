@@ -1028,13 +1028,16 @@ impl PlanError {
 
     fn response(self) -> Response<Body> {
         let mut response = error_details(self.status, self.code, self.message, self.diagnostics);
-        if self.status == StatusCode::SERVICE_UNAVAILABLE {
+        let spotify_lookup = self.code.starts_with("SPOTIFY_");
+        if self.status == StatusCode::SERVICE_UNAVAILABLE && !spotify_lookup {
             response
                 .headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
         }
         // A HEAD probe has no body. Keep the reason for the host in get_connections.
-        if self.status == StatusCode::SERVICE_UNAVAILABLE || self.code == "AI_MATCHING_UNAVAILABLE"
+        if self.status == StatusCode::SERVICE_UNAVAILABLE
+            || self.code == "AI_MATCHING_UNAVAILABLE"
+            || spotify_lookup
         {
             response
                 .headers_mut()
@@ -1247,11 +1250,13 @@ async fn public_spotify_track(
     device_id: &str,
     id: &str,
 ) -> Result<Track, Refused> {
+    use burrata_providers::remote_playlists::GuestSpotifyLookupFailure;
+
     let (store, key) = (ctx.store.clone(), id.to_owned());
     let cached = tokio::task::spawn_blocking(move || store.guest_spotify_track(&key))
         .await
-        .map_err(|_| Refused::NotAllowed)?
-        .map_err(|_| Refused::NotAllowed)?;
+        .map_err(|_| Refused::TryAgain)?
+        .map_err(|_| Refused::TryAgain)?;
     if let Some(track) = cached {
         return Ok(track);
     }
@@ -1259,30 +1264,27 @@ async fn public_spotify_track(
         &format!("spotify-lookup:{device_id}"),
         GUEST_SPOTIFY_LOOKUPS_PER_WINDOW,
     ) {
-        return Err(Refused::TryAgain);
+        return Err(Refused::Spotify(GuestSpotifyLookupFailure::GuestLimit));
     }
-    let service = ctx.remote_playlists.clone().ok_or(Refused::NotAllowed)?;
+    let service = ctx
+        .remote_playlists
+        .clone()
+        .ok_or(Refused::Spotify(GuestSpotifyLookupFailure::Unavailable))?;
     let item = id.strip_prefix("spotify:").ok_or(Refused::NotAllowed)?;
     let found = tokio::time::timeout(
         Duration::from_secs(10),
         service.get_public_spotify_track(item),
     )
     .await
-    .map_err(|_| Refused::TryAgain)?
-    .map_err(|error| {
-        if burrata_providers::remote_playlists::spotify_lookup_may_succeed_later(&error) {
-            Refused::TryAgain
-        } else {
-            Refused::NotAllowed
-        }
-    })?;
+    .map_err(|_| Refused::Spotify(GuestSpotifyLookupFailure::Timeout))?
+    .map_err(|error| Refused::Spotify(GuestSpotifyLookupFailure::classify(&error)))?;
     let store = ctx.store.clone();
     tokio::task::spawn_blocking(move || store.cache_guest_spotify_track(&found))
         .await
-        .map_err(|_| Refused::NotAllowed)?
+        .map_err(|_| Refused::TryAgain)?
         .ok()
         .filter(|track| track.id == id)
-        .ok_or(Refused::NotAllowed)
+        .ok_or(Refused::Spotify(GuestSpotifyLookupFailure::Unavailable))
 }
 
 /// Rate-limit how many public online tracks one guest can have the host resolve and proxy.
@@ -1361,6 +1363,31 @@ pub(crate) enum Refused {
     NotAllowed,
     /// A lookup could not be made just now, which says nothing about the permission.
     TryAgain,
+    Spotify(burrata_providers::remote_playlists::GuestSpotifyLookupFailure),
+}
+
+impl Refused {
+    pub(crate) fn response(self) -> Response<Body> {
+        use burrata_providers::remote_playlists::GuestSpotifyLookupFailure;
+        match self {
+            Self::NotAllowed => error(
+                StatusCode::FORBIDDEN,
+                "TOKEN_SCOPE_DENIED",
+                "the host has not allowed guests to play or keep this track",
+            ),
+            Self::TryAgain => busy().response(),
+            Self::Spotify(reason) => PlanError::new(
+                if reason == GuestSpotifyLookupFailure::TrackUnavailable {
+                    StatusCode::NOT_FOUND
+                } else {
+                    StatusCode::SERVICE_UNAVAILABLE
+                },
+                reason.code(),
+                reason.message(),
+            )
+            .response(),
+        }
+    }
 }
 
 /// [`authorize_guest_stream`], plus the party rule: a song only guests queued is
@@ -2990,14 +3017,7 @@ async fn serve_authorized(
     .await
     {
         Ok(track) => track,
-        Err(Refused::TryAgain) => return busy().response(),
-        Err(Refused::NotAllowed) => {
-            return error(
-                StatusCode::FORBIDDEN,
-                "TOKEN_SCOPE_DENIED",
-                "the host has not allowed guests to play or keep this track",
-            )
-        }
+        Err(refusal) => return refusal.response(),
     };
     let StreamGrant {
         track: entitled_track,

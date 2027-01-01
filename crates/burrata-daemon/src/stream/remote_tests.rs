@@ -2266,7 +2266,8 @@ async fn a_guest_opens_a_shared_spotify_playlist_and_plays_a_song_from_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn guests_share_one_spotify_limit_and_never_get_the_hosts_copy() {
     use burrata_providers::remote_playlists::{
-        spotify_catalog_rate_limit_remaining, GUEST_SPOTIFY_SHARED_LOOKUPS_PER_MINUTE,
+        spotify_catalog_rate_limit_remaining, GuestSpotifyLookupFailure,
+        GUEST_SPOTIFY_SHARED_LOOKUPS_PER_MINUTE,
     };
     use serde_json::json;
     let _turn = SPOTIFY_LOOKUPS.lock().await;
@@ -2295,6 +2296,7 @@ async fn guests_share_one_spotify_limit_and_never_get_the_hosts_copy() {
     let sent = lookups();
     let for_saved = spotify_call(&remote, &token, "get_remote_track", asked(&saved)).await;
     assert!(for_saved.contains("BUSY"), "{for_saved}");
+    assert!(for_saved.contains(GuestSpotifyLookupFailure::GuestLimit.message()));
     assert_eq!(
         for_saved,
         spotify_call(&remote, &token, "get_remote_track", asked(&unsaved)).await
@@ -2306,7 +2308,7 @@ async fn guests_share_one_spotify_limit_and_never_get_the_hosts_copy() {
         authorize_guest_stream(&ctx, &daemon.devices, Some(&device), &id, false, true)
             .await
             .err(),
-        Some(Refused::TryAgain)
+        Some(Refused::Spotify(GuestSpotifyLookupFailure::GuestLimit))
     );
     assert_eq!(lookups(), sent, "nothing more went out for a guest");
     // The owner's lookup still goes out.
@@ -2319,6 +2321,7 @@ async fn guests_share_one_spotify_limit_and_never_get_the_hosts_copy() {
     assert_eq!(copy.title, "The host's own edit");
     let for_saved = spotify_call(&remote, &token, "get_remote_track", asked(&saved)).await;
     assert!(!for_saved.contains("own edit"), "{for_saved}");
+    assert!(for_saved.contains(GuestSpotifyLookupFailure::ProviderRateLimit.message()));
     assert_eq!(
         for_saved,
         spotify_call(&remote, &token, "get_remote_track", asked(&unsaved)).await
@@ -2326,6 +2329,70 @@ async fn guests_share_one_spotify_limit_and_never_get_the_hosts_copy() {
     while spotify_catalog_rate_limit_remaining().is_some() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guest_spotify_stream_distinguishes_cold_metadata_failure_and_warm_playback() {
+    use burrata_providers::remote_playlists::GuestSpotifyLookupFailure;
+    let _turn = SPOTIFY_LOOKUPS.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let spotify = Arc::new(FakeSpotify::default());
+    let (daemon, ctx, _, device, _) = spotify_guest(dir.path(), spotify.clone()).await;
+    let warm = "W".repeat(22);
+    let warm_id = format!("spotify:{warm}");
+    let warm = Track {
+        id: warm_id.clone(),
+        provider: "spotify".into(),
+        provider_id: warm,
+        source_url: format!("https://open.spotify.com/track/{}", "W".repeat(22)),
+        title: "Fixture song".into(),
+        artist: "Fixture artist".into(),
+        ..Default::default()
+    };
+    ctx.store.cache_guest_spotify_track(&warm).unwrap();
+    let cold_id = format!("spotify:{}", "K".repeat(22));
+    for (raw, reason, status) in [
+        (
+            "SIGN_IN_REQUIRED: fixture account",
+            GuestSpotifyLookupFailure::Unavailable,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (
+            "REMOTE_IO: fixture timed out",
+            GuestSpotifyLookupFailure::Timeout,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (
+            "TRACK_NOT_FOUND: fixture provider result",
+            GuestSpotifyLookupFailure::TrackUnavailable,
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        *spotify.1.lock().unwrap() = Some(raw.into());
+        let refusal =
+            authorize_guest_stream(&ctx, &daemon.devices, Some(&device), &cold_id, false, true)
+                .await
+                .err()
+                .unwrap();
+        assert_eq!(refusal, Refused::Spotify(reason));
+        let response = refusal.response();
+        assert_eq!(response.status(), status);
+        assert_eq!(
+            response.headers()[ERROR_CODE].to_str().unwrap(),
+            reason.code()
+        );
+        let text = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&text).contains("fixture"));
+        let granted =
+            authorize_guest_stream(&ctx, &daemon.devices, Some(&device), &warm_id, false, true)
+                .await
+                .unwrap();
+        assert_eq!(granted.track.unwrap().title, "Fixture song");
+    }
+    assert_eq!(spotify.0.load(std::sync::atomic::Ordering::SeqCst), 3);
     daemon.shutdown().await;
 }
 

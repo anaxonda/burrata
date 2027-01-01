@@ -946,6 +946,17 @@ describe("WebPlaybackBackend", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("keeps a Spotify cooldown on the current song without retrying or skipping", async () => {
+    const { backend, signStream } = setup();
+    signStream.mockResolvedValue({ url: "/s", expiresInSeconds: 3600,
+      probeError: { status: 503, code: "SPOTIFY_RATE_LIMITED" } } as never);
+    await backend.command({ action: "play", tracks: [track("a"), track("b")], index: 0 });
+    const playerMessage = "Spotify is limiting song lookups. Try again later.";
+    expect(backend.snapshot()).toMatchObject({ status: "failed", paused: true, trackId: "a", playerMessage });
+    expect(worthTryingAgain(playerMessage)).toBe(true);
+    expect(signStream.mock.calls.map(([id]) => id)).toEqual(["a"]);
+  });
+
   it("shows a generic AI refusal on a guest stream", async () => {
     const { backend, signStream } = setup();
     signStream.mockResolvedValue({url:"/s", downloadUrl:"/d", expiresInSeconds:3600, probeError:{status:404,code:"AI_MATCHING_UNAVAILABLE"}} as never);

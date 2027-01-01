@@ -47,13 +47,12 @@ fn read_id(a: &Value) -> Result<String, CommandError> {
 
 /// Why a guest's Spotify lookup failed, without the host's account details.
 fn guest_spotify_error(error: &str) -> CommandError {
-    if burrata_providers::remote_playlists::spotify_lookup_may_succeed_later(error) {
-        CommandError::new(
-            ErrorCode::Busy,
-            "Spotify could not be asked just now. Try again in a moment.",
-        )
+    use burrata_providers::remote_playlists::GuestSpotifyLookupFailure;
+    let failure = GuestSpotifyLookupFailure::classify(error);
+    if failure == GuestSpotifyLookupFailure::TrackUnavailable {
+        CommandError::failed(failure.message())
     } else {
-        CommandError::failed("Spotify could not give details for this song.")
+        CommandError::new(ErrorCode::Busy, failure.message())
     }
 }
 

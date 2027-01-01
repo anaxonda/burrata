@@ -32,18 +32,57 @@ const SPOTIFY_RATE_LIMIT_MAX_SECS: u64 = 3600;
 /// Exact-track lookups all guests together may send to Spotify in a minute.
 pub const GUEST_SPOTIFY_SHARED_LOOKUPS_PER_MINUTE: usize = 60;
 
-/// Whether a failed exact-track lookup says nothing about the song: a rate limit, a timeout,
-/// a signed-out account and the like. False only when Spotify's answer was about the song.
-pub fn spotify_lookup_may_succeed_later(error: &str) -> bool {
-    ![
-        "API_DENIED",
-        "TRACK_NOT_FOUND",
-        "UNSUPPORTED",
-        "A Spotify track ID",
-        "Spotify returned a different track",
-    ]
-    .iter()
-    .any(|permanent| error.starts_with(permanent))
+/// Safe public reasons for a failed Spotify metadata lookup. None disclose
+/// the host's account status or details received from the provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuestSpotifyLookupFailure {
+    ProviderRateLimit,
+    GuestLimit,
+    Timeout,
+    Unavailable,
+    TrackUnavailable,
+}
+
+impl GuestSpotifyLookupFailure {
+    pub fn classify(error: &str) -> Self {
+        match error {
+            error if error.starts_with("GUEST_SPOTIFY_RATE_LIMITED:") => Self::GuestLimit,
+            error if error.starts_with("RATE_LIMITED:") => Self::ProviderRateLimit,
+            error if error.to_ascii_lowercase().contains("timed out") => Self::Timeout,
+            error
+                if error.starts_with("TRACK_NOT_FOUND")
+                    || error.starts_with("Spotify returned a different track")
+                    || error.starts_with("Spotify returned a track URL for a different ID") =>
+            {
+                Self::TrackUnavailable
+            }
+            _ => Self::Unavailable,
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::ProviderRateLimit => "SPOTIFY_RATE_LIMITED",
+            Self::GuestLimit => "SPOTIFY_GUEST_LIMIT",
+            Self::Timeout => "SPOTIFY_LOOKUP_TIMEOUT",
+            Self::Unavailable => "SPOTIFY_LOOKUP_UNAVAILABLE",
+            Self::TrackUnavailable => "SPOTIFY_TRACK_UNAVAILABLE",
+        }
+    }
+
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::ProviderRateLimit => "Spotify is limiting song lookups. Try again later.",
+            Self::GuestLimit => {
+                "The guest limit for Spotify song lookups was reached. Try again in a moment."
+            }
+            Self::Timeout => "Spotify took too long to return song details. Try again in a moment.",
+            Self::Unavailable => "Spotify song details are unavailable right now. Try again later.",
+            Self::TrackUnavailable => {
+                "Spotify could not find details for this song. Choose another song."
+            }
+        }
+    }
 }
 static SPOTIFY_CATALOG_RATE_LIMIT_UNTIL: std::sync::Mutex<Option<std::time::Instant>> =
     std::sync::Mutex::new(None);
@@ -3463,12 +3502,13 @@ impl RemotePlaylistService {
         if !valid_spotify_id(track_id) {
             return Err("A Spotify track ID must contain exactly 22 letters or digits".into());
         }
-        let account = self.require_account("spotify").await?;
         // While Spotify's own cooldown runs, nothing is sent, so nothing is counted.
-        if spotify_catalog_rate_limit_remaining().is_none() && !self.guest_lookup_turn() {
-            return Err(format!(
-                "RATE_LIMITED: {SPOTIFY_RATE_LIMITED_MESSAGE} (guests' limit, HTTP 429)"
-            ));
+        if let Some(remaining) = spotify_catalog_rate_limit_remaining() {
+            return Err(spotify_rate_limited_error(remaining));
+        }
+        let account = self.require_account("spotify").await?;
+        if !self.guest_lookup_turn() {
+            return Err("GUEST_SPOTIFY_RATE_LIMITED: public lookup allowance exhausted".into());
         }
         let (track, _account_id) = self
             .get_remote_track_for_account("spotify", track_id, account)

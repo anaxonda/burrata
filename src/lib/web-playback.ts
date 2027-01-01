@@ -4,6 +4,7 @@ export { playsOpus, wantsAac, type SignedStream, type UnverifiedUpload } from ".
 import { exactYouTubeMusicTrack } from "./album-navigation";
 import { audioSessionType } from "./audio-session";
 import { isStationPlaybackTrack } from "./radio-song-identity";
+import { isRetryableSpotifyPlaybackMessage, spotifyPlaybackMessage } from "./spotify-playback-errors";
 import type { RadioTrackMetadata } from "../RadioView.svelte";
 import type { NativeCommand } from "./native-playback";
 import { claimPlaybackTakeover } from "./playback-claim";
@@ -85,8 +86,8 @@ interface Slot extends BrowserAudio {
 /** The server refused the stream; the status says whether another song would fare better. */
 class StreamRefusal extends Error {
   constructor(readonly status: number, code?: string | null) {
-    super(code === "AI_MATCHING_UNAVAILABLE" ? `This track has no playable source. ${aiUnavailable}` : status === 503 ? code === LOOKUP_TIMEOUT ? LOOKUP_SLOW_TEXT : code === STATIONS_BUSY ? STATIONS_BUSY_TEXT : HOST_BUSY_TEXT
-      : status === 404 ? "This track has no playable source." : `The server could not stream this track (HTTP ${status}).`);
+    super(spotifyPlaybackMessage(code) ?? (code === "AI_MATCHING_UNAVAILABLE" ? `This track has no playable source. ${aiUnavailable}` : status === 503 ? code === LOOKUP_TIMEOUT ? LOOKUP_SLOW_TEXT : code === STATIONS_BUSY ? STATIONS_BUSY_TEXT : HOST_BUSY_TEXT
+      : status === 404 ? "This track has no playable source." : `The server could not stream this track (HTTP ${status}).`));
   }
 }
 
@@ -124,7 +125,7 @@ export const HOST_BUSY_TEXT = "The host is busy. Try again in a moment.";
 export const LOOKUP_SLOW_TEXT = "Finding this song is taking longer than usual. Try again in a moment.";
 export const STATIONS_BUSY_TEXT = "Too many guests are listening to radio right now. Try again in a moment.";
 /** The player stopped on a song that may well play the next time. */
-export const worthTryingAgain = (message: string | null | undefined) => message === HOST_BUSY_TEXT || message === LOOKUP_SLOW_TEXT || message === STATIONS_BUSY_TEXT;
+export const worthTryingAgain = (message: string | null | undefined) => message === HOST_BUSY_TEXT || message === LOOKUP_SLOW_TEXT || message === STATIONS_BUSY_TEXT || isRetryableSpotifyPlaybackMessage(message);
 
 const clampVolume = (value: number) => (Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 1);
 
@@ -978,7 +979,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     const { slot } = claim;
     slot.format = this.formatFor(track.id);
     let urls = await this.urlsFor(track, claim.abort.signal, preload);
-    for (let tries = 0; this.owns(claim) && urls.probeError?.status === 503
+    for (let tries = 0; this.owns(claim) && urls.probeError?.status === 503 && !spotifyPlaybackMessage(urls.probeError.code)
       && tries < ((urls.probeError.code === LOOKUP_TIMEOUT || urls.probeError.code === "AI_MATCHING_UNAVAILABLE") ? LOOKUP_RETRIES : BUSY_RETRIES); tries++) {
       await new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_MS));
       if (!this.owns(claim)) return false;
@@ -1222,6 +1223,12 @@ export class WebPlaybackBackend implements PlaybackBackend {
       const answer = asks || named ? await this.streamStatus(src, claim.abort.signal) : null;
       const { status, code } = asks && answer ? answer : { status: 0, code: null };
       if (stale()) return;
+      const spotifyFailure = spotifyPlaybackMessage(answer?.code);
+      if (spotifyFailure) {
+        if (answer?.status === 503) this.onHostBusy(slot, spotifyFailure);
+        else await this.onFailure(spotifyFailure);
+        return;
+      }
       if (renewable && (status === 403 || (named && (answer?.status === 409 || answer?.status === 404)))) {
         this.renewedEntry = claim.entryId;
         await this.renew(this.position());
