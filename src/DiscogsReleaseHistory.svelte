@@ -98,7 +98,7 @@
         </p>
         {#if !terminalEmpty && (loaded.partial || loaded.nextCursor)}<p class="muted">Some versions may be missing from this summary.</p>{/if}
         {#if summary.firstYear !== null}
-          <p><strong>Earliest listed year in loaded versions</strong> {summary.firstYear}{#if summary.firstMarkets.length} · {marketNames(summary.firstMarkets)}{:else} · Market not reported{/if}</p>
+          <p><strong>Earliest listed year in loaded versions</strong> {summary.firstYear} · {summary.firstMarkets.length ? marketNames(summary.firstMarkets) : "Market not reported"}</p>
         {:else if loaded.items.length}
           <p>No usable years in the loaded versions.</p>
         {/if}

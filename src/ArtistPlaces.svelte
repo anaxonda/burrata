@@ -300,7 +300,7 @@
     {/if}
     {#if browser.places.length}
       <div class="selection">
-        <h2 tabindex="-1" bind:this={selectedHeading}>{countries ? "Countries" : browser.places[0]!.area.name}
+        <h2 class:country-heading={countries} tabindex="-1" bind:this={selectedHeading}>{countries ? "Countries" : browser.places[0]!.area.name}
           {#if !countries && areaQualifier(browser.places[0]!.area)}<small>{areaQualifier(browser.places[0]!.area)}</small>{/if}
         </h2>
         {#if countries}
@@ -391,7 +391,7 @@
         {#if browser.genre}<span>Genre filter · {browser.genre}</span>{/if}
         {#if browser.sort === "popular"}<span>Worldwide listeners · ListenBrainz</span>{/if}
         <details>
-          <summary>How matches work</summary>
+          <summary>About matches</summary>
           <p>Matches use exact MusicBrainz places and country associations. Birth or formation can miss artists listed under a city within the selected country.</p>
           {#if allowLibrary}<p>Your library results cover artists with known locations or exact matches among the loaded MusicBrainz artists.</p>{/if}
           {#if browser.genre}<p>Genre tags can include narrower styles. Choosing Folk also finds folk rock.</p>{/if}
@@ -501,6 +501,15 @@
   .audience { color: var(--text); font-variant-numeric: tabular-nums; }
   @container (min-width: 34rem) {
     .audience { grid-column: 2; grid-row: 1 / 3; justify-self: end; align-self: center; white-space: nowrap; }
+  }
+  @container (max-width: 22rem) {
+    .selection, .controls, .genre { column-gap: .35rem; }
+    .country-heading { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .selection:has(.country-heading:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .genre { flex-basis: 12rem; }
+    .genre .place-query { flex-basis: 5rem; }
+    .genre button, .selection button { padding-inline: .5rem; }
+    .coverage { column-gap: .5rem; }
   }
   .country-chips { display: flex; flex-wrap: wrap; gap: .35rem; margin: 0; }
   .country-chips li { margin: 0; }

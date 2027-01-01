@@ -331,6 +331,8 @@ it("compares one selected country only after a click and retains artists and cha
   await settle();
   expect(view.target.querySelectorAll('[aria-label="Chart songs"] li')).toHaveLength(1);
   expect(view.target.textContent).toContain("+11 places");
+  expect(view.target.querySelector('[aria-label="Chart songs"] li small')?.textContent)
+    .toContain("Chile #1 · World #12 · +11 places");
   view.action("Search for Fixture title 1 by Fixture Artist").click();
   expect(onOpenChartSong).toHaveBeenCalledExactlyOnceWith(testChart().entries[0]);
   view.select("Chart order", "unmatched");

@@ -110,13 +110,13 @@
             <button type="button" class="song" aria-label={`Search for ${row.title} by ${row.artist}`} onclick={() => onOpenSong(row)}>
               <strong>{row.title}</strong>
               <span>{row.artist}</span>
-              <small>{country} #{row.rank}
+              <small>{country} #{row.rank}{" · "}
                 {#if gap !== null}
-                  · World #{row.worldRank} · {gap > 0 ? `+${gap}` : gap < 0 ? `−${Math.abs(gap)}` : "0"} places
+                  World #{row.worldRank} · {gap > 0 ? `+${gap}` : gap < 0 ? `−${Math.abs(gap)}` : "0"} {Math.abs(gap) === 1 ? "place" : "places"}
                 {:else if row.comparison === "ambiguous"}
-                  · Ambiguous global match
+                  Ambiguous global match
                 {:else}
-                  · No exact global text match
+                  No exact global text match
                 {/if}
               </small>
             </button>
