@@ -9,7 +9,26 @@ use axum::{
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::{catalog, CommandSpec};
+use crate::{catalog, policy::Permissions, CommandSpec};
+
+pub const AVAILABLE_TOOLS_HEADER: &str = "x-burrata-available-tools";
+
+/// Only opt-in clients request the effective local dispatch tiers.
+pub fn listing_permissions<E>(
+    headers: &HeaderMap,
+    load: impl FnOnce() -> Result<Permissions, E>,
+) -> Result<Option<Permissions>, StatusCode> {
+    if headers
+        .get(AVAILABLE_TOOLS_HEADER)
+        .is_some_and(|value| value == "1")
+    {
+        load()
+            .map(Some)
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+    } else {
+        Ok(None)
+    }
+}
 
 fn catalog_digest() -> &'static [u8; 32] {
     static DIGEST: OnceLock<[u8; 32]> = OnceLock::new();
@@ -63,7 +82,10 @@ pub fn detailed_listing(headers: &HeaderMap, visible: impl Fn(&CommandSpec) -> b
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-cache"),
     );
-    response_headers.insert(header::VARY, HeaderValue::from_static("Authorization"));
+    response_headers.insert(
+        header::VARY,
+        HeaderValue::from_static("Authorization, X-Burrata-Available-Tools"),
+    );
     response
 }
 

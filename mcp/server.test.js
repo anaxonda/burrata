@@ -377,15 +377,21 @@ test('conditional registry refresh avoids idle payloads and fails closed on inva
   let mode = 'full';
   const app = createHttpServer((request, response) => {
     const conditional = request.headers['if-none-match'];
-    const tag = mode === 'read' ? 'W/"read-view"' : 'W/"full-view"';
+    const tag = `W/"${mode === 'read' || mode === 'disabled' ? mode : 'full'}-view"`;
     const observe = (status, body = '', headers = {}) => {
-      const receipt = { path: request.url, conditional, status, bodyBytes: Buffer.byteLength(body) };
+      const receipt = {
+        path: request.url, conditional, status, bodyBytes: Buffer.byteLength(body),
+        available: request.headers['x-burrata-available-tools'],
+      };
       requests.push(receipt);
       response.writeHead(status, headers).end(body);
       events.emit('response', receipt);
     };
     if (request.headers.authorization !== `Bearer ${credential}` || mode === 'revoked') {
       observe(401);
+    } else if (request.method === 'POST' && request.url === '/automation/call') {
+      request.resume();
+      events.emit('pending-post', observe);
     } else if (request.method !== 'GET' || request.url !== '/v1/commands') {
       observe(404);
     } else if (mode === 'mismatched' || mode === 'missing' || mode === 'unsolicited') {
@@ -393,7 +399,8 @@ test('conditional registry refresh avoids idle payloads and fails closed on inva
     } else if (conditional === tag && mode !== 'malformed') {
       observe(304, '', { etag: tag });
     } else {
-      const body = JSON.stringify({ tools: mode === 'read' ? [readTool] : [readTool, writeTool] });
+      const tools = mode === 'disabled' ? [] : mode === 'read' ? [readTool] : [readTool, writeTool];
+      const body = JSON.stringify({ tools });
       observe(200, body, { etag: mode === 'malformed' ? 'broken tag' : tag });
     }
   });
@@ -439,7 +446,9 @@ test('conditional registry refresh avoids idle payloads and fails closed on inva
     const idleReply = once(events, 'response', { signal: AbortSignal.timeout(4_000) });
     t.mock.timers.tick(30_000);
     const [idle] = await idleReply;
-    assert.deepEqual(idle, { path: '/v1/commands', conditional: 'W/"full-view"', status: 304, bodyBytes: 0 });
+    assert.deepEqual(idle, {
+      path: '/v1/commands', conditional: 'W/"full-view"', status: 304, bodyBytes: 0, available: '1',
+    });
     await expectFull();
     assert.equal(notifications, 0);
 
@@ -488,6 +497,57 @@ test('conditional registry refresh avoids idle payloads and fails closed on inva
     assert.deepEqual(await listed(), ['search_library', 'get_bridge_status']);
     assert.equal(requests.at(-1).status, 200);
     assert.ok(requests.every(({ path }) => path === '/v1/commands'), 'no listing failure dispatches an app tool or falls back');
+
+    const beginCall = async (name, args) => {
+      const pending = once(events, 'pending-post', { signal: AbortSignal.timeout(4_000) });
+      const result = client.callTool({ name, arguments: args });
+      const [finish] = await pending;
+      return { result, finish };
+    };
+
+    const oldResult = JSON.stringify({ content: [{ type: 'text', text: 'previous profile' }], structuredContent: { value: 'previous profile' } });
+    for (const [name, args] of [['search_library', { query: 'old profile' }], ['change_playlist', {}]]) {
+      credential = token;
+      mode = 'full';
+      await publish();
+      await expectFull();
+
+      const { result, finish } = await beginCall(name, args);
+      credential = readToken;
+      mode = 'read';
+      await publish();
+      if (name === 'search_library') await listed();
+      finish(200, oldResult);
+      const reply = await result;
+      assert.equal(reply.structuredContent.code, 'CALL_OUTCOME_UNKNOWN');
+      assert.ok(!JSON.stringify(reply).includes('previous profile'));
+    }
+    assert.equal(postCount(requests), 2, 'superseded responses must not be replayed');
+
+    credential = token;
+    mode = 'full';
+    await publish();
+    await expectFull();
+    const disabled = await beginCall('change_playlist', {});
+    mode = 'disabled';
+    assert.deepEqual(await listed(), ['get_bridge_status']);
+    assert.equal(await status(), 'connected');
+    disabled.finish(200, oldResult);
+    assert.equal((await disabled.result).structuredContent.code, 'CALL_OUTCOME_UNKNOWN');
+
+    mode = 'full';
+    await expectFull();
+    const { result, finish } = await beginCall('change_playlist', {});
+    assert.equal(await status(), 'connected');
+    assert.equal(requests.at(-1).status, 304, 'the same authority revalidated while the POST was pending');
+
+    const revokedListing = once(events, 'changed', { signal: AbortSignal.timeout(4_000) });
+    finish(401);
+    assert.equal((await result).structuredContent.code, 'NETWORK_UNAVAILABLE');
+    await revokedListing;
+    await expectFull();
+    assert.equal(requests.at(-1).conditional, undefined, 'a POST refusal clears the conditional validator');
+    assert.equal(postCount(requests), 4);
   } finally {
     await close();
     t.mock.timers.reset();
