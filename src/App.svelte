@@ -401,7 +401,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   $effect(() => { if (error && isSilentRefusal(error)) error = ""; });
   // The one check for tools only the host's own app or a paired device can use: they are hidden from web guests.
   const hostTools = $derived(page.hostTools);
-  const discoveryOnlineAllowed = $derived(!remoteParty && (hostTools || guestRadioCanSearch));
+  const discoveryOnlineAllowed = $derived.by(() => !remoteParty && (hostTools || guestRadioCanSearch));
   const discoveryRadioAllowed = $derived(discoveryOnlineAllowed && (hostTools || page.views?.includes("radio") === true));
   const liveDiscoveryAllowed = $derived(discoveryOnlineAllowed
     && supports("search_live_artists") && supports("list_live_shows") && supports("list_live_venues")
@@ -7965,7 +7965,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 
   }
 
-  const pauseAfter = $derived(pauseAfterControls(nativeSnapshot, Boolean(remoteParty || guestPartyBar || sharing === "party")));
+  const pauseAfter = $derived.by(() => pauseAfterControls(nativeSnapshot, Boolean(remoteParty || guestPartyBar || sharing === "party")));
   let heldPauseAfterEntry: string | null = null;
 
   function requestPauseAfter(entryId: string | null) {

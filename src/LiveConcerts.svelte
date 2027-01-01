@@ -20,8 +20,8 @@
   const pageSize = 20;
   const maxRows = 100;
   const historyLimit = 12;
-  let state = $state.raw(untrack(() => allowed && initialState ? initialState : initialLiveConcertsState(entry)));
-  let page = $derived(state.current.page);
+  let navigation = $state.raw<LiveConcertsState>(untrack(() => allowed && initialState ? initialState : initialLiveConcertsState(entry)));
+  let page = $derived(navigation.current.page);
   let heading = $state<HTMLElement>();
   let element = $state<HTMLElement>();
   let controller: AbortController | null = null;
@@ -32,12 +32,12 @@
   let positionRevision = 0;
 
   function save(next: LiveConcertsState) {
-    state = next;
+    navigation = next;
     onStateChange?.(next);
   }
 
   function updatePage(next: LivePage) {
-    save({ ...state, current: { ...state.current, page: next } });
+    save({ ...navigation, current: { ...navigation.current, page: next } });
   }
 
   function stop() {
@@ -60,11 +60,11 @@
     viewport = element ?? null;
     if (!viewport) return;
     const scrollOwner = viewport;
-    setScrollTop(scrollOwner, state.current.scroll);
+    setScrollTop(scrollOwner, navigation.current.scroll);
     heading?.focus({ preventScroll: true });
     function recordScroll() {
       const scroll = getScrollTop(scrollOwner);
-      if (scroll !== state.current.scroll) save({ ...state, current: { ...state.current, scroll } });
+      if (scroll !== navigation.current.scroll) save({ ...navigation, current: { ...navigation.current, scroll } });
     }
     const pageScroll = onPageScroll(scrollOwner, recordScroll);
     scrollOwner.addEventListener("scroll", recordScroll, { passive: true });
@@ -87,28 +87,28 @@
   function navigate(next: LivePage) {
     stop();
     save({
-      ...state,
+      ...navigation,
       current: { page: next, scroll: 0 },
-      history: [...state.history, state.current].slice(-historyLimit),
+      history: [...navigation.history, navigation.current].slice(-historyLimit),
       future: [],
     });
     void restorePosition(0);
   }
 
   export function back(): boolean {
-    const previous = state.history.at(-1);
+    const previous = navigation.history.at(-1);
     if (!allowed || !previous) return false;
     stop();
-    save({ ...state, current: previous, history: state.history.slice(0, -1), future: [state.current, ...state.future] });
+    save({ ...navigation, current: previous, history: navigation.history.slice(0, -1), future: [navigation.current, ...navigation.future] });
     void restorePosition(previous.scroll);
     return true;
   }
 
   export function forward(): boolean {
-    const next = state.future[0];
+    const next = navigation.future[0];
     if (!allowed || !next) return false;
     stop();
-    save({ ...state, current: next, history: [...state.history, state.current], future: state.future.slice(1) });
+    save({ ...navigation, current: next, history: [...navigation.history, navigation.current], future: navigation.future.slice(1) });
     void restorePosition(next.scroll);
     return true;
   }
@@ -222,7 +222,7 @@
   function searchSongs(current: Extract<LivePage, { kind: "songs" }>) {
     const query = current.query.trim();
     if (!query || !liveQueryFits(query)) return;
-    const viewedShows = viewedShowsForArtist(state.viewed, current.artist.id);
+    const viewedShows = viewedShowsForArtist(navigation.viewed, current.artist.id);
     void load("Live songs", signal => request("search_live_songs", {
       artistId: current.artist.id, query, ...(viewedShows.length ? { viewedShows } : {}),
     }, signal), result => updatePage({ ...current, results: result }));
@@ -240,9 +240,9 @@
     }, signal), result => {
       if (result.show.id !== current.show.id || result.show.date !== current.show.date) throw new Error("Show identity changed");
       save({
-        ...state,
-        current: { ...state.current, page: { ...current, details: result, sourceId: result.sources[0]?.id ?? null } },
-        viewed: rememberViewedShow(state.viewed, current.artist.id, current.show),
+        ...navigation,
+        current: { ...navigation.current, page: { ...current, details: result, sourceId: result.sources[0]?.id ?? null } },
+        viewed: rememberViewedShow(navigation.viewed, current.artist.id, current.show),
       });
     });
   }
@@ -276,8 +276,8 @@
         {:else}<p>Live concert metadata from Relisten</p>{/if}
       </div>
       <div class="actions">
-        {#if state.history.length || onBack}<button type="button" onclick={() => { if (!back()) onBack?.(); }}>Back</button>{/if}
-        {#if state.future.length}<button type="button" onclick={forward}>Forward</button>{/if}
+        {#if navigation.history.length || onBack}<button type="button" onclick={() => { if (!back()) onBack?.(); }}>Back</button>{/if}
+        {#if navigation.future.length}<button type="button" onclick={forward}>Forward</button>{/if}
       </div>
     </header>
 
