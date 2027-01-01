@@ -87,9 +87,8 @@ describe("guest library gate", () => {
   });
   it("asks only for the Spotify reads and media servers the server would answer", () => {
     const at = (spotify: GuestSwitches["spotify"], tool: string) => refusedLocally(tool, { provider: "spotify" }, { ...jellyfinOnly, spotify });
-    for (const tool of ["list_remote_playlists", "get_remote_playlist"]) {
-      expect(["matching", "search", "playlists"].map(level => at(level as GuestSwitches["spotify"], tool))).toEqual([true, true, false]);
-    }
+    expect(["matching", "search", "playlists"].map(level => at(level as GuestSwitches["spotify"], "list_remote_playlists"))).toEqual([true, true, false]);
+    expect(["matching", "search", "playlists"].map(level => at(level as GuestSwitches["spotify"], "get_remote_playlist"))).toEqual([true, false, false]);
     expect(["matching", "search", "playlists"].map(level => at(level as GuestSwitches["spotify"], "search_remote_playlists"))).toEqual([true, false, false]);
     expect(refusedLocally("browse_subsonic", {}, jellyfinOnly)).toBe(true);
     expect(refusedLocally("get_subsonic_track_artwork", {}, jellyfinOnly)).toBe(true);

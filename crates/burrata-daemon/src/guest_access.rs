@@ -527,11 +527,27 @@ fn public_playlist_read(perms: &GuestPermissions, name: &str, args: &Value) -> b
         && perms.youtube < YoutubeAccess::Playlists
 }
 
+/// Spotify Search can read an exact playlist only through the public verifier.
+pub(crate) fn public_spotify_playlist_read(
+    perms: &GuestPermissions,
+    name: &str,
+    args: &Value,
+) -> bool {
+    name == "get_remote_playlist"
+        && args["provider"] == "spotify"
+        && perms.spotify == SpotifyAccess::Search
+}
+
 /// The arguments a guest's call really runs with.
 pub fn sanitize_guest_args(perms: &GuestPermissions, name: &str, args: &Value) -> Value {
     let mut args = sanitize_named_track_args(name, args);
     if public_playlist_read(&perms.clone().mapped(), name, &args) {
         args["publicOnly"] = Value::Bool(true);
+    }
+    if name == "get_remote_playlist" && args["provider"] == "spotify" {
+        if let Some(object) = args.as_object_mut() {
+            object.remove("publicOnly");
+        }
     }
     args
 }
@@ -934,7 +950,10 @@ pub fn gate(
             "youtube" => perms.youtube >= YoutubeAccess::Playlists,
             _ => false,
         };
-        return if allowed || public_playlist_read(perms, name, args) {
+        return if allowed
+            || public_playlist_read(perms, name, args)
+            || public_spotify_playlist_read(perms, name, args)
+        {
             Ok(())
         } else {
             Err(denied("The host has not shared that account with guests"))
@@ -2063,6 +2082,18 @@ mod tests {
             "search_remote_playlists",
             json!({"provider":"spotify","query":"x"})
         ));
+        for public_only in [false, true] {
+            let args = json!({"provider":"spotify","playlistId":"a","publicOnly":public_only});
+            assert!(ok(&p, "get_remote_playlist", args.clone()));
+            assert!(public_spotify_playlist_read(
+                &p,
+                "get_remote_playlist",
+                &args
+            ));
+            assert!(sanitize_guest_args(&p, "get_remote_playlist", &args)
+                .get("publicOnly")
+                .is_none());
+        }
         assert!(
             !ok(&p, "list_remote_playlists", json!({"provider":"spotify"})),
             "own playlists need the last step"

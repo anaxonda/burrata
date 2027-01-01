@@ -301,7 +301,41 @@ async function runSpotifyProviderOperation(provider,operation,args,hashes,runtim
       const total=count(tracks.totalCount),hasMore=total===null?tracks.items.length>=limit:offset+tracks.items.length<total,nextCursor=tracks.items.length&&hasMore?String(offset+tracks.items.length):null;
       return {accountId:me.accountId,albumId,album:spotifyAlbum(raw),items,total,nextCursor,reportedTotal:catalogCount(tracks.totalCount),rawCount:tracks.items.length,unrecognizedCount,...(offset>=50?{pagingQualification:'experimental-offset'}:{})};
     }
-    if(operation==='getPlaylist'){const id=String(args.playlistId||'');if(!/^[A-Za-z0-9]{10,64}$/.test(id))fail('UNSUPPORTED','Spotify playlist ID is invalid.');const limit=Math.min(100,Math.max(1,Number(args.limit)||50)),offset=Number(cursor(args.cursor));const body=await gql('fetchPlaylist',{uri:`spotify:playlist:${id}`,offset,limit,enableWatchFeedEntrypoint:false},auth,hashes);const raw=body.data?.playlistV2;if(!raw?.content)fail('PROVIDER_CHANGED','Spotify playlist response was not recognized.');const playlist=spotifyPlaylist(raw,null,me.accountId),rawItems=Array.isArray(raw.content.items)?raw.content.items:[],entries=rawItems.map(x=>{const w=x.itemV2||{},d=w.data||{},uid=first(x.uid,w.uid)||null,uri=first(w._uri,w.uri,d._uri,d.uri);return spotifyTrack(d,uid,uri)||{entryId:uid,trackId:null,title:first(d.name,d.title)||'Unavailable track',artist:'',album:'',durationSeconds:null,url:null,artworkUrl:null,available:false};});const rawTotal=raw.content.totalCount,total=rawTotal===null||rawTotal===undefined||rawTotal===''?null:Number(rawTotal),consumed=rawItems.length,hasMore=total===null?consumed>=limit:offset+consumed<total;return {accountId:me.accountId,playlist,entries,nextCursor:consumed>0&&hasMore?String(offset+consumed):null,total,revision:first(raw.revisionId,raw.snapshotId,raw.revision)||null,complete:!hasMore};}
+    const publicPlaylistVerified=(raw,id)=>{
+      const uri=`spotify:playlist:${id}`;
+      const identities=[['id',id],['uri',uri],['_uri',uri]];
+      if(!identities.some(([key,expected])=>raw[key]===expected)
+        ||identities.some(([key,expected])=>Object.hasOwn(raw,key)&&raw[key]!==expected))return false;
+      let confirmed=false;
+      const check=(key,value)=>{
+        switch(key.toLowerCase()){
+          case 'visibility': {
+            const isPublic=typeof value==='string'&&value.toLowerCase()==='public';
+            confirmed=confirmed||isPublic;
+            return isPublic;
+          }
+          case 'public': case 'ispublic':
+            confirmed=confirmed||value===true;
+            return value===true;
+          case 'collaborative': case 'iscollaborative': case 'unlisted': case 'isunlisted':
+            return value===false;
+          default: return true;
+        }
+      };
+      const attributes=raw.attributes;
+      for(const object of [raw,attributes]){
+        if(object&&typeof object==='object'&&!Array.isArray(object)
+          &&Object.entries(object).some(([key,value])=>!check(key,value)))return false;
+      }
+      const items=Array.isArray(attributes)?attributes:Array.isArray(attributes?.items)?attributes.items:[];
+      for(const item of items){
+        if(['key','name','label'].some(field=>typeof item?.[field]==='string'&&!check(item[field],item.value)))return false;
+      }
+      const count=raw.content?.totalCount;
+      const total=typeof count==='number'||typeof count==='string'&&/^\d+$/.test(count)?Number(count):null;
+      return confirmed&&Array.isArray(raw.content?.items)&&Number.isSafeInteger(total)&&total>=0;
+    };
+    if(operation==='getPlaylist'){const id=String(args.playlistId||'');if(!/^[A-Za-z0-9]{10,64}$/.test(id))fail('UNSUPPORTED','Spotify playlist ID is invalid.');const limit=Math.min(100,Math.max(1,Number(args.limit)||50)),offset=Number(cursor(args.cursor));const body=await gql('fetchPlaylist',{uri:`spotify:playlist:${id}`,offset,limit,enableWatchFeedEntrypoint:false},auth,hashes);const raw=body.data?.playlistV2;if(!raw?.content)fail('PROVIDER_CHANGED','Spotify playlist response was not recognized.');const playlist=spotifyPlaylist(raw,null,me.accountId),rawItems=Array.isArray(raw.content.items)?raw.content.items:[],entries=rawItems.map(x=>{const w=x.itemV2||{},d=w.data||{},uid=first(x.uid,w.uid)||null,uri=first(w._uri,w.uri,d._uri,d.uri);return spotifyTrack(d,uid,uri)||{entryId:uid,trackId:null,title:first(d.name,d.title)||'Unavailable track',artist:'',album:'',durationSeconds:null,url:null,artworkUrl:null,available:false};});const rawTotal=raw.content.totalCount,total=rawTotal===null||rawTotal===undefined||rawTotal===''?null:Number(rawTotal),consumed=rawItems.length,hasMore=total===null?consumed>=limit:offset+consumed<total;return {accountId:me.accountId,playlist,publicPlaylistVerified:publicPlaylistVerified(raw,id),entries,nextCursor:consumed>0&&hasMore?String(offset+consumed):null,total,revision:first(raw.revisionId,raw.snapshotId,raw.revision)||null,complete:!hasMore};}
     if(['addTracks','removeTracks','moveTracks'].includes(operation)){const id=String(args.playlistId||'');if(!/^[A-Za-z0-9]{10,64}$/.test(id))fail('UNSUPPORTED','Spotify playlist ID is invalid.');let name,variables;if(operation==='addTracks'){const uris=args.trackUris;if(!Array.isArray(uris)||!uris.length||uris.length>100||uris.some(x=>!/^spotify:track:[A-Za-z0-9]{10,64}$/.test(x)))fail('UNSUPPORTED','Track URIs must be Spotify track IDs.');name='addToPlaylist';variables={playlistUri:`spotify:playlist:${id}`,playlistItemUris:uris,newPosition:{moveType:'BOTTOM_OF_PLAYLIST',fromUid:null}};}else if(operation==='removeTracks'){const ids=args.entryIds;if(!Array.isArray(ids)||!ids.length||ids.length>100||ids.some(x=>typeof x!=='string'||x.length>180))fail('UNSUPPORTED','Playlist entry IDs are invalid.');name='removeFromPlaylist';variables={playlistUri:`spotify:playlist:${id}`,uids:ids};}else{const ids=args.entryIds;if(!Array.isArray(ids)||!ids.length||ids.length>100||ids.some(x=>typeof x!=='string'||x.length>180))fail('UNSUPPORTED','Playlist entry IDs are invalid.');if(args.beforeEntryId!=null&&(typeof args.beforeEntryId!=='string'||args.beforeEntryId.length>180))fail('UNSUPPORTED','The destination entry ID is invalid.');name='moveItemsInPlaylist';variables={playlistUri:`spotify:playlist:${id}`,uids:ids,newPosition:args.beforeEntryId?{moveType:'BEFORE_UID',fromUid:args.beforeEntryId}:{moveType:'BOTTOM_OF_PLAYLIST',fromUid:null}};}await gql(name,variables,auth,hashes);return {accountId:me.accountId,receipt:{provider:'spotify',operation,playlistId:id,submittedAt:new Date().toISOString()}};}
     fail('UNSUPPORTED',`Unsupported Spotify operation: ${operation}`);
   };

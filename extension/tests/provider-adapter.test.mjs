@@ -50,6 +50,7 @@ test('Spotify playlist rows resolve wrapper URIs, preserve duplicate UIDs, and r
  const normalized=JSON.parse(JSON.stringify(result));
 
  assert.equal(normalized.accountId,'account-123');
+ assert.equal(normalized.publicPlaylistVerified,false);
  assert.equal(normalized.entries.length,4);
  assert.deepEqual(normalized.entries.slice(0,2).map(entry=>entry.trackId),['0123456789abcdefghij','0123456789abcdefghij']);
  assert.deepEqual(normalized.entries.slice(0,2).map(entry=>entry.entryId),['entry-a','entry-b']);
@@ -63,6 +64,22 @@ test('Spotify playlist rows resolve wrapper URIs, preserve duplicate UIDs, and r
   entryId:'entry-unavailable',trackId:null,title:'Removed song',artist:'',album:'',
   durationSeconds:null,url:null,artworkUrl:null,available:false,
  });
+ for(const [fields,verified] of [
+  [{public:true},true],
+  [{visibility:'public',isPublic:true,collaborative:false},true],
+  [{public:null},false],
+  [{public:false},false],
+  [{public:true,isPublic:false},false],
+  [{visibility:'unlisted',public:true},false],
+  [{public:true,collaborative:true},false],
+  [{public:true,attributes:{items:[{key:'visibility',value:'private'}]}},false],
+  [{public:true,uri:'spotify:playlist:Different'},false],
+ ]){
+  Object.assign(playlist,fields);
+  const evidence=await context.BurrataSpotifyProvider.run('spotify','getPlaylist',{playlistId:playlist.id},hashes);
+  assert.equal(evidence.publicPlaylistVerified,verified,JSON.stringify(fields));
+  for(const key of Object.keys(fields))delete playlist[key];
+ }
  assert.equal(normalized.complete,true);
 });
 

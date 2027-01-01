@@ -25,6 +25,7 @@
   import { filterTracks, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
   import type { Track } from "./lib/types";
   import { normalizeSpotifyUserProfileUrl } from "./lib/spotify-profile-url";
+  import { parseSpotifyLink } from "./lib/spotify-link";
   import { providerAccountScope, providerNavigationSnapshots } from "./lib/provider-navigation-snapshots";
 
   let queueAnchor = $state<DOMRect | null>(null);
@@ -94,7 +95,15 @@
   let scrollTop = 0;
   let restoreGeneration = 0;
   let initializedKey = "";
-  const snapshotKey = () => `${provider}:${playlistUrl}`;
+  const spotifyGuestAccess = $derived(provider === "spotify" && webDevice.active?.guest ? webDevice.me?.permissions?.spotify ?? "off" : null);
+  const publicSpotifyView = $derived(spotifyGuestAccess !== null && spotifyGuestAccess !== "playlists");
+  const canPlayPlaylist = $derived(!publicSpotifyView || webDevice.me?.permissions?.searchOnline === true);
+  const playlistTitle = $derived(page?.title || (publicSpotifyView ? undefined : knownTitle));
+  const spotifyExternalUrl = $derived.by(() => {
+    const link = parseSpotifyLink(/^[A-Za-z0-9]{22}$/.test(playlistUrl) ? `spotify:playlist:${playlistUrl}` : playlistUrl);
+    return publicSpotifyView && link?.kind === "playlist" ? link.url : null;
+  });
+  const snapshotKey = () => `${provider}:${playlistUrl}${spotifyGuestAccess === null ? "" : `:${spotifyGuestAccess}`}`;
 
   const visibleOccurrences = $derived.by(() => {
     const range = durationRange(minDuration, maxDuration);
@@ -157,7 +166,7 @@
 
   function saveSnapshot(key: string) {
     const snapshot: DetailSnapshot = { page, tracks, cursor, seenCursors: [...seenCursors], filter, sort, sortDirection, minDuration, maxDuration, scroll: scrollElement ? getScrollTop(scrollElement) : scrollTop, loadedCount: tracks.length, needsRefetch: false };
-    if (accountScope) providerNavigationSnapshots.put({ kind: "playlist-detail", key, accountScope, snapshot, rows: tracks.length, stripRows: value => ({ ...value, page: null, tracks: [], cursor: null, seenCursors: [], needsRefetch: true }) });
+    if (accountScope && spotifyGuestAccess === null) providerNavigationSnapshots.put({ kind: "playlist-detail", key, accountScope, snapshot, rows: tracks.length, stripRows: value => ({ ...value, page: null, tracks: [], cursor: null, seenCursors: [], needsRefetch: true }) });
   }
 
   async function restoreOrBrowse() {
@@ -165,10 +174,10 @@
     const requestedKey = snapshotKey();
     const isCurrent = () => !destroyed && generation === restoreGeneration && requestedKey === snapshotKey();
     browseGeneration++; providerReads.cancelAll();
-    const scope = await providerAccountScope(call, provider);
+    const scope = spotifyGuestAccess === null ? await providerAccountScope(call, provider) : null;
     if (!isCurrent()) return;
     accountScope = scope;
-    const saved = providerNavigationSnapshots.get<DetailSnapshot>("playlist-detail", snapshotKey(), accountScope);
+    const saved = spotifyGuestAccess === null ? providerNavigationSnapshots.get<DetailSnapshot>("playlist-detail", snapshotKey(), accountScope) : null;
     browseGeneration++;
     providerReads.cancelAll();
     if (saved && isCurrent()) {
@@ -208,13 +217,14 @@
     if (restoreToken === undefined) { cancelRestore(); generation = browseGeneration; }
     else if (restoreToken !== restoreGeneration) return;
     const requestGeneration = generation ?? browseGeneration;
+    const requestedKey = snapshotKey();
     if ((loading || loadingMore) && requestGeneration === browseGeneration) return;
     const requestedCursor = reset ? null : cursor;
     if (!reset && requestedCursor) seenCursors.add(requestedCursor);
     loading = reset; loadingMore = !reset; error = ""; notice = "";
     try {
       const result = await providerReads.read<Page>("browse_remote_playlist", { provider: requestProvider, playlistId: requestPlaylistUrl, ...(requestedCursor ? { cursor: requestedCursor } : {}) });
-      if (destroyed || requestGeneration !== browseGeneration || (restoreToken !== undefined && restoreToken !== restoreGeneration) || requestProvider !== provider || requestPlaylistUrl !== playlistUrl) return;
+      if (destroyed || requestGeneration !== browseGeneration || requestedKey !== snapshotKey() || (restoreToken !== undefined && restoreToken !== restoreGeneration) || requestProvider !== provider || requestPlaylistUrl !== playlistUrl) return;
       const previousPage = page;
       page = reset || !previousPage ? result : {
         ...result,
@@ -244,7 +254,12 @@
         page = { ...page!, complete: false };
         error = "Stopped loading because the provider repeated a page cursor. The tracks loaded so far are shown; the playlist may be incomplete.";
       } else cursor = nextCursor;
-    } catch (failure) { if (!destroyed && requestGeneration === browseGeneration && (restoreToken === undefined || restoreToken === restoreGeneration)) error = `Could not load playlist tracks: ${String(failure)}`; }
+    } catch (failure) {
+      if (!destroyed && requestGeneration === browseGeneration && requestedKey === snapshotKey() && (restoreToken === undefined || restoreToken === restoreGeneration)) {
+        if (publicSpotifyView) { page = null; tracks = []; cursor = null; }
+        error = publicSpotifyView ? "Spotify did not confirm that this playlist page is public." : `Could not load playlist tracks: ${String(failure)}`;
+      }
+    }
     finally { if (!destroyed && requestGeneration === browseGeneration && (restoreToken === undefined || restoreToken === restoreGeneration)) { loading = false; loadingMore = false; } }
   }
 
@@ -366,15 +381,15 @@
       <div class="playlist-hero-cover" aria-hidden="true"><PlaylistArtwork coverUrl={playlistCoverUrl} urls={playlistArtworkUrls} fallback="♫" /></div>
       <div class="playlist-title-copy">
         {#if !oneRow}<span class="playlist-kind">{provider === "spotify" ? "Spotify playlist" : "YouTube playlist"}</span>{/if}
-        <h2 id="remote-playlist-detail-title" title={page?.title || knownTitle}>{page?.title || knownTitle || "Remote playlist"}</h2>
+        <h2 id="remote-playlist-detail-title" title={playlistTitle}>{playlistTitle || "Remote playlist"}</h2>
         {#if oneRow}{:else if ownerUrl()}<p class="playlist-creator">By <button class="creator-profile-link remote-detail-owner" aria-label={provider === "spotify" && onBrowseOwner ? `Browse ${page?.ownerName || "creator"} playlists` : `Open ${page?.ownerName || "creator"} profile in browser`} title={provider === "spotify" && onBrowseOwner ? `Browse ${page?.ownerName || "creator"} playlists` : `Open ${page?.ownerName || "creator"} profile in browser`} onclick={openOwner}>{page?.ownerName || "Open creator profile"}</button></p>{:else if page?.ownerName}<p class="playlist-creator">By {page.ownerName}</p>{/if}
         <!-- No "0 tracks" while nothing has been loaded. -->
         {#if !oneRow && summaryLine}<p class="playlist-summary">{summaryLine}</p>{/if}
       </div>
     </div>
-    <CollectionActions class="remote-detail-actions header-actions" name={page?.title || "playlist"} disabled={!visibleTracks.length} playTitle={`Play ${actionScope}`} onPlay={playAll} onShuffle={oneRow ? undefined : shuffleAll}
+    <CollectionActions class="remote-detail-actions header-actions" name={page?.title || "playlist"} disabled={!canPlayPlaylist || !visibleTracks.length} playTitle={`Play ${actionScope}`} onPlay={playAll} onShuffle={oneRow ? undefined : shuffleAll}
       save={oneRow || webDevice.active?.guest ? undefined : { saved: false, label: "Add to library", disabled: adding || !page, onToggle: () => void addToLibrary() }}
-      onMore={tracks.length || oneRow && page ? button => { button.focus(); queueAnchor = button.getBoundingClientRect(); } : undefined} moreLabel="More playlist actions" />
+      onMore={canPlayPlaylist && (tracks.length || oneRow && page) ? button => { button.focus(); queueAnchor = button.getBoundingClientRect(); } : undefined} moreLabel="More playlist actions" />
     {#if playlistBackdrop}<img class="playlist-ambient" src={playlistBackdrop} alt="" aria-hidden="true" />{/if}
   </header>
   {#if queueAnchor}
@@ -398,9 +413,10 @@
   {/if}
   {#if loading}<p class="remote-detail-status" role="status">Loading playlist…</p>{/if}
   {#if error}<p class="remote-detail-error" role="alert">{cleanErrorText(error)}</p>{/if}
+  {#if error && spotifyExternalUrl}<p class="remote-detail-status"><a href={spotifyExternalUrl} target="_blank" rel="noreferrer">Open in Spotify</a></p>{/if}
   {#if notice}<p class="remote-detail-notice" role="status">{notice}</p>{/if}
   {#if adding && importProgress}<div class="remote-detail-progress" role="status"><span>Adding playlist · {progressCount()} of {importProgress.total ?? 1}</span><progress max={importProgress.total || 1} value={progressCount()}></progress><button onclick={() => void cancelImport()} disabled={cancelRequested}>{cancelRequested ? "Canceling…" : "Cancel import"}</button></div>{/if}
-  {#if tracks.length}<TrackList presentation="playlist" scrollContainer={scrollElement} tracks={visibleTracks} selectionContext={`playlist:${provider}:${playlistUrl}`} selectionKeys={visibleOccurrences.map(row => String(row.sourceIndex))} selectionTracks={tracks} selectionTrackKeys={tracks.map((_, index) => String(index))} listLabel={`${page?.title || "Remote playlist"} tracks`} meta={trackMeta} onPlay={onPlay} onQueue={onQueue} onQueueSelected={onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onNext={onNext} onDownload={onDownload} onFavorite={onFavorite} onPlaylist={onPlaylist} {onAddSelectedToPlaylist} onArtist={onArtist} onAlbum={onAlbum} onInfo={onInfo} onContext={onContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />{:else if !loading && !error && page}<p class="remote-detail-status">{emptyStateMessage}</p>{/if}
+  {#if tracks.length}<TrackList presentation="playlist" scrollContainer={scrollElement} tracks={visibleTracks} selectionContext={`playlist:${provider}:${playlistUrl}`} selectionKeys={visibleOccurrences.map(row => String(row.sourceIndex))} selectionTracks={tracks} selectionTrackKeys={tracks.map((_, index) => String(index))} listLabel={`${page?.title || "Remote playlist"} tracks`} meta={trackMeta} onPlay={canPlayPlaylist ? onPlay : undefined} onQueue={canPlayPlaylist ? onQueue : undefined} onQueueSelected={canPlayPlaylist && onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onNext={canPlayPlaylist ? onNext : undefined} onDownload={canPlayPlaylist ? onDownload : undefined} onFavorite={onFavorite} onPlaylist={onPlaylist} {onAddSelectedToPlaylist} onArtist={onArtist} onAlbum={onAlbum} onInfo={onInfo} onContext={onContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />{:else if !loading && !error && page}<p class="remote-detail-status">{emptyStateMessage}</p>{/if}
   {#if cursor}<button class="remote-detail-more" use:autoPage={{key:`${cursor}:${tracks.length}`,enabled:!loadingMore&&!loading,onMore:() => browse(false)}} disabled={loadingMore} onclick={() => void browse(false)}>{loadingMore ? "Loading more…" : "Load more tracks"}</button>{/if}
   {#if page?.complete !== true && !cursor}<button class="remote-detail-retry primary" disabled={loading || loadingMore} onclick={retryPlaylistBrowse}>{loading ? "Retrying playlist…" : "Retry loading playlist"}</button>{/if}
 </section>

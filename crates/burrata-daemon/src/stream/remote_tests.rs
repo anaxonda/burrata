@@ -1685,13 +1685,21 @@ impl burrata_providers::provider_transport::ProviderTransport for FakeSpotify {
             "getPlaylist" => {
                 let id = args["playlistId"].as_str().unwrap_or_default();
                 let song = "P".repeat(22);
-                Ok(json!({"accountId":"fixture",
+                let mut raw = json!({"accountId":"fixture",
                     "playlist":{"id":id,"url":format!("https://open.spotify.com/playlist/{id}"),
                         "title":"Fixture mix","total":1},
                     "entries":[{"entryId":"entry-one","trackId":song,"title":"Fixture track",
                         "artist":"Fixture artist",
                         "url":format!("https://open.spotify.com/track/{song}")}],
-                    "total":1,"complete":true}))
+                    "total":1,"complete":true});
+                if id == "V".repeat(22) {
+                    raw["publicPlaylistVerified"] = json!(true);
+                    raw["playlist"]["visibility"] = json!("public");
+                    raw["playlist"]["isPublic"] = json!(true);
+                    raw["playlist"]["ownerName"] = json!("Fixture host account profile");
+                    raw["playlist"]["canEdit"] = json!(true);
+                }
+                Ok(raw)
             }
             other => Err(format!("unexpected operation {other}")),
         }
@@ -1986,6 +1994,64 @@ async fn spotify_call(
         crate::remote_http::call_response(remote, &headers, Ok(axum::Json(body.unwrap())), false)
             .await;
     reply.0.to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spotify_search_opens_only_verified_public_playlist_pages() {
+    use crate::guest_access::SpotifyAccess;
+    use serde_json::json;
+    let _turn = SPOTIFY_LOOKUPS.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (daemon, ctx, remote, device, token) =
+        spotify_guest(dir.path(), Arc::new(FakeSpotify::default())).await;
+    let mut perms = daemon.devices.guest_permissions(&device.id).unwrap();
+    perms.spotify = SpotifyAccess::Search;
+    // Public playlist inspection follows Spotify Search independently of online playback.
+    perms.search_online = false;
+    daemon
+        .devices
+        .set_guest_permissions(&device.id, perms)
+        .unwrap();
+    let checked = spotify_call(
+        &remote,
+        &token,
+        "get_remote_playlist",
+        json!({"provider":"spotify","playlistId":"V".repeat(22),"publicOnly":false}),
+    )
+    .await;
+    assert!(checked.contains("Fixture mix"), "{checked}");
+    assert!(
+        !checked.contains("Fixture host account profile"),
+        "{checked}"
+    );
+    assert!(!checked.contains("canEdit"), "{checked}");
+    assert!(!checked.contains("accountId"), "{checked}");
+    let song = format!("spotify:{}", "P".repeat(22));
+    assert!(ctx.store.get_track(&song).unwrap().is_none());
+    assert!(ctx.store.guest_spotify_track(&song).unwrap().is_none());
+    assert!(
+        authorize_guest_stream(&ctx, &daemon.devices, Some(&device), &song, false, true)
+            .await
+            .is_err()
+    );
+    let unverified = spotify_call(
+        &remote,
+        &token,
+        "get_remote_playlist",
+        json!({"provider":"spotify","playlistId":"U".repeat(22),"publicOnly":true}),
+    )
+    .await;
+    assert!(unverified.contains("TOKEN_SCOPE_DENIED"), "{unverified}");
+    assert!(!unverified.contains("Fixture mix"), "{unverified}");
+    let account = spotify_call(
+        &remote,
+        &token,
+        "list_remote_playlists",
+        json!({"provider":"spotify"}),
+    )
+    .await;
+    assert!(account.contains("TOKEN_SCOPE_DENIED"), "{account}");
+    daemon.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

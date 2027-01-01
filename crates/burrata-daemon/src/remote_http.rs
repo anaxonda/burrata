@@ -767,6 +767,10 @@ async fn gated_call(
             perms
         })
     };
+    let public_spotify_playlist = !device.is_party_guest()
+        && guest_perms.as_ref().is_some_and(|perms| {
+            crate::guest_access::public_spotify_playlist_read(perms, name, &call.arguments)
+        });
     let youtube_link = call.name == "resolve_youtube_link";
     if youtube_link && (device.is_party_guest() || device.is_guest() && guest_perms.is_none()) {
         return Err(party_denied());
@@ -1294,6 +1298,7 @@ async fn gated_call(
     let guest_caller = if device.is_guest() || device.is_party_guest() {
         let mut scope = burrata_store::storage::GuestSearchScope {
             device_id: device.id.clone(),
+            public_spotify_playlist,
             ..Default::default()
         };
         if let Some(p) = guest_perms.as_ref() {
@@ -1397,6 +1402,7 @@ async fn gated_call(
     if !device.is_party_guest()
         && guest_perms.is_some()
         && (radio_lyrics
+            || public_spotify_playlist
             || crate::guest_access::connected_catalog(&call.name)
             || matches!(
                 call.name.as_str(),
