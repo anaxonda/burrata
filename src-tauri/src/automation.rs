@@ -120,8 +120,8 @@ const UI_SETTINGS_CATEGORIES: &[&str] = &[
     "advanced",
 ];
 
-/// Settings-search result targets (`target` in src/lib/settings-search.ts)
-/// and their categories. A test keeps this list equal to the frontend's.
+/// Automation targets from settings search and their categories.
+/// A test keeps this list equal to the frontend catalog, which excludes UI-only entries.
 const UI_SETTINGS_SEARCH_TARGETS: &[(&str, &str)] = &[
     ("appearance-theme", "general"),
     ("appearance-print-theme", "general"),
@@ -9767,6 +9767,7 @@ mod tests {
         let frontend = source
             .lines()
             .filter(|line| line.trim_start().starts_with("{ category: "))
+            .filter(|line| !line.contains(", uiOnly: true"))
             .map(|line| {
                 let field = |name: &str| {
                     let start = line.find(&format!("{name}: \"")).unwrap() + name.len() + 3;
@@ -9805,6 +9806,8 @@ mod tests {
             json!({"view":"settings","settingsCategory":"playback","settingsTarget":"acoustid-connection"}),
             json!({"view":"library","settingsTarget":"acoustid-connection"}),
             json!({"view":"settings","settingsTarget":"no-such-setting"}),
+            json!({"view":"settings","settingsTarget":"appearance-font"}),
+            json!({"view":"settings","settingsTarget":"appearance-hide-sidebar"}),
             json!({"view":"settings","settingsTarget":"acoustid-connection","settingsControl":"playbackStartupTimeout"}),
         ] {
             assert!(parse_ui_navigation_request(&invalid).is_err(), "{invalid}");

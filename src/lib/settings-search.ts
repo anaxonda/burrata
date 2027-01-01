@@ -195,7 +195,9 @@ export function settingForTarget(target: string, desktop: boolean): { target: st
   return setting && (!setting.desktopOnly || desktop) ? { target: setting.target, category: setting.category } : null;
 }
 
-/** Print is now an option in the shared Theme control. Keep existing navigation targets. */
+/** Keep public navigation targets stable when their rendered controls change. */
 export function settingsControlId(target: string): string {
-  return target === "appearance-print-theme" ? "appearance-theme" : target;
+  if (target === "appearance-print-theme") return "appearance-theme";
+  if (target === "music-directory-setting") return "music-folder-setting";
+  return target;
 }

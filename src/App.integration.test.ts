@@ -7604,6 +7604,26 @@ describe("saved recording navigation", () => {
     }
   });
 
+  it("focuses the Music folder row using its published settings search target", async () => {
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(20, 30, 200, 44));
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+      const requestId = "focus-music-folder";
+      const target = { kind: "view", view: "settings", settingsCategory: "downloads", settingsTarget: "music-directory-setting" };
+      eventHandlers.get("automation-ui-navigation")!({ event: "automation-ui-navigation", id: 1, payload: { requestId, target } });
+      await settle();
+      const row = document.getElementById("music-folder-setting");
+      expect(row?.textContent).toContain("Music folder");
+      expect(document.activeElement).toBe(row);
+      expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",
+        expect.objectContaining({ requestId, destination: "settings", status: "complete" }));
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
   it.each([
     {kind:"view",view:"settings",settingsCategory:"arbitrary"},
     {kind:"view",view:"library",settingsCategory:"playback"},
