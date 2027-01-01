@@ -11,7 +11,7 @@ export const GUEST_TOOL_LISTS = {
   BASELINE: ["get_settings", "get_my_permissions"],
   SEARCH_TOOLS: ["list_search_sources", "search_source", "catalog_artist_suggestions"],
   CATALOG_PAGE_TOOLS: [
-    "get_release_tracks", "get_release_editions", "get_remote_album_tracks", "get_remote_track", "get_remote_artist",
+    "get_release_tracks", "get_release_editions", "get_discogs_master_versions", "get_remote_album_tracks", "get_remote_track", "get_remote_artist",
     "get_artist_profile", "get_artist_discography", "get_artist_releases", "get_artist_top_tracks", "get_artist_tracks",
     "get_artist_artwork", "get_artist_ai_text", "get_artist_collaborations", "browse_remote_artist_tracks", "lookup_recording_artwork",
   ],
