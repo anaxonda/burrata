@@ -428,7 +428,25 @@ impl ArtistService {
         ttl: u64,
         discogs_token: Option<&str>,
     ) -> Result<Value, String> {
-        if let Some(value) = self.store.get_provider_cache(namespace, cache_key)? {
+        self.get_json_with_cache_check(namespace, cache_key, url, ttl, discogs_token, |_| true)
+            .await
+    }
+
+    async fn get_json_with_cache_check(
+        &self,
+        namespace: &str,
+        cache_key: &str,
+        url: Url,
+        ttl: u64,
+        discogs_token: Option<&str>,
+        cacheable: impl Fn(&Value) -> bool,
+    ) -> Result<Value, String> {
+        let cached = || {
+            self.store
+                .get_provider_cache(namespace, cache_key)
+                .map(|value| value.filter(&cacheable))
+        };
+        if let Some(value) = cached()? {
             return Ok(value);
         }
         // Identical profile/tab requests share one cache fill. Weak entries
@@ -453,23 +471,28 @@ impl ArtistService {
         let _guard = tokio::time::timeout_at(deadline, gate.lock())
             .await
             .map_err(|_| "Catalog request timed out; try again".to_owned())?;
-        if let Some(value) = self.store.get_provider_cache(namespace, cache_key)? {
+        if let Some(value) = cached()? {
             return Ok(value);
         }
-        tokio::time::timeout_at(
+        let value = tokio::time::timeout_at(
             deadline,
-            self.get_json_uncached(namespace, cache_key, url, ttl, discogs_token),
+            self.get_json_uncached(namespace, url, discogs_token),
         )
         .await
-        .map_err(|_| "Catalog request timed out; try again".to_owned())?
+        .map_err(|_| "Catalog request timed out; try again".to_owned())??;
+        // A cache write must never discard a valid provider response.
+        if cacheable(&value) {
+            let _ = self
+                .store
+                .set_provider_cache(namespace, cache_key, &value, ttl);
+        }
+        Ok(value)
     }
 
     async fn get_json_uncached(
         &self,
         namespace: &str,
-        cache_key: &str,
         url: Url,
-        ttl: u64,
         discogs_token: Option<&str>,
     ) -> Result<Value, String> {
         let rate_target = if namespace.starts_with("artists.places.musicbrainz.") {
@@ -490,20 +513,14 @@ impl ArtistService {
         } else {
             None
         };
-        let value = self
-            .send_json_with_status(
-                rate_target,
-                url,
-                namespace.contains("monochrome"),
-                discogs_token,
-            )
-            .await
-            .map_err(|(_, error)| error)?;
-        // A cache write must never discard a valid provider response.
-        let _ = self
-            .store
-            .set_provider_cache(namespace, cache_key, &value, ttl);
-        Ok(value)
+        self.send_json_with_status(
+            rate_target,
+            url,
+            namespace.contains("monochrome"),
+            discogs_token,
+        )
+        .await
+        .map_err(|(_, error)| error)
     }
 
     async fn send_json_with_status(

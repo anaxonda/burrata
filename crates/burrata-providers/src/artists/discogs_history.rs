@@ -4,6 +4,7 @@ use burrata_core::release_date::{normalize_release_date, ReleaseWindow};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashSet;
+use url::Url;
 
 pub(super) const CACHE: &str = "artists.release-history.discogs.v1";
 const PAGE_SIZE: u32 = 100;
@@ -78,6 +79,8 @@ pub struct DiscogsMasterVersions {
     next_cursor: Option<String>,
     total: Option<u32>,
     partial: bool,
+    #[serde(skip)]
+    cacheable: bool,
 }
 
 impl ArtistService {
@@ -96,19 +99,24 @@ impl ArtistService {
         }
         let master = &request.master_id;
         let page = request.page;
+        let mut url = Url::parse(&format!(
+            "{}/masters/{master}/versions",
+            self.endpoints.discogs
+        ))
+        .map_err(|_| DiscogsHistoryError::Unavailable)?;
+        url.query_pairs_mut()
+            .append_pair("page", &page.to_string())
+            .append_pair("per_page", &PAGE_SIZE.to_string())
+            .append_pair("sort", "released")
+            .append_pair("sort_order", "asc");
         let value = self
-            .discogs_json(
-                &format!("masters/{master}/versions"),
-                &[
-                    ("page", page.to_string()),
-                    ("per_page", PAGE_SIZE.to_string()),
-                    ("sort", "released".into()),
-                    ("sort_order", "asc".into()),
-                ],
+            .get_json_with_cache_check(
                 CACHE,
                 &format!("{master}:{page}"),
+                url,
                 LIST_TTL,
-                token,
+                Some(token),
+                |value| parse_page(request, value).is_ok_and(|result| result.cacheable),
             )
             .await
             .map_err(|_| DiscogsHistoryError::Unavailable)?;
@@ -175,11 +183,11 @@ fn parse_page(
     request: &DiscogsMasterVersionsRequest,
     value: &Value,
 ) -> Result<DiscogsMasterVersions, DiscogsHistoryError> {
+    let page = request.page;
     let raw = value["versions"]
         .as_array()
         .ok_or(DiscogsHistoryError::InvalidResponse)?;
     let pagination = &value["pagination"];
-    let page = request.page;
     let echoed = pagination["page"].as_u64();
     if echoed.is_some_and(|actual| actual != u64::from(page)) {
         return Err(DiscogsHistoryError::InvalidResponse);
@@ -217,7 +225,7 @@ fn parse_page(
         .filter_map(parse_version)
         .filter(|item| seen.insert(item.id.clone()))
         .collect();
-    let partial = raw.len() != items.len()
+    let malformed = raw.len() != items.len()
         || echoed.is_none()
         || total.is_none()
         || per_page.is_none()
@@ -225,13 +233,13 @@ fn parse_page(
         || reported_pages
             .or(counted_pages)
             .is_some_and(|pages| u64::from(page) > pages)
-        || expected.is_some_and(|expected| raw.len() != expected)
-        || (more && page == MAX_PAGES);
+        || expected.is_some_and(|expected| raw.len() != expected);
     Ok(DiscogsMasterVersions {
         items,
         next_cursor: (more && page < MAX_PAGES).then(|| request.cursor(page + 1)),
         total,
-        partial,
+        partial: malformed || (more && page == MAX_PAGES),
+        cacheable: !malformed,
     })
 }
 
@@ -369,6 +377,7 @@ mod tests {
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.total, Some(11));
         assert!(page.partial && page.next_cursor.is_none());
+        assert!(page.cacheable);
 
         let request = DiscogsMasterVersionsRequest::new("481", MASTER, None).unwrap();
         let page = parse_page(
@@ -381,6 +390,7 @@ mod tests {
         .unwrap();
         assert_eq!(page.items.len(), 1);
         assert!(page.partial);
+        assert!(!page.cacheable);
         let empty = parse_page(
             &request,
             &json!({
@@ -391,6 +401,63 @@ mod tests {
         assert!(!empty.partial && empty.items.is_empty() && empty.next_cursor.is_none());
         assert!(parse_page(&request, &json!({"pagination":{"page":2},"versions":[]})).is_err());
         assert!(parse_page(&request, &json!({"pagination":{"page":1},"versions":{}})).is_err());
+    }
+
+    #[tokio::test]
+    async fn invalid_cached_and_live_history_pages_do_not_block_retry() {
+        use axum::{routing::get, Json, Router};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let requests = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&requests);
+        let app = Router::new().route(
+            "/masters/481/versions",
+            get(move || async move {
+                if count.fetch_add(1, Ordering::Relaxed) == 0 {
+                    return Json(json!({"pagination":{"page":1},"versions":{}}));
+                }
+                Json(json!({
+                    "pagination":{"page":1,"pages":1,"per_page":100,"items":1},
+                    "versions":[{"id":987,"title":"Release"}]
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let store =
+            Arc::new(crate::test_support::open_store(std::path::Path::new(":memory:")).unwrap());
+        let stale = json!({"pagination":{"page":2},"versions":[{"id":900,"title":"Wrong page"}]});
+        store
+            .set_provider_cache(CACHE, "481:1", &stale, LIST_TTL)
+            .unwrap();
+        let mut artists = ArtistService::new(Arc::clone(&store)).unwrap();
+        artists.use_artist_fixture_endpoints(&origin);
+        let request = DiscogsMasterVersionsRequest::new("481", MASTER, None).unwrap();
+        let token = "fixture-fake-token";
+
+        assert!(matches!(
+            artists.get_discogs_master_versions(&request, token).await,
+            Err(DiscogsHistoryError::InvalidResponse)
+        ));
+        assert_eq!(requests.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            store.get_provider_cache(CACHE, "481:1").unwrap(),
+            Some(stale)
+        );
+        for _ in 0..2 {
+            let versions = artists
+                .get_discogs_master_versions(&request, token)
+                .await
+                .unwrap();
+            assert_eq!(versions.items[0].id, "987");
+            assert!(!versions.partial);
+        }
+        assert_eq!(requests.load(Ordering::Relaxed), 2);
+        server.abort();
     }
 
     #[tokio::test]
