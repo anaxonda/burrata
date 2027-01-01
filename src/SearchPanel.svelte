@@ -10,7 +10,7 @@
   import { escapeLayer } from "./lib/dismiss";
   import SearchMoreMenu from "./SearchMoreMenu.svelte";
   import { fromLegacy, toLegacy, trackListSpec } from "./lib/list-filter-bridge";
-  import { defaultState, durationRange, loadState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
+  import { defaultState, describe, durationRange, loadState, saveState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
   import type { ActionEntry, ActionGroup } from "./lib/track-actions";
   import type { MenuIconName } from "./lib/menu-icon";
   import { observeHeight } from "./lib/observe-height";
@@ -177,11 +177,26 @@
   let searchHistoryOpen = $state(false);
   // Phone layout: the sheet holds search options. The local text filter stays with the results.
   let filtersOpen = $state(false);
+  let searchOptionsButton = $state<HTMLButtonElement>();
+  let searchOptionsHeading = $state<HTMLElement>();
+  let activeFilterBar = $state<HTMLElement>();
+  const searchId = $props.id();
+  const searchOptionsId = `${searchId}-options`;
+  async function openSearchOptions() {
+    filtersOpen = true;
+    await tick();
+    if (filtersOpen) searchOptionsHeading?.focus({ preventScroll: true });
+  }
+  function closeSearchOptions() {
+    closeSourcePicker();
+    filtersOpen = false;
+    searchOptionsButton?.focus({ preventScroll: true });
+  }
   const PREVIEW_ROWS = 5;
   let expandedGroups = $state<Record<string, boolean>>({});
   $effect(() => { if (!phone) filtersOpen = false; });
   // Android Back / swipe-back closes the filters sheet before it leaves the page.
-  $effect(() => { if (!(phone && filtersOpen)) return; return pushLayer(() => { filtersOpen = false; }); });
+  $effect(() => { if (!(phone && filtersOpen)) return; return pushLayer(closeSearchOptions); });
   let searchInputElement: HTMLInputElement | null = null;
   let searchHistoryIndex = $state(-1);
   import { groupArtistResults, type ArtistResultInput } from "./lib/artist-result-grouping";
@@ -269,7 +284,6 @@
   const effectiveSort = $derived(trackControlsApplicable ? collectedSort : "sourceOrder");
   const effectiveDirection = $derived(trackControlsApplicable ? collectedDirection : "asc");
   const uploadApplicable = $derived((kind === "videos" || kind === "tracks") && searchMode === "online" && activeSourceIds().includes("youtube"));
-  const hasActiveSearchFilters = $derived(searchMode !== "online" || sourceChoice !== "all" || !mergeCatalogs || kind !== "all");
 
   $effect(() => {
     const initial = initialSources;
@@ -787,7 +801,7 @@
   let pickerLeft = $state(8);
   let pickerTop = $state(8);
   let pickerMaxHeight = $state(300);
-  const sourcePickerId = $props.id();
+  const sourcePickerId = `${searchId}-sources`;
   const selectedSourceIds = $derived(activeSourceIds());
   const artistSuggestionsAvailable = $derived(searchSuggestionsEnabled && !!(searchArtists || federatedArtistSuggestions) && searchMode === "online" && selectedSourceIds.length > 0);
   $effect(() => {
@@ -1018,10 +1032,10 @@
     if (statuses[sourceId] === "Searching Soulseek…") statuses = { ...statuses, [sourceId]: "Cancelled" };
     await call("cancel_slskd_search", { searchId: id }).catch(() => {});
   }
-  async function runSearch(appendSource?: string, collection = false, collectionRun = collectionRequest, automationRequestId: string | null = null, collectionBudget?: { used: number }, expand = false) {
+  async function runSearch(appendSource?: string, collection = false, collectionRun = collectionRequest, automationRequestId: string | null = null, collectionBudget?: { used: number }, expand = false, queryOverride?: string) {
     if (!appendSource) cancelSearchTrackSelection();
     if (activeAutomationSearchId && activeAutomationSearchId !== automationRequestId) cancelAutomationSearch();
-    const term = (appendSource || expand ? submitted : text).trim();
+    const term = (queryOverride ?? (appendSource || expand ? submitted : text)).trim();
     if (!term) return;
     if (appendSource && loadingSourceRequests[appendSource] === generation) return;
     if (!appendSource) {
@@ -1354,7 +1368,7 @@
     group: groupBySource ? "source" : "none",
     extras: (uploadApplicable ? { uploaded: uploadedFilter } : {}) as Record<string, string>,
   });
-  function setSearchView(next: ListFilterState) {
+  function setSearchView(next: ListFilterState, refreshUploads = true) {
     if (searchSpec.groups && groupBySource !== (next.group === "source")) {
       groupBySource = next.group === "source";
       if (!groupBySource) requestCatalogIdentityLinks(generation);
@@ -1366,8 +1380,76 @@
     minimumDuration = vars.minDuration; maximumDuration = vars.maxDuration;
     // "Uploaded" is applied by the source, so a change asks it again.
     const uploaded = next.extras.uploaded as UploadedFilter | undefined;
-    if (uploaded && uploaded !== uploadedFilter) { uploadedFilter = uploaded; if (submitted) void runSearch(); }
+    if (uploaded && uploaded !== uploadedFilter) { uploadedFilter = uploaded; if (refreshUploads && submitted) void runSearch(); }
   }
+  type SearchFilterChip = { id: string; label: string; clear: () => void; rerunsSearch?: boolean };
+  const activeSearchFilters = $derived.by(() => {
+    const filters: SearchFilterChip[] = [];
+    if (searchMode === "library" && enabledOnlineSources.length) {
+      filters.push({ id: "scope", label: "My library", clear: () => { searchMode = "online"; }, rerunsSearch: true });
+    }
+    if (searchMode === "online" && selectedSourceIds.length < enabledOnlineSources.length) {
+      filters.push({ id: "sources", label: `Sources: ${sourceSummary}`, clear: () => { sourceChoice = "all"; customSourceIds = []; }, rerunsSearch: true });
+    }
+    if (kind !== (guest ? "tracks" : "all")) {
+      filters.push({ id: "result-type", label: `Type: ${kinds.find(item => item.id === kind)?.label ?? kind}`, clear: () => { kind = guest ? "tracks" : "all"; }, rerunsSearch: true });
+    }
+    if (searchMode === "online" && !guest && !mergeCatalogs && !groupedBySource && !selectedSource && selectedSourceIds.length) {
+      filters.push({ id: "catalogs", label: "Separate catalogs", clear: () => { mergeCatalogs = true; }, rerunsSearch: true });
+    }
+    for (const chip of describe(searchSpec, searchView)) {
+      if (chip.id === "sort" || chip.id === "group") continue;
+      filters.push({
+        id: chip.id, label: chip.id === "length" ? `Duration: ${chip.label}` : chip.label,
+        clear: () => {
+          const next = chip.clear(searchView);
+          setSearchView(next, false);
+          saveState(searchSpec, next);
+        },
+        rerunsSearch: chip.id === "extra:uploaded",
+      });
+    }
+    if (resultFilter.trim()) {
+      filters.push({ id: "result-text", label: `Results matching “${resultFilter.trim()}”`, clear: () => { resultFilter = ""; } });
+    }
+    return filters;
+  });
+  const searchOptionsLabel = $derived(activeSearchFilters.length
+    ? `Search options, ${activeSearchFilters.length} active filter${activeSearchFilters.length === 1 ? "" : "s"}`
+    : "Search options");
+
+  function refreshAfterFilterRemoval() {
+    // Editing filters for the visible results does not submit new text in the box.
+    if (submitted.trim()) void runSearch(undefined, false, undefined, null, undefined, false, submitted);
+  }
+  async function removeSearchFilter(chip: SearchFilterChip, button: HTMLButtonElement) {
+    const focused = document.activeElement === button;
+    const index = activeSearchFilters.indexOf(chip);
+    chip.clear();
+    if (chip.rerunsSearch) refreshAfterFilterRemoval();
+    if (!focused) return;
+    await tick();
+    const remaining = activeFilterBar?.querySelectorAll<HTMLButtonElement>(".search-filter-chip");
+    const next = remaining?.[Math.min(Math.max(0, index), remaining.length - 1)];
+    (next ?? (phone ? searchOptionsButton : searchInputElement))?.focus({ preventScroll: true });
+  }
+  async function resetSearchFilters() {
+    const restart = activeSearchFilters.some(filter => filter.rerunsSearch);
+    searchMode = enabledOnlineSources.length || !sourceEnabled("library") ? "online" : "library";
+    sourceChoice = "all";
+    customSourceIds = [];
+    kind = guest ? "tracks" : "all";
+    mergeCatalogs = true;
+    minimumDuration = maximumDuration = "";
+    downloadAvailability = "all";
+    uploadedFilter = "any";
+    resultFilter = "";
+    saveState(searchSpec, searchView);
+    if (restart) refreshAfterFilterRemoval();
+    await tick();
+    (filtersOpen ? searchOptionsHeading : phone ? searchOptionsButton : searchInputElement)?.focus({ preventScroll: true });
+  }
+
   const searchPages = roundRobinPages();
   const automaticSearchPage = $derived.by(() => {
     const candidates = displayedSources.flatMap(({ id }) => {
@@ -2484,14 +2566,14 @@
     </div>
     <button class="primary" type="submit" class:icon-submit={phone && !pastedLink} aria-label={phone && !pastedLink ? "Search" : undefined} disabled={!pastedLink && (!text.trim() || !activeSourceIds().length)}>{#if phone && !pastedLink}<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>{:else}{spotifyLink ? `Open Spotify ${spotifyLink.kind}` : bandcampPlaylistLink ? "Open Bandcamp playlist" : youtubePlaylistLink ? "Open YouTube playlist" : "Search"}{/if}</button>
     {#if Object.values(statuses).some(status => status === "Searching…" || status === "Loading more…" || status.endsWith("…"))}<button type="button" class="phone-cancel" onclick={cancel}>Cancel</button>{/if}
-    <button type="button" class="phone-filters-open" class:filters-active={hasActiveSearchFilters} aria-haspopup="dialog" aria-expanded={filtersOpen} aria-label={hasActiveSearchFilters ? "Search options, changed" : "Search options"} onclick={() => filtersOpen = true}><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10" /><circle cx="16" cy="7" r="2" /><circle cx="8" cy="17" r="2" /></svg></button>
+    <button type="button" class="phone-filters-open" class:filters-active={activeSearchFilters.length > 0} aria-haspopup="dialog" aria-expanded={filtersOpen} aria-controls={filtersOpen ? searchOptionsId : undefined} aria-label={searchOptionsLabel} bind:this={searchOptionsButton} onclick={openSearchOptions}><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10" /><circle cx="16" cy="7" r="2" /><circle cx="8" cy="17" r="2" /></svg>{#if activeSearchFilters.length}<span class="phone-filters-badge" aria-hidden="true">{activeSearchFilters.length}</span>{/if}</button>
     {@render partyButton?.()}
   </form>
   {#if phone && !submitted && !filtersOpen && discoveryTypes.length > 1}
     <div class="initial-type-tabs">{@render typeTabs()}</div>
   {/if}
   {#if phone && !text.trim() && !submitted && !searchHistory.length}<p class="phone-recent-empty">Search tracks, artists, albums, videos and sets.</p>{/if}
-  {#if filtersOpen}<button type="button" class="phone-sheet-scrim" aria-label="Close search options" onclick={() => filtersOpen = false}></button>{/if}
+  {#if filtersOpen}<button type="button" class="phone-sheet-scrim" aria-label="Close search options" tabindex="-1" onclick={closeSearchOptions}></button>{/if}
   {#if navigationNotice}<p role="status" class="navigation-notice">{navigationNotice}</p>{/if}
   {#snippet queueAction()}
     {#if !phone && canQueueResults}
@@ -2522,11 +2604,23 @@
             </details>
           {/if}
   {/snippet}
-  <div class="search-toolbar" class:phone-sheet-open={filtersOpen} onkeydown={event => { if (event.key === "Escape" && filtersOpen && phone) { event.preventDefault(); event.stopPropagation(); filtersOpen = false; } }} role="presentation">
-  <div class="phone-sheet-head"><strong>Search options</strong><button type="button" onclick={() => filtersOpen = false}>Done</button></div>
+  <div id={searchOptionsId} class="search-toolbar" class:phone-sheet-open={filtersOpen}
+    role={phone && filtersOpen ? "dialog" : "presentation"} aria-label={phone && filtersOpen ? "Search options" : undefined}
+    onkeydown={event => {
+      if (event.key !== "Escape" || !filtersOpen || !phone || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (sourcePickerOpen) closeSourcePicker(true);
+      else closeSearchOptions();
+    }}>
+  <div class="phone-sheet-head"><strong tabindex="-1" bind:this={searchOptionsHeading}>Search options</strong><button type="button" onclick={closeSearchOptions}>Done</button></div>
+  {#if phone && filtersOpen && activeSearchFilters.length}
+    <button class="search-options-reset" type="button" onclick={resetSearchFilters}>Reset filters</button>
+  {/if}
   {#if phone && !coverageNeedsAttention}{@render sourceCoverage()}{/if}
   <div class="primary-controls-toolbar">
-  <div class="scope-controls">
+  <div class="scope-controls" role="group" aria-label="Sources">
+    <span class="search-control-label" aria-hidden="true">Sources</span>
     <!-- A lone "Online" chooses nothing (a party guest without the host's library). -->
     {#if !guest && !hideLibrary || sourceEnabled("library")}<Tabs class="search-mode" label="Search scope" value={searchMode}
       items={[{ id: "online", label: "Online", disabled: !enabledOnlineSources.length }, { id: "library", label: "My library", disabled: !sourceEnabled("library") }]}
@@ -2535,7 +2629,6 @@
       <p class="library-helper">Saved tracks, imports and downloads</p>
     {:else}
       <div class="source-field">
-        <span class="source-field-label">Sources</span>
         <button type="button" class="sources-toggle dropdown-trigger" bind:this={sourceButton} data-source-choice={sourceChoice}
           aria-label={`Sources, ${sourceSummary}`} aria-expanded={sourcePickerOpen} aria-controls={sourcePickerOpen ? sourcePickerId : undefined}
           disabled={!enabledOnlineSources.length} title={selectedSourceNames.join(", ")} onclick={toggleSourcePicker}>
@@ -2575,14 +2668,27 @@
     {/if}
   </div>
   <!-- A lone type pill chooses nothing: a party guest has tracks only. -->
-  {#if !phoneTypes && (!phone || filtersOpen) && discoveryTypes.length > 1}{@render typeTabs()}{/if}
+  {#if (!phone || filtersOpen) && discoveryTypes.length > 1}
+    <div class="search-type-group"><span class="search-control-label" aria-hidden="true">Result type</span>{@render typeTabs()}</div>
+  {/if}
   </div>
   {#if searchMode === "online" && !selectedSourceIds.length && enabledOnlineSources.length}
     <p class="scope-hint" role="status">Choose at least one source to search.</p>
   {:else if selectedSourceUnsupportedKinds.length}<p id="unsupported-result-kinds" class="scope-hint" role="note">{selectedSource?.name} does not support {selectedSourceUnsupportedKinds.map(item => item.label.toLowerCase()).join(", ")} result types.{#if selectedSource?.id === "bandcamp" && onOpenBandcampPlaylist} Paste a public Bandcamp playlist link to preview it.{/if}</p>{/if}
   </div>
+  {#if activeSearchFilters.length}
+    <div class="search-active-filters" role="group" aria-label="Active search filters" inert={phone && filtersOpen} bind:this={activeFilterBar}>
+      {#each activeSearchFilters as filter (filter.id)}
+        <button class="search-filter-chip" type="button" aria-label={`Remove filter: ${filter.label}`}
+          onclick={event => void removeSearchFilter(filter, event.currentTarget)}>
+          <span>{filter.label}</span><span aria-hidden="true">×</span>
+        </button>
+      {/each}
+      <button class="search-filters-reset" type="button" onclick={resetSearchFilters}>Reset filters</button>
+    </div>
+  {/if}
   {#if submitted}
-    <div class="results-text-filter sticky-toolbar" class:phone-results-filter={phone}>
+    <div class="results-text-filter sticky-toolbar" class:phone-results-filter={phone} role="group" aria-label="Refine results" inert={phone && filtersOpen}>
       <ListHeader dock bind:value={resultFilter} ariaLabel="Filter results" listName="results" resultCount={shownTrackCount} totalCount={collectedTrackCount} noun="result"
         spec={trackControlsApplicable || groupSpec.groups || phoneTypes ? searchSpec : undefined} bind:filter={() => searchView, setSearchView}
         lead={phoneTypes ? typeTabs : undefined} sortText={!phone} actions={phone ? undefined : queueAction} trailing={searchMoreItems ? searchMore : undefined} />
@@ -2785,6 +2891,18 @@
   .recording-credits button{border:0;padding:0;background:none;color:var(--accent);text-decoration:underline;text-align:left}
   .search-toolbar { display:contents; }
   .initial-type-tabs { min-width: 0; }
+  .search-control-label { color: var(--muted); font-size: .78rem; white-space: nowrap; }
+  .search-type-group { display: flex; align-items: center; gap: .4rem; min-width: 0; }
+  .search-active-filters { display: flex; align-items: center; gap: 6px; min-width: 0; overflow-x: auto; padding: 2px; }
+  .search-active-filters > button { flex: 0 0 auto; max-width: min(17rem, 75%); min-height: 32px; white-space: nowrap; font-size: .8rem; }
+  .search-filter-chip { display: inline-flex; align-items: center; gap: 6px; border-radius: 20px; }
+  .search-filter-chip > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+  .search-filters-reset { color: var(--muted); }
+  .search-options-reset { min-height: 44px; }
+  @media (max-width: 699px) {
+    .search-active-filters > button { min-height: 44px; }
+    .search-type-group { flex-wrap: wrap; }
+  }
   .search-toolbar:not(.phone-sheet-open) > * { flex:none; }
   .search-tail { flex:0 0 1px }
   .search-content { display:flex; flex:1; flex-direction:column; gap:inherit; min-height:0; overflow-y:auto; overflow-x:hidden; padding-inline:var(--search-inline-inset); }
@@ -2807,7 +2925,6 @@
   .search-content > .search-form .search-input-wrap { flex:1 1 0; min-width:0; }
   .search-content > .search-form > button { flex:none; white-space:nowrap; }
   .source-field{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;justify-self:start}
-  .source-field-label{color:var(--muted);font-size:.76rem}
   .possible-artist-label{margin:0 0 .2rem;font-size:.7rem;color:var(--muted)}
   .artist-source-icons{display:inline-flex;gap:.25rem;vertical-align:middle}
   .sources-toggle{

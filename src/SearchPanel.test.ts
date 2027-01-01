@@ -1389,6 +1389,11 @@ describe("SearchPanel", () => {
     expect(searchSource.mock.calls[searchSource.mock.calls.length - 1][0].uploaded).toBe("week");
     expect(sortRow(target, "releaseDate")?.getAttribute("aria-disabled")).toBeFalsy();
     expect(target.textContent).toContain("~");
+    const before = searchSource.mock.calls.length;
+    target.querySelector<HTMLButtonElement>('[aria-label="Remove filter: Uploaded: This week"]')!.click();
+    await settle();
+    expect(searchSource).toHaveBeenCalledTimes(before + 1);
+    expect(searchSource.mock.calls.at(-1)?.[0].uploaded).toBeUndefined();
   });
 
   it.each(["Artists","Albums"])("shows Bandcamp %s results with the supported actions", async label => {
@@ -2920,6 +2925,11 @@ describe("SearchPanel", () => {
     await typeDuration(target, "Minimum", "600");
     await settle();
     expect(queueButton()).toBeNull();
+    const duration = target.querySelector<HTMLButtonElement>('[aria-label^="Remove filter: Duration:"]')!;
+    duration.click();
+    await settle();
+    expect(queueButton()).not.toBeNull();
+    expect(searchSource).toHaveBeenCalledTimes(1);
   });
 
   it("auto-queues only new search rows when enabled and never starts playback", async () => {

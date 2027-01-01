@@ -110,11 +110,12 @@ describe("SearchPanel on a phone", () => {
     toolbar.querySelector<HTMLButtonElement>('[aria-label="Merged catalogs"]')!.click();
     await settle();
     expect(filters.classList.contains("filters-active")).toBe(true);
-    expect(filters.getAttribute("aria-label")).toBe("Search options, changed");
-    expect(filters.textContent?.trim()).toBe("");
+    expect(filters.getAttribute("aria-label")).toBe("Search options, 1 active filter");
+    expect(filters.querySelector(".phone-filters-badge")?.textContent).toBe("1");
     toolbar.querySelector<HTMLButtonElement>(".phone-sheet-head button")!.click();
     await settle();
     expect(toolbar.classList.contains("phone-sheet-open")).toBe(false);
+    expect(document.activeElement).toBe(filters);
     const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     input.value = "night";
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -128,6 +129,69 @@ describe("SearchPanel on a phone", () => {
     expect(toolbar.querySelector('[aria-label="Filter results"], .sort-menu, .filter-panel, .more-results')).toBeNull();
     expect(resultsFilter?.querySelector('.sort-menu')).not.toBeNull();
     expect(resultsFilter?.querySelector('[aria-label="Filter"]')).not.toBeNull();
+  });
+
+  it("returns keyboard focus from Escape and resets filters without searching an unsubmitted draft", async () => {
+    storage.set("burrata.discovery.sources.v1", JSON.stringify(["library"]));
+    const searchSource = vi.fn(async () => ({ complete: true, results: [] }));
+    const { target } = render({
+      initialSources: undefined, searchSource,
+      availableSources: [{ id: "library", name: "My library" }, { id: "bandcamp", name: "Bandcamp" }],
+    });
+    await settle();
+    const options = target.querySelector<HTMLButtonElement>(".phone-filters-open")!;
+    expect(target.querySelector('[aria-label="Remove filter: My library"]')).not.toBeNull();
+    const text = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    text.value = "The Submitted Song";
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    text.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    expect(searchSource).toHaveBeenLastCalledWith(expect.objectContaining({ query: "The Submitted Song", sourceIds: ["library"] }));
+
+    text.value = "An unsubmitted title under 4 minutes";
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    options.click();
+    await settle();
+    const dialog = target.querySelector<HTMLElement>('[role="dialog"][aria-label="Search options"]')!;
+    expect(document.activeElement).toBe(dialog.querySelector("strong"));
+    document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await settle();
+    expect(document.activeElement).toBe(options);
+
+    options.click();
+    await settle();
+    dialog.querySelector<HTMLButtonElement>(".search-options-reset")!.click();
+    await settle();
+    expect(searchSource).toHaveBeenCalledTimes(2);
+    expect(searchSource).toHaveBeenLastCalledWith(expect.objectContaining({ query: "The Submitted Song", sourceIds: ["bandcamp"] }));
+    expect(text.value).toBe("An unsubmitted title under 4 minutes");
+    expect(options.getAttribute("aria-label")).toBe("Search options");
+    expect(JSON.parse(storage.get("burrata.discovery.search-scope.v2")!)).toEqual({ mode: "online", sourceId: "all", merged: true });
+    dialog.querySelector<HTMLButtonElement>(".phone-sheet-head button")!.click();
+    text.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    expect(searchSource).toHaveBeenLastCalledWith(expect.objectContaining({
+      query: "An unsubmitted title under 4 minutes", sourceIds: ["bandcamp"],
+    }));
+  });
+
+  it("shows a legacy set preset as Videos and keeps its source and query", async () => {
+    const searchSource = vi.fn(async () => ({ complete: true, results: [] }));
+    const { target } = render({
+      query: "Fixture live set",
+      searchPreset: { sourceId: "youtube", kind: "sets", requestId: 1 },
+      searchSource,
+      availableSources: [
+        { id: "youtube", name: "YouTube", kinds: ["video", "set"] },
+        { id: "bandcamp", name: "Bandcamp", kinds: ["track"] },
+      ],
+    });
+    await settle();
+    expect(searchSource).toHaveBeenLastCalledWith(expect.objectContaining({
+      query: "Fixture live set", sourceIds: ["youtube"], kinds: ["video", "set"],
+    }));
+    expect(target.querySelector('[aria-label="Remove filter: Type: Videos"]')).not.toBeNull();
+    expect(target.querySelector('[aria-label="Remove filter: Sources: YouTube"]')).not.toBeNull();
   });
 
   it("shows recent searches as the desktop dropdown never as chips", async () => {
