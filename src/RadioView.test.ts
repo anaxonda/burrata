@@ -127,16 +127,16 @@ describe("RadioView for a guest", () => {
       get session() { return current.current.session; },
       favorites: { stations: [], get show() { return current.current.favorites; }, onShow: vi.fn(), onToggle: vi.fn() },
     } });
-    state.update(value => ({ ...value, allowed: true }));
+    state.update((value: { allowed: boolean; favorites: boolean; session: object }) => ({ ...value, allowed: true }));
     await settle();
     expect(mocks.call).not.toHaveBeenCalled();
-    state.update(value => ({ ...value, favorites: false, allowed: false }));
+    state.update((value: { allowed: boolean; favorites: boolean; session: object }) => ({ ...value, favorites: false, allowed: false }));
     await settle();
     expect(mocks.call).not.toHaveBeenCalled();
-    state.update(value => ({ ...value, allowed: true }));
+    state.update((value: { allowed: boolean; favorites: boolean; session: object }) => ({ ...value, allowed: true }));
     await settle();
     expect(mocks.call).toHaveBeenCalledTimes(1);
-    state.update(value => ({ ...value, session: {} }));
+    state.update((value: { allowed: boolean; favorites: boolean; session: object }) => ({ ...value, session: {} }));
     await settle();
     finishOld(rows);
     await settle();

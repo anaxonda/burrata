@@ -14907,6 +14907,39 @@ describe("native playback frontend", () => {
     providerNavigationSnapshots.clear();
   });
 
+  it.each([
+    ["a native engine", false],
+    ["the browser player", true],
+  ])("tunes an unsaved directory station on %s by its ID without saving it", async (_, browserAudio) => {
+    localStorage.setItem("burrata.radio.directory-view.v1", "list");
+    if (browserAudio) mocks.http = { capabilities: () => ({ tauri: false, web: true, fileDialogs: false, fileDrop: false, assetUrls: false, uiBridge: false, browserAudio }), supports: () => true } as unknown as HttpTransport;
+    const id = "rb:11111111-1111-4111-8111-111111111111";
+    const station = { id, name: "Fixture FM", streamUrl: "https://radio.example/private-to-host", sourceUrl: "https://radio.example", provider: "radio_browser", location: { latitude: 10, longitude: 10 } };
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => command === "search_radio_stations" ? [station] : original(command, args));
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+      [...document.querySelectorAll<HTMLButtonElement>("nav button")].find(button => button.textContent?.includes("Search"))!.click();
+      await settle();
+      document.querySelector<HTMLButtonElement>('[aria-label="Result type"] [data-tab-id="radio"]')!.click();
+      await waitFor(() => expect(document.querySelector('[aria-label="Play Fixture FM"]')).not.toBeNull());
+      mocks.call.mockClear();
+      document.querySelector<HTMLButtonElement>('[aria-label="Play Fixture FM"]')!.click();
+      await waitFor(() => expect(mocks.call.mock.calls.some(([command]) => command === "playback_command")).toBe(true));
+      await settle();
+      const sent = mocks.call.mock.calls.filter(([command]) => command === "playback_command").map(([, args]) => (args as { command: Record<string, unknown> }).command);
+      if (browserAudio) {
+        expect(sent).toContainEqual(expect.objectContaining({ action: "play", tracks: [expect.objectContaining({ id: `radio:${id}`, sourceUrl: "", provenance: { stationId: id, sourceKind: "radio", temporaryRadioDirectory: true } })] }));
+      } else {
+        expect(sent).toEqual([{ action: "play_directory_radio", stationId: id }]);
+      }
+      expect(JSON.stringify(sent)).not.toContain("private-to-host");
+      expect(mocks.call.mock.calls.some(([command]) => ["add_radio_station", "set_favorite", "play_radio_station"].includes(String(command)))).toBe(false);
+    } finally { mocks.http = undefined; localStorage.removeItem("burrata.radio.directory-view.v1"); }
+  });
+
   it("shares the Search and Radio result types and restores each view without repeating the search", async () => {
     const { providerNavigationSnapshots } = await import("./lib/provider-navigation-snapshots");
     providerNavigationSnapshots.clear();
