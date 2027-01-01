@@ -15,6 +15,8 @@ use burrata_providers::{
 use burrata_store::storage::Store;
 use serde::Serialize;
 use serde_json::{json, Value};
+#[path = "directory_radio.rs"]
+mod directory_radio;
 #[path = "failed_track_traversal.rs"]
 mod failed_track_traversal;
 #[path = "playback_album.rs"]
@@ -1626,6 +1628,7 @@ struct State {
     cancel: Option<watch::Sender<bool>>,
     buffered_audio: Option<BufferedAudioLease>,
     station: Option<RadioStation>,
+    directory_tune: Option<(String, RadioStation)>,
     steady_http_stream: bool,
     radio_delay_seconds: u8,
     radio_now: Value,
@@ -1757,6 +1760,7 @@ impl Default for State {
             cancel: None,
             buffered_audio: None,
             station: None,
+            directory_tune: None,
             steady_http_stream: false,
             radio_delay_seconds: 0,
             radio_now: Value::Null,
@@ -2188,11 +2192,14 @@ impl State {
     }
 
     fn queue_checkpoint_value(&self) -> Value {
+        let mut entry_ids = Vec::with_capacity(self.entries.len());
         let tracks: Vec<Value> = self
             .queue
             .iter()
             .zip(&self.entries)
+            .filter(|(track, _)| !directory_radio::temporary(track))
             .map(|(track, entry)| {
+                entry_ids.push(entry);
                 if self.view_manifests.contains_key(entry) {
                     json!({"id": track.id})
                 } else {
@@ -2202,7 +2209,7 @@ impl State {
             .collect();
         let mut queue = json!({
             "tracks": tracks,
-            "entryIds": self.entries,
+            "entryIds": entry_ids,
             "queueRevision": self.queue_revision,
             "queueLoudnessContexts": self.loudness_queue_contexts,
         });
@@ -2210,7 +2217,15 @@ impl State {
             queue["queueManifestRefs"] = json!(self.view_manifests);
         }
         if let Some(order) = &self.unshuffled_entries {
-            queue["unshuffledEntryIds"] = json!(order);
+            queue["unshuffledEntryIds"] = if entry_ids.len() == self.entries.len() {
+                json!(order)
+            } else {
+                let kept: HashSet<_> = entry_ids.into_iter().collect();
+                json!(order
+                    .iter()
+                    .filter(|entry| kept.contains(entry))
+                    .collect::<Vec<_>>())
+            };
         }
         if !self.user_queued_entries.is_empty() {
             queue["userQueuedEntryIds"] = json!(self.user_queued_entry_ids());
@@ -2226,16 +2241,7 @@ impl State {
 
     fn backup_checkpoint_values(&self) -> (Value, Value) {
         let queue = self.queue_checkpoint_value();
-        let session = json!({
-            "index": self.index,
-            "currentEntryId": self.entries.get(self.index),
-            "queueRevision": self.queue_revision,
-            "position": self.position,
-            "volume": self.volume,
-            "repeat": self.repeat,
-            "shuffle": self.shuffle,
-            "finished": self.status == "ended",
-        });
+        let session = self.checkpoint_session();
         (queue, session)
     }
     /// Explicit status/MCP queries include the bounded history. Routine snapshots
@@ -2448,6 +2454,13 @@ fn unpin_failed_youtube_occurrence(state: &mut State, index: usize) -> Result<()
 fn mark_queue_changed(state: &mut State) {
     state.queue_revision = state.queue_revision.wrapping_add(1);
     let entries: HashSet<&str> = state.entries.iter().map(String::as_str).collect();
+    if state
+        .directory_tune
+        .as_ref()
+        .is_some_and(|(entry, _)| !entries.contains(entry.as_str()))
+    {
+        state.directory_tune = None;
+    }
     if state
         .pause_after_entry_id
         .as_deref()
@@ -2899,9 +2912,7 @@ fn persist_playback_state<E>(
         let queue = (s.persisted_queue_revision != Some(s.queue_revision))
             .then(|| s.queue_checkpoint_value());
         let key = persisted_session_key(&s);
-        let session = (s.persisted_session.as_ref() != Some(&key)).then(|| {
-                json!({"index":s.index,"currentEntryId":s.entries.get(s.index),"queueRevision":s.queue_revision,"position":s.position,"volume":s.volume,"repeat":s.repeat,"shuffle":s.shuffle,"finished":s.status=="ended"})
-            });
+        let session = (s.persisted_session.as_ref() != Some(&key)).then(|| s.checkpoint_session());
         (s.queue_revision, queue, key, session)
     };
     after_snapshot();
@@ -2977,6 +2988,7 @@ struct Inner {
     acquisition: Arc<AcquisitionManager>,
     history: Arc<PlaybackHistory>,
     state: Mutex<State>,
+    directory_radio: Mutex<directory_radio::Results>,
     pending_native_sources: Mutex<HashMap<String, PendingNativeSource>>,
     persistence: Mutex<()>,
     persistence_requested: watch::Sender<u64>,
@@ -3630,6 +3642,7 @@ impl PlaybackService {
                 acquisition,
                 history,
                 state: Mutex::new(state),
+                directory_radio: Default::default(),
                 pending_native_sources: Mutex::new(HashMap::new()),
                 persistence: Mutex::new(()),
                 persistence_requested,
@@ -6048,7 +6061,7 @@ impl PlaybackService {
     }
 
     pub async fn execute(&self, command: Value) -> Result<Value, String> {
-        self.execute_checked(command, None, None, None).await
+        self.execute_checked(command, None, None, None, None).await
     }
     pub fn queued_playback_epoch(&self) -> u64 {
         self.inner.state.lock().unwrap().queued_intent_epoch
@@ -6065,6 +6078,7 @@ impl PlaybackService {
             Some(Box::new(permit)),
             Some(expected_epoch),
             Some(Box::new(commit)),
+            None,
         )
         .await
     }
@@ -6074,6 +6088,7 @@ impl PlaybackService {
         permit: Option<Box<dyn FnOnce() -> bool + Send>>,
         expected_epoch: Option<u64>,
         commit: Option<QueuedPlaybackCommit>,
+        directory_owner: Option<String>,
     ) -> Result<Value, String> {
         if command.get("queueManifestRefs").is_some() {
             return Err("Playback manifest references are internal".into());
@@ -6102,6 +6117,22 @@ impl PlaybackService {
         if self.inner.migration_pending.load(Ordering::Acquire) {
             return Err("Native playback session migration is pending".into());
         }
+        // Resolve the ID under the command lock, before changing playback.
+        // A failed or stale lookup leaves the current selection alone.
+        let directory_station = directory_owner
+            .map(|owner| {
+                self.inner
+                    .directory_radio
+                    .lock()
+                    .map_err(|_| "Directory playback unavailable")?
+                    .station(&owner, &command, Instant::now())
+            })
+            .transpose()?;
+        let command = if let Some(station) = &directory_station {
+            json!({"action":"play","tracks":[directory_radio::display_track(station)],"index":0})
+        } else {
+            command
+        };
         let action = command["action"]
             .as_str()
             .ok_or("Playback action is missing")?;
@@ -6290,7 +6321,9 @@ impl PlaybackService {
                 } else {
                     let tracks: Vec<Track> = serde_json::from_value(command["tracks"].clone())
                         .map_err(|_| "Invalid playback tracks")?;
-                    Self::validate_queue_structure(&tracks)?;
+                    if directory_station.is_none() {
+                        Self::validate_queue_structure(&tracks)?;
+                    }
                     tracks
                 };
                 if tracks.is_empty() {
@@ -6399,6 +6432,9 @@ impl PlaybackService {
                         .take()
                         .unwrap()
                         .activate(s, index, None, candidate_only);
+                    if let Some(station) = directory_station {
+                        s.directory_tune = Some((s.entries[s.index].clone(), station));
+                    }
                     s.position = position;
                 });
                 self.start_with_pause_and_resolved_source(
@@ -7165,6 +7201,9 @@ impl PlaybackService {
         Ok(result)
     }
     fn validate_queue_structure(tracks: &[Track]) -> Result<(), String> {
+        if tracks.iter().any(directory_radio::temporary) {
+            return Err("Choose a station in Discover stations to play it.".into());
+        }
         if tracks.is_empty() || tracks.len() > 10000 {
             return Err("A playback queue must contain 1–10000 tracks".into());
         }
@@ -7414,6 +7453,8 @@ impl PlaybackService {
             };
             let result = if let Err(error) = activation {
                 Err(error)
+            } else if directory_radio::temporary(&track) {
+                service.inner.state.lock().unwrap().directory_source(&track)
             } else if let Some(resolved) = resolved_source {
                 Ok(resolved)
             } else if recovery > 0 {
@@ -7865,7 +7906,7 @@ impl PlaybackService {
                         });
                     }
                     service.publish();
-                    if let Some(station) = station {
+                    if let Some(station) = station.filter(|_| !directory_radio::temporary(&track)) {
                         crate::playback_radio::spawn(
                             g,
                             station,
@@ -10113,7 +10154,10 @@ impl PlaybackService {
     fn record_started(&self) {
         let data = {
             let mut s = self.inner.state.lock().unwrap();
-            if s.recorded || s.station.is_some() {
+            if s.recorded
+                || s.station.is_some()
+                || s.track().is_some_and(directory_radio::temporary)
+            {
                 return;
             }
             s.recorded = true;
@@ -10409,7 +10453,9 @@ impl PlaybackService {
             let station = state
                 .station
                 .clone()
-                .filter(|s| s.id == station_id)
+                .filter(|s| {
+                    s.id == station_id && !state.track().is_some_and(directory_radio::temporary)
+                })
                 .ok_or("This station is not playing")?;
             if state.status != "playing" {
                 return Err("Play the station before identifying its audio".into());
@@ -11810,6 +11856,11 @@ fn restore_state(state: &mut State, saved: &Value) -> Result<(), String> {
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
+    if tracks.iter().any(directory_radio::temporary) {
+        return Err(
+            "A temporary station cannot be restored. Choose it from Discover stations.".into(),
+        );
+    }
     let has_identity = saved.get("entryIds").is_some()
         || saved.get("queueRevision").is_some()
         || saved.get("currentEntryId").is_some();
@@ -13362,6 +13413,7 @@ fn failed_track_next_index_exhausted(
         || state.first_audio_ms.is_some()
         || state.recorded
         || state.station.is_some()
+        || state.track().is_some_and(directory_radio::temporary)
         || state.cancel.as_ref().is_some_and(|cancel| *cancel.borrow())
         || state.queue.is_empty()
         || state.index >= state.queue.len()

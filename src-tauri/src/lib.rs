@@ -4218,6 +4218,9 @@ async fn playback_command(
     state: State<'_, AppState>,
     mut command: serde_json::Value,
 ) -> Result<serde_json::Value> {
+    if command["action"] == "play_directory_radio" {
+        return service_tool(&state, "playback_command", serde_json::json!({"command":command})).await;
+    }
     // The UI names the playlist and each row's position; entry occurrence ids
     // come from the store so entry notes survive later reorders.
     let _view_lease = burrata_service::play_view::expand_for_play(

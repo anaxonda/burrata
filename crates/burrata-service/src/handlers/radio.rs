@@ -19,6 +19,21 @@ pub(super) const NAMES: &[&str] = &[
     "rename_radio_station",
 ];
 
+/// Scope temporary tunes to the same owner and engine as the search.
+/// Neither the device identity nor its grants come from command arguments.
+pub(super) fn directory_owner(ctx: &ServiceCtx) -> Option<String> {
+    if burrata_store::storage::is_guest_call() {
+        return None;
+    }
+    if ctx.caller == crate::tracks::CallerScope::LocalApp {
+        return Some("desktop".into());
+    }
+    crate::device_sync::CALLER
+        .try_with(|caller| caller.owner.then(|| format!("device:{}", caller.device_id)))
+        .ok()
+        .flatten()
+}
+
 pub(super) fn call<'a>(
     ctx: &'a ServiceCtx,
     name: &'a str,
@@ -88,6 +103,12 @@ pub(super) fn call<'a>(
                     .await
                 }
                 .map_err(CommandError::failed)?;
+                if let (Some(playback), Some(owner)) =
+                    (ctx.playback.as_deref(), directory_owner(ctx))
+                {
+                    playback
+                        .remember_directory_radio(&owner, stations.iter().map(|row| &row.station));
+                }
                 json!({"stations":stations,"count":stations.len()})
             }
             "get_station_details" => {

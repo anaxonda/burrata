@@ -1447,6 +1447,20 @@ pub(super) fn call<'a>(
                     .cloned()
                     .filter(Value::is_object)
                     .ok_or_else(|| CommandError::invalid_argument("command must be an object"))?;
+                if command["action"] == "play_directory_radio" {
+                    let owner = super::radio::directory_owner(ctx).ok_or_else(|| {
+                        CommandError::new(
+                            ErrorCode::PermissionDenied,
+                            "Directory tuning requires the owner.",
+                        )
+                    })?;
+                    let mut result = native(ctx)?
+                        .execute_directory_radio(owner, command)
+                        .await
+                        .map_err(failed)?;
+                    strip_native_playback_fields(&mut result);
+                    return Ok(result);
+                }
                 if command["action"] == "resolve_artist_library" {
                     if command["fromView"]["view"] != "artistLibrary" {
                         return Err(CommandError::invalid_argument(

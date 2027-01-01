@@ -3964,6 +3964,10 @@ pub fn decode_with_session_and_diagnostics(
         return Err("Playback position exceeds the decoder sample clock".into());
     }
     let reader_bytes_at_start = session.stream_stats.bytes_read.load(Ordering::Relaxed);
+    let public_radio = is_public_radio(&source);
+    if public_radio && (!source.is_http() || !source.headers.is_empty() || source.cenc.is_some()) {
+        return Err("Invalid directory radio input".into());
+    }
     let use_ffmpeg = should_use_ffmpeg_for_source(&source);
     if requests_opus_head_gain_policy(&source) && !use_ffmpeg {
         return Err(
@@ -4171,7 +4175,8 @@ pub fn decode_with_session_and_diagnostics(
                         stream_reqwest::Url::parse(uri.as_str()).map_err(|e| e.to_string())?;
                     let stream = HttpStream::new(
                         native_http::NativeHttpClient::new(client)
-                            .with_verified_length(verified_length),
+                            .with_verified_length(verified_length)
+                            .with_public_radio(public_radio),
                         uri,
                     )
                     .await
@@ -4867,7 +4872,19 @@ impl FfmpegDemuxErrorScanner {
     }
 }
 
+fn is_public_radio(source: &AudioSource) -> bool {
+    source
+        .decoder_hint
+        .as_ref()
+        .is_some_and(|hint| hint.decode_policy == AudioSourceDecodePolicy::PublicDirectoryRadio)
+}
+
 pub fn should_use_ffmpeg_for_source(source: &AudioSource) -> bool {
+    // A decoder opening the URL itself could follow a playlist or redirect
+    // outside the vetted transport, including on a subsequent DNS lookup.
+    if is_public_radio(source) {
+        return false;
+    }
     if source.decoder_hint.as_ref().is_some_and(|hint| {
         hint.decode_policy == AudioSourceDecodePolicy::FfmpegOggOpusHeadGain
             && hint.mime_type.as_deref() == Some("audio/ogg")
@@ -5194,6 +5211,9 @@ fn decode_ffmpeg_with_diagnostics(
     diagnostics_out: Option<Arc<std::sync::Mutex<Option<DecoderDiagnostics>>>>,
     decode_started: Instant,
 ) -> Result<(), String> {
+    if is_public_radio(&source) {
+        return Err("This station’s stream format isn’t supported. Try another station.".into());
+    }
     let tx = tx.into();
     use std::process::{Command, Stdio};
     // Phase timing starts here; only first PCM keeps the original decode origin.
