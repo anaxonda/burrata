@@ -31,6 +31,8 @@ and the [vendored source inventory](src-tauri/vendor/SOURCES.md).
 - Browse and play connected [Subsonic and Jellyfin music libraries](docs/connections.md#subsonic-and-jellyfin-music-servers).
 - Search music catalogs and online audio sources, then compare candidates and
   preview available audio.
+- [Browse radio, concerts, venues and classical works](docs/discovery.md),
+  link a playlist to an album or pause after a chosen song.
 - Paste a Spotify track, album, artist, or playlist link into Search and press
   Enter to open it with a connected Spotify account. The browser companion
   also offers **Open in Burrata** on Spotify pages and links.
@@ -55,7 +57,9 @@ and the [vendored source inventory](src-tauri/vendor/SOURCES.md).
 | Shazam, Last.fm | Charts and top tracks | Sidebar group once you have imported from it |
 | Bandcamp, SoundCloud, Monochrome and other search sources | Catalog search, candidate previews and playback sources | **Search**; Bandcamp also in the sidebar once you have imported from it |
 | MusicBrainz, Discogs | Recording identity, credits and album artwork | Search, artist and album pages |
-| Internet radio | Stations you add | Sidebar **Radio** section |
+| Internet radio | Search by name, country or genre and browse reported locations | **Search → Radio** and the sidebar **Radio** section |
+| Relisten | Live shows, venues, alternate recordings and published tracklists | **Search → Concerts** or **Venues**, artist pages and track actions |
+| MusicBrainz works, IMSLP | Composers, movements, linked recordings and score search | **Search → Works** and linked artist pages |
 | Soulseek (through slskd) | Downloads you start | Downloads after you connect slskd |
 
 To keep the sidebar uncluttered for new users, online sources you have not
@@ -71,7 +75,8 @@ unqualified for this release.
 For practical setup, see [tool setup](docs/tool-setup.md),
 [connections](docs/connections.md), [chart and playlist imports](docs/chart-playlist-imports.md),
 and [streaming playlists and local files](docs/streaming-playlists.md). The local
-automation bridge is documented in [MCP setup](docs/mcp.md).
+automation bridge is documented in [MCP setup](docs/mcp.md). For direct
+playback commands and the terminal interface, see the [CLI guide](docs/cli.md).
 
 ## Run from source
 
