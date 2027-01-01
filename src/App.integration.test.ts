@@ -14609,19 +14609,28 @@ describe("native playback frontend", () => {
     const permissions = { library: { mode: "all" }, searchOnline: false, playback: "none", browserPlaylists: false,
       savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none" }, saveToDevice: false, downloadOnServer: false } as const;
     webDevice.me = { kind: "guest", permissions };
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => command === "catalog_artist_suggestions" ? [] : original(command, args));
     try {
       const instance = mount(App, { target: document.body });
       unmountApp = () => { void unmount(instance); };
       await settle();
-      [...document.querySelectorAll<HTMLButtonElement>("nav button")].find(button => button.textContent?.includes("Search"))!.click();
-      await waitFor(() => expect(document.querySelector(".search-panel")).not.toBeNull());
-      expect(document.querySelector('.search-panel [data-tab-id="works"]')).toBeNull();
+      const searchButton = () => document.querySelector<HTMLButtonElement>('nav [aria-label="Search"]');
+      expect(searchButton()).toBeNull();
       webDevice.me = { kind: "guest", permissions: { ...permissions, searchOnline: true } };
+      await waitFor(() => expect(searchButton()).not.toBeNull());
+      searchButton()!.click();
       await waitFor(() => expect(document.querySelector('.search-panel [data-tab-id="works"]')).not.toBeNull());
       document.querySelector<HTMLButtonElement>('.search-panel [data-tab-id="works"]')!.click();
       await waitFor(() => expect(document.querySelector(".works-discovery input")).not.toBeNull());
       expect(document.querySelector(".works-discovery select")).toBeNull();
       expect(document.querySelector(".works-discovery")?.textContent).toContain("Composer name on MusicBrainz");
+      const input = document.querySelector<HTMLInputElement>(".works-discovery input")!;
+      input.value = "Synthetic composer";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      document.querySelector<HTMLFormElement>(".works-discovery form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await waitFor(() => expect(document.querySelector(".works-discovery")?.textContent).toContain("No MusicBrainz artists found"));
+      expect(mocks.call).toHaveBeenCalledWith("catalog_artist_suggestions", expect.objectContaining({ provider: "musicbrainz", query: input.value }));
       expect(mocks.call.mock.calls.some(([name, args]) => name === "list_tracks_page" && args?.view === "works")).toBe(false);
       webDevice.me = { kind: "guest", permissions };
       await waitFor(() => expect(document.querySelector(".search-panel")).not.toBeNull());

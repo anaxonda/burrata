@@ -39,8 +39,8 @@ function setup(props: Record<string, unknown>) {
 it("reuses saved movement, catalogue and work identities and opens the existing library target", async () => {
   const track: Track = {
     id: "local:fixture", provider: "local", providerId: "/music/example.flac", sourceUrl: "",
-    title: "Prélude", artist: "Fixture Cellist", favorite: false,
-    provenance: { embeddedClassical: { version: 1, work: "Cello Suite No. 1, BWV 1007", movement: "Prélude",
+    localPath: "/music/example.flac", title: "Prélude", artist: "Fixture Cellist", favorite: false,
+    provenance: { source: "local file tags", embeddedClassical: { version: 1, work: "Cello Suite No. 1, BWV 1007", movement: "Prélude",
       movementNumber: 1, movementTotal: 1, composers: ["J. S. Bach"] } },
   };
   const call = vi.fn().mockResolvedValue({ total: 1, tracks: [track] });
@@ -56,7 +56,15 @@ it("reuses saved movement, catalogue and work identities and opens the existing 
   const result = view.target.querySelector<HTMLButtonElement>(".result")!;
   expect(result.textContent).toContain("Cello Suite No. 1");
   result.click();
-  expect(onOpenSaved).toHaveBeenCalledWith("bach", expect.any(String));
+  expect(onOpenSaved).toHaveBeenCalledExactlyOnceWith("bach", "bach|c:bwv 1007");
+  const query = view.target.querySelector<HTMLInputElement>("input")!;
+  query.value = "Bach BWV 10070 Prelude";
+  query.dispatchEvent(new Event("input", { bubbles: true }));
+  view.submit();
+  await settle();
+  expect(view.target.querySelector(".result")).toBeNull();
+  expect(view.target.textContent).toContain("No saved works matched");
+  expect(call).toHaveBeenCalledTimes(1);
 });
 
 it("keeps the guest search public, retries safely and restores the chosen work without refetching", async () => {
