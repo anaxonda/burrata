@@ -546,6 +546,25 @@ describe("RadioView for a guest", () => {
 });
 
 describe("RadioView", () => {
+  it("has one Discover control beside the saved stations instead of a Saved/Discover toggle", async () => {
+    mocks.call.mockResolvedValue(stations);
+    const onShow = vi.fn();
+    const instance = mount(RadioView, { target: document.body, props: {
+      onPlayStation: vi.fn(), onArtist: vi.fn(), savedStations: stations, selectedStationId: "main",
+      ownerDiscovery: { show: false, search: { query: "", country: "", tag: "", found: null },
+        onDraft: vi.fn(), onSearch: vi.fn(), onShow, onRestore: vi.fn(), onOpen: vi.fn(), onSave: vi.fn() },
+    } });
+    cleanup = () => { void unmount(instance); };
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    await tick();
+    expect(document.querySelector('[aria-label="Your stations and directory"]')).toBeNull();
+    expect([...document.querySelectorAll("button")].filter(button => button.textContent?.trim() === "Saved stations")).toEqual([]);
+    const discover = document.querySelectorAll<HTMLButtonElement>('[aria-label="Discover stations"]');
+    expect(discover).toHaveLength(1);
+    discover[0]!.click();
+    expect(onShow).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
   it("opens the owner's directory results without playing or saving a station", async () => {
     const found: RadioStation = {
       id: "rb:960e57c5-0601-11e8-ae97-52543be04c81", name: "Unstored fixture",

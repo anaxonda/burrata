@@ -293,6 +293,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import PlaybackQuality from "./PlaybackQuality.svelte";
   import { topModal } from "./lib/modal-stack";
   import PlayerOverflowMenu, { type OverflowItem } from "./PlayerOverflowMenu.svelte";
+  import type { TrackMenuItem } from "./PlayingInfo.svelte";
   import NpDisplayMenu from "./NpDisplayMenu.svelte";
   import { TIMING_MENU, adjustableLyrics, type TimingMenu, type LyricsPanelTiming } from "./lib/timing-menu";
   import NpTimingMenu from "./NpTimingMenu.svelte";
@@ -426,7 +427,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
     && availableSources.find(source => source.id === "musicbrainz")?.enabled !== false
     && supports("catalog_artist_suggestions") && supports("list_composer_works")
     && supports("get_catalog_work") && supports("list_work_recordings"));
-  const worksDiscoveryAllowed = $derived(worksLibraryAllowed || worksPublicAllowed);
+  const worksDiscoveryAllowed = $derived(worksPublicAllowed);
   const artistPlacesAllowed = $derived(discoveryOnlineAllowed && canOpenGuestCatalogProvider("musicbrainz")
     && availableSources.find(source => source.id === "musicbrainz")?.enabled !== false
     && supports("search_artist_areas") && supports("list_artists_by_area")
@@ -438,7 +439,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
     && (!hostTools || webDevice.hostTool("get_artist_popularity")));
   const discoveryDestinations = $derived<DiscoveryDestination[]>([
     ...(discoveryRadioAllowed ? ["radio" as const] : []),
-    ...(liveDiscoveryAllowed ? ["concerts" as const, "venues" as const] : []),
+    ...(liveDiscoveryAllowed ? ["concerts" as const] : []),
     ...(worksDiscoveryAllowed ? ["works" as const] : []),
     ...(artistPlacesAllowed ? ["places" as const] : []),
   ]);
@@ -893,7 +894,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     | "source-browser"
     | "radio"
     | "concerts"
-    | "venues"
     | "works"
     | "places"
     | "search"
@@ -979,13 +979,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     input?.select();
   }
 
-  type LiveDiscoveryMode = NonNullable<LiveConcertsEntry["mode"]>;
   type LiveDiscoveryRoute = { entry: LiveConcertsEntry; scope: number; draft: string; snapshotKey?: string; youtubeRevision?: number };
   let liveDiscovery = $state.raw<{
     key: number; scope: number; entry: LiveConcertsEntry; state?: LiveConcertsState;
   }>();
-  function isLiveDiscovery(view: string): view is LiveDiscoveryMode {
-    return view === "concerts" || view === "venues";
+  function isLiveDiscovery(view: string): view is "concerts" {
+    return view === "concerts";
   }
   $effect(() => {
     if (!isLiveDiscovery(view) || !liveDiscovery || liveDiscoveryAllowed && liveDiscovery.scope === liveDiscoveryScope) return;
@@ -1730,10 +1729,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   // party's own remembered look, and leaving restores the look the device had before.
   let partyPrevConfig: NpDisplayConfig | null = null;
   // Now Playing menu: lyrics translation on/off. On a phone the lyrics tab is opened first (the panel only exists there).
-  async function toggleLyricsTranslation() {
-    if (phone && !inlineLyrics) { selectPhonePanel("lyrics"); await tick(); await new Promise(resolve => setTimeout(resolve, 150)); }
-    window.dispatchEvent(new CustomEvent("burrata:toggle-lyrics-translation"));
-  }
   async function openPartyScreen() {
     if (capabilities().hostPlaybackEngine === false) { setNotice("Start a party on a device with playback."); return; }
     let running: boolean | null = null;
@@ -2603,7 +2598,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       items.push({ id: "nextBookmark", icon: "▸", label: "Next bookmark", disabled: !next, onSelect: () => { if (next) void seekPlayer(next.positionSeconds); } });
     }
     if (showFullNowPlaying && playingTrack && partyScreenAvailable) items.push({ id: "partyScreen", icon: "🎉", label: kioskOpen ? "Close party screen" : "Party screen", pressed: kioskOpen, onSelect: () => { if (kioskOpen) closeKiosk(); else void openPartyScreen(); } });
-    if (showFullNowPlaying && playingTrack && hostTools) items.push({ id: "translation", icon: "文", label: "Translate lyrics", onSelect: () => { void toggleLyricsTranslation(); } });
     if (showFullNowPlaying && playingTrack) items.push({ id: "display", icon: "◐", label: "Display…", onSelect: () => openDisplayMenu(document.querySelector(".player-overflow-trigger")?.getBoundingClientRect() ?? null) });
     if (showFullNowPlaying && playingTrack) items.push({ id: "timing", icon: "⏱︎", label: "Timing & controls…", onSelect: () => openTimingMenu(document.querySelector(".player-overflow-trigger")?.getBoundingClientRect() ?? null) });
     if (playingTrack && !liveRadioPlayback && !playingRadioStation && !capabilities().guest) items.push({ id: "addBookmark", icon: "🔖", label: "Add bookmark", onSelect: () => { void addPlayingBookmark(playerPosition); } });
@@ -6127,7 +6121,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           ? providerNavigationSnapshots.get<LiveConcertsState>("live-discovery", saved.snapshotKey, String(liveDiscoveryScope)) ?? undefined
           : undefined;
         liveDiscovery = {
-          key: ++navigationSnapshotSequence, scope: liveDiscoveryScope, entry: saved?.entry ?? { mode: route.view },
+          key: ++navigationSnapshotSequence, scope: liveDiscoveryScope, entry: saved?.entry ?? {},
           state: snapshot && (!concertYoutubeAllowed || saved?.youtubeRevision !== concertYoutubeRevision)
             ? withoutConcertYoutube(snapshot) : snapshot,
         };
@@ -8998,10 +8992,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     } else if (e.code === "Space") {
       e.preventDefault();
       togglePlayback();
-    } else if (selected && e.key.toLowerCase() === "s")
-      void disposition(selected, "shortlist");
-    else if (selected && e.key.toLowerCase() === "r")
-      void disposition(selected, "reject");
+    }
   }
   function dismissHistoryFiltersOutside(event: PointerEvent) {
     const target = event.target instanceof Element ? event.target : null;
@@ -11907,6 +11898,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (selectedRadioStationId !== station.id) {
       rememberRoute();
       selectedRadioStationId = station.id;
+      if (radioStations.some(row => row.id === station.id)) ownerRadioDiscoveryOpen = false;
     }
   }
   function tuneOwnerDirectoryStation(station: RadioStation) {
@@ -11926,9 +11918,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!hostTools || !candidate || !isPublicRadioStation(candidate.id)) return;
     radioStations = await call<RadioStation[]>("add_radio_station", { station: candidate });
   }
-  /** Open the same Radio page from its shortcut or from Search. */
-  async function openRadioDirectory(fromDiscovery = false) {
-    const discover = hostTools && fromDiscovery;
+  /** Open the same Radio page from its shortcut or from Search. Search and "Discover" show the directory. */
+  async function openRadioDirectory(fromDiscovery = false, directory = fromDiscovery) {
+    const discover = hostTools && directory;
     if (view !== "radio") {
       selectedRadioStationId = "";
       showRadioFavorites = false;
@@ -11989,7 +11981,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     } else if (destination === "works") {
       void openWorksDiscovery(draft);
     } else {
-      void openLiveDiscovery({ mode: destination, query: liveDiscoveryText(draft) });
+      void openLiveDiscovery({ mode: target?.venues ? "venues" : "concerts", query: liveDiscoveryText(draft) });
     }
   }
   async function openArtistPlaces(entry: ArtistPlacesEntry = {}, fromAddress = false, reusePrior = false) {
@@ -12048,7 +12040,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!worksPublicAllowed) return Promise.reject(new Error("MusicBrainz search is unavailable."));
     return artistNavigationReads.read<ArtistSearchResult[]>("catalog_artist_suggestions", { provider: "musicbrainz", query: term }, signal);
   }
-  async function openDiscoverySavedWork(composerKey: string, workKey: string) {
+  async function openLibraryWorks(composerKey?: string, workKey?: string) {
     if (!worksLibraryAllowed || view !== "works" || restoringRoute) return;
     leaveNowPlaying();
     rememberRoute();
@@ -12068,7 +12060,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!liveDiscoveryAllowed || restoringRoute) return;
     const mode = entry.mode ?? "concerts";
     const prior = !fromAddress && !entry.artist && !entry.song
-      ? [...backRoutes].reverse().find(({ view: target, liveDiscovery: saved }) => target === mode && saved?.scope === liveDiscoveryScope &&
+      ? [...backRoutes].reverse().find(({ view: target, liveDiscovery: saved }) => target === "concerts" && saved?.scope === liveDiscoveryScope &&
+        (saved.entry.mode ?? "concerts") === mode &&
         (!entry.query || entry.query === saved.draft || entry.query === saved.entry.query))
       : undefined;
     if (!fromAddress) {
@@ -12081,7 +12074,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
     liveDiscovery = { key: ++navigationSnapshotSequence, scope: liveDiscoveryScope, entry: { ...entry, mode } };
     if (phone) phoneHome = false;
-    await navigate(mode, false);
+    await navigate("concerts", false);
   }
   function openArtistConcerts() {
     const name = liveDiscoveryText(activeArtistName);
@@ -14239,7 +14232,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const timer = setTimeout(() => markFailuresSeen(ids), FAILED_NOTICE_MS);
     return () => clearTimeout(timer);
   });
-  const phoneViewTab = $derived<PhoneTabId | null>(view === "places" ? (artistPlaces?.entry.source === "library" ? "library" : "search") : view === "search" || view === "works" || isLiveDiscovery(view) || view === "radio" && radioFromSearch ? "search" : view === "settings" ? "settings"
+  // Concerts, Works and By place name no tab: they stay under the one they were opened from.
+  const phoneViewTab = $derived<PhoneTabId | null>(view === "places" && artistPlaces?.entry.source === "library" ? "library" : view === "search" || view === "radio" && radioFromSearch ? "search" : view === "settings" ? "settings"
     : ["library","directory-browser","radio","history","favorites","collections","downloads"].includes(view) ? "library" : null);
   const phoneRoot = $derived.by((): Section | null => {
     if (view === "history") return "history";
@@ -14316,7 +14310,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const phoneListOwnsNavigation = $derived(phone && !phoneHomeShown && !autotagReviewId && (
     phoneRoot === "playlists" || phoneRoot === "radio" ||
     (view === "library" && (!mediaServerScope || mediaServerStatus(mediaServerScope)?.visible)) || playlistHeroVisible ||
-    view === "artist" || view === "radio" || view === "works" || view === "places" || view === "history" || (view === "search" && Boolean(searchRelease)) || (view === "source-browser" && Boolean(remotePlaylistUrl))
+    view === "artist" || view === "radio" || view === "history" || (view === "search" && Boolean(searchRelease)) || (view === "source-browser" && Boolean(remotePlaylistUrl))
   ));
   const hideDesktopListTitle = $derived(!phone && (
     view === "library" || view === "artist" || view === "radio" || view === "works" || view === "places" || isLiveDiscovery(view) ||
@@ -14540,6 +14534,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let swipeHintSeen = $state((() => { try { return localStorage.getItem(SWIPE_HINT_KEY) === "1"; } catch { return true; } })());
   function dismissSwipeHint() { swipeHintSeen = true; try { localStorage.setItem(SWIPE_HINT_KEY, "1"); } catch { /* storage can be unavailable */ } }
   let inlineLyrics = $state(false);
+  let lyricsActionsHost = $state<HTMLElement | null>(null);
+  /** Phone Track info: its track actions, listed in the player's menu so there is one menu. */
+  let infoMenuItems = $state.raw<TrackMenuItem[] | null>(null);
   const phonePanel = $derived(showQueue ? "queue" : showPlayingInfo ? "info" : inlineLyrics ? "lyrics" : null);
   // Stream look-ahead only runs while something on screen consumes it. The host holds a short lease per client.
   const waveformDemandWanted = $derived(Boolean(playingTrack) && !liveRadioPlayback && (
@@ -14759,7 +14756,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return () => { bar.stop(); npBarAway = false; document.removeEventListener("keydown", show, true); panel.removeEventListener("focusin", focused); };
   });
   /** A sub-page with no history behind it (pasted link, restored session): Back goes to its tab's first page, never nowhere. */
-  const orphanSubPage = $derived(phone && backRoutes.length === 0 && (Boolean(searchRelease) || view === "artist" || view === "works" || view === "places"));
+  const orphanSubPage = $derived(phone && backRoutes.length === 0 && (Boolean(searchRelease) || view === "artist" || view === "works" || view === "places" || view === "concerts"));
   const canPageBack = $derived(backRoutes.length > 0 || remotePlaylistOpen || orphanSubPage ||
     (phone && (view === "settings" || (phoneViewTab === "library" && phoneRoot !== null && !phoneHome))));
   async function pageBack(): Promise<void> {
@@ -14886,8 +14883,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         case "favorites": case "history": case "downloads": await navigate(target.kind, false); break;
         case "folders": await openSection("folders", false); break;
         case "radio": if (target.stationId) selectedRadioStationId = target.stationId; await navigate("radio", false); break;
-        case "concerts": case "venues":
-          if (liveDiscoveryAllowed) await openLiveDiscovery({ mode: target.kind }, true);
+        case "concerts":
+          if (liveDiscoveryAllowed) await openLiveDiscovery({}, true);
           else { query = ""; await navigate("search", false); }
           break;
         case "places":
@@ -15510,10 +15507,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <h1 class="mobile-list-title">{sections.radio}</h1>
           {@render mobileListBack()}
           <ListHeader bind:value={phoneRadioFilter} ariaLabel="Filter stations" listName="stations" />
+          {#if hostTools}<button type="button" class="icon-button mobile-list-navigation discover-stations" aria-label="Discover stations" title="Discover stations" onclick={() => void openRadioDirectory(false, true)}><MenuIcon name="search" /></button>{/if}
           <button type="button" class="icon-button mobile-list-navigation" aria-label="Add radio station" title="Add radio station" onclick={() => showAddRadio = true}>＋</button>
           {@render partyButton()}
         </header>
-        {@render radioDiscoveryTabs()}
         {#each visibleRadioStations.filter(station => matchesListFilter(phoneRadioFilter, station.name, radioSecondary(station), station.country)) as station (station.id)}
           <ListRow title={station.name} subtitle={radioSecondary(station)} active={playingRadioStationId === station.id} onclick={() => selectRadioStation(station)} oncontextmenu={(event) => { event.preventDefault(); radioActions = { station, anchor: { x: event.clientX, y: event.clientY } }; }}>
             {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl} name={station.name} />{/snippet}
@@ -15966,7 +15963,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#if searchRelease}<ReleaseView mobileBack={phone ? mobilePartyBack : undefined} {getReleaseEditions} loadDiscogsHistory={discogsHistoryAllowed ? loadDiscogsHistory : undefined} {discogsHistoryScope} onOpenEdition={edition => void openSearchAlbum(edition)} onSaveCompleteAlbum={saveReleaseToLibrary} onSaveToLibrary={saveTracksToLibrary} bind:this={searchReleaseComponent} playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} release={searchRelease} tracks={searchReleaseTracks} loading={searchReleaseBusy} error={searchReleaseError} onAddAlbumToPlaylist={webDevice.canAddToPlaylist ? addAlbumToPlaylist : undefined} onPlayAlbum={playReleaseAlbum} onChooseSources={canManageAlbumSources && searchReleaseTracks.length ? () => openAlbumSources({ trackId: searchReleaseTracks[0]!.id }) : undefined} onQueueAlbum={(items,resource)=>queueArtistTracks(items,"append",resource)} onPlay={playArtistTrack} onQueue={queueArtistTracks} onDownload={(track)=>void openDownloadChooser(track)} onDownloadAlbum={(items,onReceipt)=>queueReleaseDownload(items,searchRelease!,onReceipt as ((receipt:AlbumBatchReceipt)=>void|Promise<void>)|undefined)} onSearchAlbumYouTube={() => { const release = searchRelease; if (release) void openRegularYouTubeSearch(youtubeSearchText(release.title, release.credits.map(credit => credit.name).join(" "))); }} onSearchAlbumSoulseek={() => openSoulseekAlbumSearch(searchRelease!)} soulseekSearchAvailable={soulseekAlbumSearchAvailable} onFavorite={(track)=>void favorite(track)} onArtist={(track)=>void discoverArtist(track)} onReleaseArtist={(name, artist) => artist ? discoverRelatedArtist(artist, name) : browseArtistProvider(name, "musicbrainz")} onPlaylist={(track)=>void addArtistTrack(track)} onAddSelectedToPlaylist={addTracksToPlaylist} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} />{:else}
 <LazyView loader={loadSearchPanel} label="search" componentProps={{ ...searchPanelProps, partyButton: phone ? partyButton : undefined }} onInstance={captureSearchPanelInstance} />{/if}
     {:else if view === "radio"}
-      <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadRadioView} label="radio" onInstance={captureRadioViewInstance} componentProps={{ ...radioViewProps, discoveryTabs: radioDiscoveryTabs, mobileBack: phone ? mobileListBack : undefined, mobileOptions: phone ? mobileRadioOptions : undefined }} />
+      <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadRadioView} label="radio" onInstance={captureRadioViewInstance} componentProps={{ ...radioViewProps, discoveryTabs: radioFromSearch && (!hostTools || ownerRadioDiscoveryOpen) ? radioDiscoveryTabs : undefined, mobileBack: phone ? mobileListBack : undefined, mobileOptions: phone ? mobileRadioOptions : undefined }} />
     {:else if view === "places" && artistPlaces && currentArtistPlaces(artistPlaces)}
       {@const active = artistPlaces}
       {#if active.entry.source !== "library"}{@render discoveryTabs("places")}{/if}
@@ -15978,8 +15975,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           componentProps={{
             call: (command: string, args: Record<string, unknown>) => callArtistPlaces(active, command, args),
             entry: active.entry, initialState: active.state, allowLibrary: artistPlacesLibraryAllowed,
-            allowPopularity: artistPlacesPopularityAllowed, allowChart: regionalChartAllowed === true, onNavigate: rememberRoute,
-            onBack: () => { if (backRoutes.length) void pageBack(); else void openSearchFromDiscovery("all"); },
+            allowPopularity: artistPlacesPopularityAllowed, allowChart: regionalChartAllowed === true,
             onOpenArtist: (item: ArtistPlace) => void discoverArtistRef(item.artist, "overview", [], item.name, true),
             onOpenChartSong: (song: RegionalChartEntry) => void openChartSong(song),
           }} />
@@ -15993,8 +15989,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             if (worksDiscovery?.key === active.key) worksViewInstance = (instance ?? undefined) as typeof worksViewInstance;
           }}
           componentProps={{ call, initialDraft: active.draft, initialState: active.state, allowLibrary: worksLibraryAllowed,
+            onPlayTrack: playArtistTrack, onOpenArtist: (artist: ArtistRef, name: string) => void discoverArtistRef(artist, "overview", [], name, true),
             allowPublic: worksPublicAllowed, searchComposers: searchWorksComposers, onNavigate: rememberRoute,
-            onBack: backFromWorks, onOpenSaved: openDiscoverySavedWork }} />
+            onBack: backFromWorks, onOpenLibrary: openLibraryWorks }} />
       {/key}
     {:else if isLiveDiscovery(view) && liveDiscovery && liveDiscoveryAllowed && liveDiscovery.scope === liveDiscoveryScope}
       {@const active = liveDiscovery}
@@ -16006,8 +16003,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             if (liveDiscovery?.key === active.key) liveDiscovery = { ...liveDiscovery, state };
           },
           onNavigate: rememberRoute,
-          onBack: () => { if (backRoutes.length) void pageBack(); else void openSearchFromDiscovery("all"); },
-          onForward: forwardRoutes.length ? () => void stepRoute("forward") : undefined,
         }} />
       {/key}
     {:else if view === "source-browser"}
@@ -16248,7 +16243,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
               ><button onclick={stopBatchMatching}
                 >Stop batch matching</button
               >{/if}<small
-              >↑ ↓ select · Space play · S shortlist · R reject</small
+              >↑ ↓ select · Space play</small
             >
           </div>
           {/snippet}
@@ -16771,7 +16766,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {@render playerPanelStatus("track information")}
     {:then PlayingInfo}
       {@const shownTrack = infoTrack || playingTrack!}{@const shownActionTrack = shownTrack.id===playingTrack?.id ? playbackActionTrack??shownTrack : shownTrack}
-      <PlayingInfo detect={detectAction(shownTrack)} {livePair} pair={shownTrack.id === playingTrack?.id ? playingPair : null} onUseTempo={hostTools && shownTrack.id === playingTrack?.id && playingPair && (!taggedBpm || !beatOnRadio) ? useOtherTempo : undefined} playlistOrigin={shownTrack.id === playingTrack?.id ? playingPlaylistOrigin : null} onOpenPlaylistOrigin={openPlayingPlaylist} correctedBpm={shownTrack.id===playingTrack?.id ? correctedBpm : null} musicVideoVersion={shownTrack.id === playingTrack?.id ? musicVideoVersion : undefined} contextTargets={shownActionTrack.id !== shownTrack.id ? [{track:shownActionTrack,label:"Current item",targetKind:"song"},{track:shownTrack,label:"Playing source",targetKind:"set"}] : undefined} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} loadRecording={recordingInformation.load} onChooseSource={(t: Track) => void openRegularYouTubeSearch(youtubeSearchText(t.title, t.artist, t.version))} onRecordingRelease={(release,artist) => void browseRecordingRelease(release,artist)} loadArtist={loadNowPlayingArtist} onArtistRef={(artist) => {openPlayerPanel(null);void discoverArtistRef(artist);}} onAiTextSetting={aiTextSetting(() => openPlayerPanel(null))} onArtistName={(name) => {openPlayerPanel(null);void discoverArtistByName(name, shownTrack);}} onAlbum={trackAlbumTarget(shownTrack) ? () => { const track = shownTrack; openPlayerPanel(null); void openTrackAlbum(track, { allowExternal: false }); } : undefined} stationName={shownTrack.id===playingTrack?.id ? playingRadioStation?.name ?? "" : ""} stationUrl={shownTrack.id===playingTrack?.id ? playingRadioStation?.homepageUrl ?? playingRadioStation?.sourceUrl : undefined} liveBpm={shownTrack.id===playingTrack?.id && !paused && settings.liveBpmEnabled === true ? liveBpmEstimate : null} liveKey={shownTrack.id===playingTrack?.id && !paused && settings.liveKeyEnabled === true ? liveKeyEstimate : null} lastLiveBpm={shownTrack.id===playingTrack?.id ? lastLiveBpm : null} lastLiveKey={shownTrack.id===playingTrack?.id ? lastLiveKey : null} liveBpmStatus={shownTrack.id===playingTrack?.id ? settings.liveBpmEnabled !== true ? "disabled" : paused ? "paused" : liveBpmPollStatus : undefined} liveKeyStatus={shownTrack.id===playingTrack?.id ? settings.liveKeyEnabled !== true ? "disabled" : paused ? "paused" : liveBpmPollStatus : undefined} liveBpmStatusReason={shownTrack.id===playingTrack?.id ? liveBpmPollReason : null} artworkFailed={shownTrack.id === playingTrack?.id && playingArtworkFailed} artworkDisplayUrl={artworkDisplayUrls[shownTrack.artworkUrl ?? ""]} fallbackArtworkUrl={shownTrack.id === playingTrack?.id ? playingFallbackCover : null} onArtworkError={(track,failedUrl)=>void recoverDisplayArtwork(track,failedUrl)} onFavorite={hostTools ? ()=>void favorite(shownTrack.id===playingTrack?.id?(playbackActionTrack??shownTrack):shownTrack) : undefined} favorite={isFavorite(shownActionTrack)} docked={true} current={shownTrack.id === playingTrack?.id} activeChapter={shownTrack.id===playingTrack?.id ? activeChapter?.title : undefined} panelWidth={infoPanelWidth} onPanelWidthChange={(width)=>saveLayoutWidth("info",width)} onPlay={()=>{if(shownTrack.id===playingTrack?.id)void toggleCurrentPlayback();else void startPreview(shownTrack);}} onOpenMpv={mpvAvailable?()=>void openTrackInMpv(shownTrack):undefined} onIdentifyRadio={hostTools&&canIdentifyPlaying&&shownTrack.id===playingTrack?.id&&(playingRadioStation||true||preview?.sourceGeneration!==undefined)?()=>void (radioRecognizing?cancelRadioIdentification():identifyPlayingTrack()):undefined} onCancelIdentifyRadio={!playingRadioStation ? () => cancelRadioIdentification() : undefined} identifyProgress={radioIdentifyProgress} identifyingRadio={radioRecognizing} loudnessStatus={shownTrack.id === playingTrack?.id ? (nativeSnapshot as (NativePlaybackSnapshot & {
+      <PlayingInfo onMenuItems={phoneNowPlaying ? (items: TrackMenuItem[] | null) => { infoMenuItems = items; } : undefined} detect={detectAction(shownTrack)} {livePair} pair={shownTrack.id === playingTrack?.id ? playingPair : null} onUseTempo={hostTools && shownTrack.id === playingTrack?.id && playingPair && (!taggedBpm || !beatOnRadio) ? useOtherTempo : undefined} playlistOrigin={shownTrack.id === playingTrack?.id ? playingPlaylistOrigin : null} onOpenPlaylistOrigin={openPlayingPlaylist} correctedBpm={shownTrack.id===playingTrack?.id ? correctedBpm : null} musicVideoVersion={shownTrack.id === playingTrack?.id ? musicVideoVersion : undefined} contextTargets={shownActionTrack.id !== shownTrack.id ? [{track:shownActionTrack,label:"Current item",targetKind:"song"},{track:shownTrack,label:"Playing source",targetKind:"set"}] : undefined} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} loadRecording={recordingInformation.load} onChooseSource={(t: Track) => void openRegularYouTubeSearch(youtubeSearchText(t.title, t.artist, t.version))} onRecordingRelease={(release,artist) => void browseRecordingRelease(release,artist)} loadArtist={loadNowPlayingArtist} onArtistRef={(artist) => {openPlayerPanel(null);void discoverArtistRef(artist);}} onAiTextSetting={aiTextSetting(() => openPlayerPanel(null))} onArtistName={(name) => {openPlayerPanel(null);void discoverArtistByName(name, shownTrack);}} onAlbum={trackAlbumTarget(shownTrack) ? () => { const track = shownTrack; openPlayerPanel(null); void openTrackAlbum(track, { allowExternal: false }); } : undefined} stationName={shownTrack.id===playingTrack?.id ? playingRadioStation?.name ?? "" : ""} stationUrl={shownTrack.id===playingTrack?.id ? playingRadioStation?.homepageUrl ?? playingRadioStation?.sourceUrl : undefined} liveBpm={shownTrack.id===playingTrack?.id && !paused && settings.liveBpmEnabled === true ? liveBpmEstimate : null} liveKey={shownTrack.id===playingTrack?.id && !paused && settings.liveKeyEnabled === true ? liveKeyEstimate : null} lastLiveBpm={shownTrack.id===playingTrack?.id ? lastLiveBpm : null} lastLiveKey={shownTrack.id===playingTrack?.id ? lastLiveKey : null} liveBpmStatus={shownTrack.id===playingTrack?.id ? settings.liveBpmEnabled !== true ? "disabled" : paused ? "paused" : liveBpmPollStatus : undefined} liveKeyStatus={shownTrack.id===playingTrack?.id ? settings.liveKeyEnabled !== true ? "disabled" : paused ? "paused" : liveBpmPollStatus : undefined} liveBpmStatusReason={shownTrack.id===playingTrack?.id ? liveBpmPollReason : null} artworkFailed={shownTrack.id === playingTrack?.id && playingArtworkFailed} artworkDisplayUrl={artworkDisplayUrls[shownTrack.artworkUrl ?? ""]} fallbackArtworkUrl={shownTrack.id === playingTrack?.id ? playingFallbackCover : null} onArtworkError={(track,failedUrl)=>void recoverDisplayArtwork(track,failedUrl)} onFavorite={hostTools ? ()=>void favorite(shownTrack.id===playingTrack?.id?(playbackActionTrack??shownTrack):shownTrack) : undefined} favorite={isFavorite(shownActionTrack)} docked={true} current={shownTrack.id === playingTrack?.id} activeChapter={shownTrack.id===playingTrack?.id ? activeChapter?.title : undefined} panelWidth={infoPanelWidth} onPanelWidthChange={(width)=>saveLayoutWidth("info",width)} onPlay={()=>{if(shownTrack.id===playingTrack?.id)void toggleCurrentPlayback();else void startPreview(shownTrack);}} onOpenMpv={mpvAvailable?()=>void openTrackInMpv(shownTrack):undefined} onIdentifyRadio={hostTools&&canIdentifyPlaying&&shownTrack.id===playingTrack?.id&&(playingRadioStation||true||preview?.sourceGeneration!==undefined)?()=>void (radioRecognizing?cancelRadioIdentification():identifyPlayingTrack()):undefined} onCancelIdentifyRadio={!playingRadioStation ? () => cancelRadioIdentification() : undefined} identifyProgress={radioIdentifyProgress} identifyingRadio={radioRecognizing} loudnessStatus={shownTrack.id === playingTrack?.id ? (nativeSnapshot as (NativePlaybackSnapshot & {
     loudnessNormalization?: LoudnessPlaybackStatus;
 }) | null)?.loudnessNormalization ?? null : null} loudnessMode={loudnessSettings.mode} loudnessAnalysisJob={loudnessAnalysisJob} pendingLoudnessAnalysisCount={pendingLoudnessAssetIds.length} loudnessAnalysisMessage={loudnessAnalysisMessage} onAnalyzeLoudness={trackAsset(shownActionTrack) || shownActionTrack.localPath ? () => void analyzeLoudnessTracks([shownActionTrack]) : undefined} onCancelLoudnessAnalysis={cancelLoudnessAnalysis} onRetryLoudnessAnalysis={retryQueuedLoudnessAnalysis} analysisEstimate={shownTrack.id===playingTrack?.id ? currentPlaybackAnalysisEstimate ?? guestTempo : null} playbackSettings={hostTools} analysisStatus={shownTrack.id===playingTrack?.id ? currentLocalAnalysisStatus || streamMediaAnalysisStatus : ""} trackDetectionView={shownTrack.id===playingTrack?.id && currentPlayingTrackDetectionOwner()!==null ? playingTrackDetectionView : savedDetectionViewsByTrack[shownTrack.id] ?? null} trackDetectionStatus={shownTrack.id===playingTrack?.id ? playingTrackDetectionStatus : ""} trackDetectionDisabledReason={shownTrack.id===playingTrack?.id ? playingTrackDetectionDisabledReason : ""} trackDetectionAvailable={hostTools && desktop() && shownTrack.id===playingTrack?.id && currentPlayingTrackDetectionOwner()!==null} onTrackDetectionToggle={togglePlayingTrackDetection} trackDetectionKeepEnabledForQueue={keepTrackDetectionForQueue} onTrackDetectionKeepEnabledForQueueToggle={(enabled)=>keepTrackDetectionForQueue=enabled} trackDetectionMarkersEnabled={detectionMarkersEnabled} onTrackDetectionMarkersToggle={(enabled)=>detectionMarkersEnabled=enabled} onTrackDetectionSeek={(seconds)=>{if(shownTrack.id===playingTrack?.id)seekChapter(seconds);else void (async()=>{await startPreview(shownTrack);if(playingTrack?.id===shownTrack.id)seekChapter(seconds);})();}} onTrackDetectionOpen={(track)=>void startPreview(track)} onTrackDetectionAddToPlaylist={(track)=>void addArtistTrack(track,false)} onTrackDetectionsAddToPlaylist={(tracks)=>void addTracksToPlaylist(tracks)} track={shownTrack} trackLibrarySummary={trackLibrarySummaryTrackId === shownTrack.id && trackLibrarySummary ? { ...trackLibrarySummary, playlists: projectPlaylistMembershipsForDisplay(trackLibrarySummary.playlists, remotePlaylistBindings) } : null} trackLibrarySummaryLoading={trackLibrarySummaryLoading && trackLibrarySummaryTrackId === shownTrack.id} trackLibrarySummaryRequested={trackLibrarySummaryTrackId === shownTrack.id} onSaveLibraryArtistCredits={saveLibraryArtistCredits} asset={trackAsset(shownTrack)} verifyFilePresence availableFiles={trackInfoFiles?.trackId === shownTrack.id && (trackInfoFiles.files.length > 0 || !shownTrack.playbackRange) ? trackInfoFiles.files : filesForTrack(shownTrack)} preferredAssetId={shownTrack.assetId??null} onPreferredFile={(assetId)=>void preferTrackFile(shownTrack,assetId)} onLocateFile={assetId => void locateTrackInfoFile(shownTrack, assetId)} onRedownloadFile={() => void openDownloadChooser(shownTrack)} onRemoveFileRecord={assetId => void removeTrackInfoFileRecord(shownTrack, assetId)} streamQuality={shownTrack.id === playingTrack?.id && ((preview?.kind === "native" ? nativeSnapshot?.quality?.sourceKind !== "localAsset" : preview?.kind === "audio" || !playingTrack?.localPath)) ? { codec: nativeSnapshot?.quality?.codec ?? preview?.audioCodec, bitrateKbps: nativeSnapshot?.quality?.bitrateKbps ?? preview?.audioBitrateKbps, sampleRate: nativeSnapshot?.quality?.sampleRate, channels: nativeSnapshot?.quality?.channels, bitrateOrigin: nativeSnapshot?.quality?.bitrateOrigin, bitDepth: nativeSnapshot?.quality?.bitDepth, qualityNote: nativeSnapshot?.quality?.qualityNote, live: Boolean(playingRadioStation) } : undefined} onUpgrade={()=>void openDownloadChooser(shownActionTrack)} onRadio={() => { showPlayingInfo = false; void startSongRadio(shownActionTrack); }} radioBusy={radioBusy === shownTrack.id} candidate={shownTrack.id === playingTrack?.id ? playingCandidate : null} onRejectMatch={hostTools && shownTrack.id === playingTrack?.id ? rejectPlayingMatch : undefined} libraryCopy={shownTrack.id === playingTrack?.id ? nativeSnapshot?.quality?.libraryCopy ?? null : null} onPlayOriginal={() => void startPreview({ ...shownTrack, provenance: { ...(shownTrack.provenance ?? {}), libraryCopyDeclined: true } })} onClose={() => { showPlayingInfo = false; infoTrack = null; }} onArtist={() => { const track = shownTrack; openPlayerPanel(null); void discoverArtist(track); }} onDownload={() => { showPlayingInfo = false; void openDownloadChooser(shownActionTrack); }} onPlaylist={() => { showPlayingInfo = false; void addArtistTrack(shownActionTrack); }} onHistoryOccurrence={(sessionId)=>void openHistoryOccurrence(sessionId)} onPlaylistMembership={(playlistId,trackId)=>void openPlaylistMembership(playlistId,trackId)} onLiveVersions={infoLiveVersions(shownActionTrack)} onMoreInfo={() => searchMoreInfo(shownTrack,shownTrack.id===playingTrack?.id?playingCandidate:null,shownTrack.id===playingTrack?.id?activeChapter?.title:undefined)} />
     {:catch}
@@ -16909,7 +16904,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       titleMode={playbackDisplay.title} onTitleModeChange={showSetTitleChoice ? title => setPlaybackDisplay({ title }) : undefined}
       artworkFailed={Boolean(artworkTrack.artworkUrl && failedArtwork[artworkTrack.artworkUrl])}
       onArtworkError={url => void recoverDisplayArtwork(artworkTrack, url)}
-      artworkUrl={radioStationCover ?? artworkDisplayUrls[artworkTrack.artworkUrl ?? ""]} fallbackArtworkUrl={playingFallbackCover} stationLogo={Boolean(radioStationCover)} sourceArtworkUrl={originalArtworkSource(artworkTrack.artworkUrl)} detectedArtworkUrl={segmentDisplayArtwork} artworkMode={playbackDisplay.artwork} onArtworkModeChange={artwork => setPlaybackDisplay({ artwork })} bottom={immersedNowPlaying || npGridMode ? 0 : playerHeight}
+      artworkUrl={radioStationCover ?? artworkDisplayUrls[artworkTrack.artworkUrl ?? ""]} fallbackArtworkUrl={playingFallbackCover} stationLogo={Boolean(radioStationCover)} sourceArtworkUrl={originalArtworkSource(artworkTrack.artworkUrl)} detectedArtworkUrl={segmentDisplayArtwork} artworkMode={playbackDisplay.artwork} onArtworkModeChange={artwork => setPlaybackDisplay({ artwork })} bottom={immersedNowPlaying || npGridMode ? 0 : playerHeight} lyricsInset={playerHeight}
       immersive={immersedNowPlaying} onToggleImmersive={() => void toggleImmersiveNowPlaying()} onArtworkTap={tapArtwork} onArtworkTouchSettled={artworkTouchSettled} artworkClickTaps={phone && immersedNowPlaying}
       artworkTransport={{ togglePlay: toggleCurrentPlayback, previous: () => void advanceQueue(-1), next: () => void advanceQueue(1), seek: (value) => void seekPlayer(value), position: () => heldSeekSeconds ?? playerPosition, duration: () => liveRadioPlayback ? 0 : playerDuration, canSeek: () => Boolean(nativeSnapshot?.canSeek), identity: () => seekIdentity }}
       panelOpen={showQueue || showPlayingInfo} nextTrack={queueTracks[queueIndex - queueOffset + 1] ?? (repeatMode === "all" && queueOffset === 0 ? queueTracks[0] : null) ?? null}
@@ -16929,7 +16924,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {#await loadLyricsPanel()}
       <div class="lazy-view-status" role="status">Loading lyrics…</div>
     {:then LyricsPanel}
-    <LyricsPanel outputDelayMs={visualDelayMs} onStation={stationPlaying} radio={radioLyrics} onRadioLyricsShown={radioLyricsShown} sample={visualSample} playing={!paused && !bufferingAudio} playbackIdentity={lyricsClockIdentity} transcriptTrack={playingTrack} bottomInset={playerHeight} onSeek={remoteParty ? undefined : seekChapter} track={currentLyricsTrack ?? playingTrack} absolutePosition={chapterAbsolutePosition(playingTrack, position)} fullscreenRequested={!inline} inlineRequested={inline} onFullscreenClose={()=>{showFullscreenLyrics=false;void tick().then(()=>lyricsButton?.focus());}}
+    <LyricsPanel outputDelayMs={visualDelayMs} actionsHost={inline ? lyricsActionsHost : null} onStation={stationPlaying} radio={radioLyrics} onRadioLyricsShown={radioLyricsShown} sample={visualSample} playing={!paused && !bufferingAudio} playbackIdentity={lyricsClockIdentity} transcriptTrack={playingTrack} bottomInset={playerHeight} onSeek={remoteParty ? undefined : seekChapter} track={currentLyricsTrack ?? playingTrack} absolutePosition={chapterAbsolutePosition(playingTrack, position)} fullscreenRequested={!inline} inlineRequested={inline} onFullscreenClose={()=>{showFullscreenLyrics=false;void tick().then(()=>lyricsButton?.focus());}}
       loadLyrics={() => timingLyrics ? Promise.resolve(timingLyrics) : loadCurrentLyrics()} findLyrics={page.lyrics ? ()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()}) : undefined} chooseLyrics={chooseCurrentLyrics} saveLyrics={canEmbedLyrics ? embedCurrentLyrics : undefined} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} translationOthers={lyricsTranslationOthers} changeTranslationLanguage={hostTools ? rememberLyricsTranslationLanguage : undefined}
       translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} {translationFallbackAvailable} translateLyrics={hostTools ? translateCurrentTrackLyrics : null} wordLookup={remoteParty ? null : { manage: hostTools, translate: hostTools, explain: hostTools && wordExplanationAvailable, words: hostTools && !lyricsTranslationByModel, ai: hostTools ? lyricsTranslationModel : null, reload: async () => setLyricsTranslation(await call<LyricsTranslationStatus>("get_connections")) }} openTranslationSettings={hostTools ? openTranslationSettings : undefined} />
     {:catch}
@@ -17059,6 +17054,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <small class="player-track-artist">{playerArtistLine.text}</small>
           </span>
         </button>
+        {#if phonePanel === "lyrics" && !isPhoneLandscape()}<div class="np-lyrics-actions" bind:this={lyricsActionsHost}></div>{/if}
       {:else if phoneNowPlaying}
         <div class="player-track-copy">
           <strong class="player-track-title">{playerDisplayText.title}</strong>
@@ -17191,7 +17187,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           browser={capabilities().web} />
       {/if}
       {#if playbarLayout !== "wide" || playbarOverflowItems.length}
-        <PlayerOverflowMenu items={playbarOverflowItems}
+        <PlayerOverflowMenu items={phoneNowPlaying && infoMenuItems ? [...infoMenuItems, ...playbarOverflowItems.filter(item => item.id !== "info")] : playbarOverflowItems}
           volume={remoteParty ? undefined : { value: volume, disabled: !nativeSnapshot?.canVolume, onInput: (value) => { volume = value; void nativeCommand({action:"volume",volume:value}); } }}>
           {#snippet extra()}{#if webDevice.active?.player?.output && !webDevice.active.guest && !phoneNowPlaying && playbarLayout !== "wide"}<OutputSelector output={webDevice.active.player.output} variant="menu" />{/if}{#if showSetTitleChoice || segmentDisplayArtwork}
             <PlaybackDisplayChoices titleMode={playbackDisplay.title} artworkMode={playbackDisplay.artwork === "both" ? "detected" : playbackDisplay.artwork}
@@ -17277,9 +17273,28 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   .np-slim-title .np-slim-loading { max-width: none; font-size: 12px; opacity: .85; }
   /* Live radio has no seek line, so its loading line hangs below the title without moving anything. */
   .np-slim-line.floating { position: absolute; left: 0; right: 0; top: 100%; }
+  /* The lyrics end above the immersive bar; the cover behind them must not show through it. */
+  :global(.app-shell:has(.lyrics-panel.fullscreen) .now-playing-view .artwork-stage) { visibility: hidden; }
+  /* Over full-screen lyrics only the seek line stays, where it was; it lies on the text and takes none of its height. */
+  :global(.app-shell:has(.lyrics-panel.fullscreen)) .np-slim-keep { z-index: 2001; }
+  :global(.app-shell:has(.lyrics-panel.fullscreen)) .np-slim-keep :is(.np-slim-title), :global(.app-shell:has(.lyrics-panel.fullscreen)) .np-slim-keep::before { display: none; }
+  @media (min-width: 1100px) {
+    /* Side by side the song's name is above the lyrics already. */
+    :global(.app-shell:has(.now-playing-view.side-by-side .lyrics-panel)) .np-slim-keep { z-index: 2001; }
+    :global(.app-shell:has(.now-playing-view.side-by-side .lyrics-panel)) .np-slim-keep :is(.np-slim-title) { display: none; }
+  }
   @keyframes np-slim-in { from { opacity: 0; } to { opacity: 1; } }
   :global(.app-shell.np-idle:not(.phone)) footer.player:not(:focus-within), :global(.app-shell.np-idle.phone) footer.player, :global(.app-shell.np-idle .phone-np-handle), :global(.app-shell.np-idle .phone-player-tabs) { opacity: 0; transform: translateY(8px); pointer-events: none; }
   footer.player, :global(.phone-np-handle), :global(.phone-player-tabs) { transition: opacity .3s ease, transform .3s ease; }
+  /* Lyrics get the bar's room exactly while the bar is out of sight. The condition repeats the footer's hide rules above: change them together. */
+  :global(.app-shell:is(.np-gridbar:not(.np-reveal), .np-idle.phone, .np-idle:not(.phone):not(:has(footer.player:focus-within)), :has(footer.player.immersive-hidden:not(:focus-within))) .lyrics-panel.fullscreen) { bottom: 0 !important; }
+  @media (min-width: 1100px) {
+    /* Side by side: only the lyrics column grows; the artwork keeps its place. */
+    :global(.app-shell:is(.np-gridbar:not(.np-reveal), .np-idle.phone, .np-idle:not(.phone):not(:has(footer.player:focus-within)), :has(footer.player.immersive-hidden:not(:focus-within))) .now-playing-view.side-by-side) { bottom: 0 !important; }
+    :global(.app-shell:is(.np-gridbar:not(.np-reveal), .np-idle.phone, .np-idle:not(.phone):not(:has(footer.player:focus-within)), :has(footer.player.immersive-hidden:not(:focus-within))) .now-playing-view.side-by-side .content) { height: 100dvh; padding-bottom: 0; }
+  }
+  /* Phone lyrics: the panel's buttons share the song row. */
+  .np-lyrics-actions { display: flex; flex: none; align-items: center; padding-inline-end: 4px; --button-min-height: 40px; }
   .guest-nothing { padding: 16px; }
   .playlist-page-rows > .guest-playlist-group, .playlist-page-rows > .guest-playlist-note, .playlist-page-rows > .playlists-page-empty { grid-column: 1 / -1; }
   .guest-playlist-tools { display: flex; gap: 8px; align-items: center; justify-content: flex-start; padding: 8px 12px; }

@@ -58,7 +58,7 @@ and the [vendored source inventory](src-tauri/vendor/SOURCES.md).
 | Bandcamp, SoundCloud, Monochrome and other search sources | Catalog search, candidate previews and playback sources | **Search**; Bandcamp also in the sidebar once you have imported from it |
 | MusicBrainz, Discogs | Recording identity, credits and album artwork | Search, artist and album pages |
 | Internet radio | Search by name, country or genre and browse reported locations | **Search → Radio** and the sidebar **Radio** section |
-| Relisten | Live shows, venues, alternate recordings and published tracklists | **Search → Concerts** or **Venues**, artist pages and track actions |
+| Relisten | Live shows, venues, alternate recordings and published tracklists | **Search → Concerts**, artist pages and track actions |
 | MusicBrainz works, IMSLP | Composers, movements, linked recordings and score search | **Search → Works** and linked artist pages |
 | Soulseek (through slskd) | Downloads you start | Downloads after you connect slskd |
 

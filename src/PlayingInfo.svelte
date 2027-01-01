@@ -1,3 +1,8 @@
+<script module lang="ts">
+  import type { MenuIconName } from "./lib/menu-icon";
+  export type TrackMenuItem = { id: string; icon: MenuIconName; label: string; disabled?: boolean; onSelect: () => void };
+</script>
+
 <script lang="ts">
   import ChapterLink from "./ChapterLink.svelte";
   import { chapterOrigin } from "./lib/chapter-origin";
@@ -9,7 +14,7 @@
   import ArtworkImage from "./ArtworkImage.svelte";
   import VideoDescriptionFold from "./VideoDescriptionFold.svelte";
   import { existingYoutubeDescription, validYoutubeDescriptionId } from "./lib/youtube-description";
-  import { getContext, onMount } from "svelte";
+  import { getContext, onMount, untrack } from "svelte";
   import { TRACK_BOOKMARKS, type TrackBookmarksContext } from "./lib/track-bookmark-context";
   import { SOURCE_OPENER, type SourceOpener } from "./lib/source-opening";
   import { pairLabel, type TempoPair, liveBpmLabel, bpmAlternativeHint, bpmNumber } from "./lib/live-bpm";
@@ -125,7 +130,7 @@ import { playingSourceNote } from "./lib/playing-source";
     trackDetectionAvailable = false, onTrackDetectionToggle, onTrackDetectionSeek, onTrackDetectionOpen, onTrackDetectionAddToPlaylist, onTrackDetectionsAddToPlaylist,
     trackDetectionMarkersEnabled = false, onTrackDetectionMarkersToggle,
     trackDetectionKeepEnabledForQueue = false, onTrackDetectionKeepEnabledForQueueToggle,
-    onAnalyzeLoudness, onCancelLoudnessAnalysis, onRetryLoudnessAnalysis,
+    onAnalyzeLoudness, onCancelLoudnessAnalysis, onRetryLoudnessAnalysis, onMenuItems,
   }: {
     track: Track;
     candidate?: Candidate | null;
@@ -224,6 +229,8 @@ import { playingSourceNote } from "./lib/playing-source";
     trackDetectionMarkersEnabled?: boolean;
     onTrackDetectionMarkersToggle?: (enabled: boolean) => void;
     onTrackDetectionSeek?: (seconds: number) => void;
+    /** Phone: the player's menu lists these instead of a second menu here. Null when this panel closes. */
+    onMenuItems?: (items: TrackMenuItem[] | null) => void;
     onAnalyzeLoudness?: () => void;
     onCancelLoudnessAnalysis?: () => void;
     onRetryLoudnessAnalysis?: () => void;
@@ -235,9 +242,25 @@ import { playingSourceNote } from "./lib/playing-source";
   });
   const showFile = $derived(Boolean(track.localPath && !webDevice.active?.guest && supports("open_in_file_manager")));
   const canIdentify = $derived(Boolean(onIdentifyRadio && !webDevice.active?.guest));
-  const hasMore = $derived(Boolean((onOpenMpv && offered.mpv) || (canIdentify && !identifyingRadio)
-    || (onMoreInfo && offered.moreInfo) || (onLiveVersions && offered.moreInfo) || showFile
-    || (onRadio && offered.radio) || offered.download));
+  const trackMenu = $derived.by((): TrackMenuItem[] => {
+    const items: TrackMenuItem[] = [];
+    const add = (show: unknown, item: TrackMenuItem) => { if (show) items.push(item); };
+    add(onRadio && offered.radio, { id: "songRadio", icon: "radio", label: radioBusy ? "Finding radio…" : "Start song radio", disabled: radioBusy, onSelect: () => onRadio?.() });
+    add(onLiveVersions && offered.moreInfo, { id: "liveVersions", icon: "album", label: "Find live versions", onSelect: () => onLiveVersions?.() });
+    add(canIdentify && !identifyingRadio, { id: "identifySong", icon: "search", label: "Identify song", onSelect: () => onIdentifyRadio?.() });
+    add(onMoreInfo && offered.moreInfo, { id: "moreInfo", icon: "info", label: "Search for more info", onSelect: () => onMoreInfo?.() });
+    add(onOpenMpv && offered.mpv, { id: "openMpv", icon: "external", label: "Open in mpv", onSelect: () => onOpenMpv?.() });
+    add(showFile, { id: "showFile", icon: "folder-open", label: "Show local file", onSelect: () => void call("open_in_file_manager", { path: track.localPath }) });
+    add(offered.download, { id: "downloadTrack", icon: "download", label: "Download", onSelect: () => onDownload() });
+    return items;
+  });
+  $effect(() => {
+    const report = onMenuItems, items = trackMenu;
+    if (!report) return;
+    untrack(() => report(items));
+    return () => untrack(() => report(null));
+  });
+  const hasMore = $derived(!onMenuItems && trackMenu.length > 0);
   let actionMenu = $state.raw<{ trackId: string; anchor: MenuAnchorRect | null } | null>(null);
   $effect(() => {
     if (actionMenu && (actionMenu.trackId !== track.id || !hasMore)) actionMenu = null;
@@ -722,27 +745,9 @@ import { playingSourceNote } from "./lib/playing-source";
 {#if hasMore && actionMenu?.trackId === track.id}
   <ActionMenu class="track-info-menu" label="More track actions" title={track.title} subtitle={track.artist}
     anchorRect={actionMenu.anchor} onClose={() => { actionMenu = null; }}>
-    {#if onRadio && offered.radio}
-      <button type="button" disabled={radioBusy} onclick={() => runAction(onRadio)}><MenuIcon name="radio" />{radioBusy ? "Finding radio…" : "Start song radio"}</button>
-    {/if}
-    {#if onLiveVersions && offered.moreInfo}
-      <button type="button" onclick={() => runAction(onLiveVersions)}><MenuIcon name="album" />Find live versions</button>
-    {/if}
-    {#if canIdentify && !identifyingRadio}
-      <button type="button" onclick={() => runAction(onIdentifyRadio)}><MenuIcon name="search" />Identify song</button>
-    {/if}
-    {#if onMoreInfo && offered.moreInfo}
-      <button type="button" onclick={() => runAction(onMoreInfo)}><MenuIcon name="info" />Search for more info</button>
-    {/if}
-    {#if onOpenMpv && offered.mpv}
-      <button type="button" onclick={() => runAction(onOpenMpv)}><MenuIcon name="external" />Open in mpv</button>
-    {/if}
-    {#if showFile}
-      <button type="button" onclick={() => runAction(() => void call("open_in_file_manager", { path: track.localPath }))}><MenuIcon name="folder-open" />Show local file</button>
-    {/if}
-    {#if offered.download}
-      <button type="button" class="download" onclick={() => runAction(onDownload)}><MenuIcon name="download" />Download</button>
-    {/if}
+    {#each trackMenu as item (item.id)}
+      <button type="button" class:download={item.id === "downloadTrack"} disabled={item.disabled} onclick={() => runAction(item.onSelect)}><MenuIcon name={item.icon} />{item.label}</button>
+    {/each}
   </ActionMenu>
 {/if}
 

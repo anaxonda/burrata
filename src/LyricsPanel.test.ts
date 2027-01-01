@@ -964,6 +964,49 @@ describe("LyricsPanel", () => {
     expect(onSeek).toHaveBeenCalledTimes(2);
     expect(onSeek).toHaveBeenLastCalledWith(40);
   });
+  it("gives full-screen lyrics the playback bar's room only while the bar is out of sight",async()=>{
+    // jsdom applies no component styles, so the rule's own selector is matched against the states the footer rules hide.
+    // @ts-expect-error Node types are outside the app tsconfig.
+    const { readFileSync } = await import("node:fs");
+    const app=readFileSync("src/App.svelte","utf8");
+    const rule=app.match(/:global\((\.app-shell:is\(.*\)) \.lyrics-panel\.fullscreen\) \{ bottom: 0 !important; \}/);
+    expect(rule).not.toBeNull();
+    const shell=document.createElement("div");shell.innerHTML='<footer class="player"><button type="button">Play</button></footer><article class="lyrics-panel fullscreen"></article>';
+    document.body.append(shell);
+    const panel=shell.querySelector("article")!,footer=shell.querySelector("footer")!,button=shell.querySelector("button")!;
+    const full=(classes:string,bar="")=>{shell.className=`app-shell ${classes}`;footer.className=`player ${bar}`;return panel.matches(`${rule![1]} .lyrics-panel.fullscreen`);};
+    expect(full("")).toBe(false);
+    expect(full("np-idle")).toBe(true);
+    expect(full("np-idle phone")).toBe(true);
+    expect(full("np-gridbar")).toBe(true);
+    expect(full("np-gridbar np-reveal")).toBe(false);
+    expect(full("","immersive-hidden")).toBe(true);
+    button.focus();
+    expect(full("np-idle")).toBe(false);
+    expect(full("","immersive-hidden")).toBe(false);
+    shell.remove();
+  });
+  it("puts the sung line back at 30-50% of the height when the panel grows or shrinks, unless scrolled by hand",async()=>{
+    let resized=()=>{};
+    vi.stubGlobal("ResizeObserver",class{constructor(callback:()=>void){resized=callback;} observe(){} unobserve(){} disconnect(){}});
+    const lines=Array.from({length:40},(_,i)=>({id:`l${i}`,timeSeconds:i,text:`Line ${i}`}));
+    render({status:"synced",provider:"lrclib",lines},20.5,{fullscreenRequested:true});
+    await settle();
+    const container=document.body.querySelector<HTMLElement>(".lyrics-scroll")!,line=container.querySelector<HTMLElement>('[data-lyric-index="20"]')!;
+    let height=900;
+    Object.defineProperty(container,"clientHeight",{get:()=>height});
+    Object.defineProperty(line,"offsetTop",{get:()=>1200});
+    Object.defineProperty(line,"offsetHeight",{get:()=>60});
+    container.scrollTo=((to:ScrollToOptions)=>{container.scrollTop=to.top!;}) as typeof container.scrollTo;
+    const place=()=>(line.offsetTop-container.offsetTop-container.scrollTop)/height;
+    for(const next of [900,1080,972,1080]){
+      height=next;container.scrollTop=0;resized();
+      expect(place()).toBeGreaterThanOrEqual(.3);expect(place()).toBeLessThanOrEqual(.5);
+    }
+    container.dispatchEvent(new Event("wheel"));container.scrollTop=5;height=900;resized();
+    expect(container.scrollTop).toBe(5);
+    vi.unstubAllGlobals();
+  });
   it("keeps fullscreen tab focus within lyrics and the owned playback footer",async()=>{
     const target=document.createElement("div");document.body.append(target);
     const footer=document.createElement("footer");footer.id="lyrics-test-playback-controls";footer.innerHTML='<button type="button">Play</button><button type="button">Volume</button>';document.body.append(footer);
@@ -1205,24 +1248,26 @@ it("opens inline lyrics without starting a fullscreen dialog", async () => {
   expect(target.textContent).toContain("Inline verse");
   expect(target.querySelector('[role="dialog"]')).toBeNull();
 });
-it("toggles the translation from the Now Playing menu (window event) and keeps the toolbar sticky",async()=>{
-  const translateLyrics=vi.fn(async()=>({sourceHash:"menu-source",targetLanguage:"en",lines:[{id:"a",text:"Translated from the menu"}],provider:"google"}));
+it("keeps the translation toggle in the sticky toolbar",async()=>{
+  const translateLyrics=vi.fn(async()=>({sourceHash:"menu-source",targetLanguage:"en",lines:[{id:"a",text:"Translated from the toolbar"}],provider:"google"}));
   const {target}=render({status:"synced",provider:"lrclib",sourceHash:"menu-source",lines:[{id:"a",timeSeconds:1,text:"Original"}]},0,{translationEnabled:true,translationCredentialPresent:true,translateLyrics,translationLanguage:"en"});
   await settle();target.querySelector<HTMLButtonElement>(".lyrics-open")!.click();await settle();
   const toggle=target.querySelector<HTMLButtonElement>('[aria-label="Show translation"]')!;
-  expect(toggle.getAttribute("aria-pressed")).toBe("false");
-  window.dispatchEvent(new CustomEvent("burrata:toggle-lyrics-translation"));await settle();
+  toggle.click();await settle();
   expect(toggle.getAttribute("aria-pressed")).toBe("true");expect(translateLyrics).toHaveBeenCalledTimes(1);
-  expect(target.textContent).toContain("Translated from the menu");
-  window.dispatchEvent(new CustomEvent("burrata:toggle-lyrics-translation"));await settle();
+  expect(target.textContent).toContain("Translated from the toolbar");
+  toggle.click();await settle();
   expect(toggle.getAttribute("aria-pressed")).toBe("false");
   // The header that holds the toggle is the sticky toolbar (the rule lives in the component stylesheet).
   expect(target.querySelector(".lyrics-heading .lyrics-translation-controls")).not.toBeNull();
 });
-it("ignores the menu toggle while no lyrics are loaded",async()=>{
-  const {target}=render({status:"notFound"} as CurrentTrackLyrics);
-  await settle();window.dispatchEvent(new CustomEvent("burrata:toggle-lyrics-translation"));await settle();
-  expect(target.querySelector('[aria-label="Show translation"]')).toBeNull();
+it("moves its buttons into the host it is given, so the text gains their row",async()=>{
+  const actionsHost=document.createElement("div");document.body.append(actionsHost);
+  const {target}=render({status:"synced",provider:"lrclib",sourceHash:"hosted",lines:[{id:"a",timeSeconds:1,text:"Original"}]},0,{inlineRequested:true,actionsHost});
+  await settle();
+  expect(actionsHost.querySelector('[aria-label="Lyrics options"]')).not.toBeNull();
+  expect(target.querySelector(".lyrics-heading .lyrics-actions")).toBeNull();
+  actionsHost.remove();
 });
 
 const timed = (hash: string, text: string): CurrentTrackLyrics => ({ status: "synced", provider: "lrclib", sourceHash: hash, lines: [{ id: "a", timeSeconds: 1, text }] });
