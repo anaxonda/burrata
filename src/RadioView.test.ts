@@ -257,6 +257,7 @@ describe("RadioView for a guest", () => {
       await settle();
       expect(pin()?.getAttribute("aria-pressed")).toBe("true");
       const expand = document.querySelector<HTMLButtonElement>('[aria-label="Expand station globe"]')!;
+      expand.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
       expand.click();
       await settle();
       const dialog = document.querySelector<HTMLDialogElement>(".expanded-station-map")!;

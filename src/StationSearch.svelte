@@ -62,6 +62,7 @@
   let expanded = $state(false);
   let expandedHeight = $state(0);
   let inlineMapPanel = $state<HTMLElement>();
+  let expandButton = $state<HTMLButtonElement>();
   let genreNeedle = $state("");
   let genreOpen = $state(false);
   let genreButton = $state<HTMLButtonElement>();
@@ -185,8 +186,15 @@
     mapView = mapOpen && (region || countryFilter || mapProjection === "globe") ? defaultLocationView(shown) : worldView;
     announceDraft();
   }
+  async function closeExpanded() {
+    expanded = false;
+    await tick();
+    if (!expanded && expandButton?.isConnected && expandButton.ownerDocument.activeElement === expandButton.ownerDocument.body) {
+      expandButton.focus({ preventScroll: true });
+    }
+  }
   function attachExpandedMap(node: HTMLDialogElement) {
-    const dialog = modalDialog(node, () => { expanded = false; });
+    const dialog = modalDialog(node, closeExpanded);
     node.querySelector<HTMLButtonElement>(".restore-station-map")?.focus({ preventScroll: true });
     return dialog;
   }
@@ -221,7 +229,7 @@
             <button type="button" aria-pressed={display === view} onclick={() => changeDisplay(view)}>{view === "list" ? "List" : view === "map" ? "Map" : "Globe"}</button>
           {/each}
         </div>
-        {#if mapOpen}<button type="button" class="expand-station-map" aria-label={`Expand ${mapName}`} title={`Expand ${mapName}`} aria-haspopup="dialog" onclick={openExpanded}><span aria-hidden="true">⤢</span></button>{/if}
+        {#if mapOpen}<button type="button" class="expand-station-map" aria-label={`Expand ${mapName}`} title={`Expand ${mapName}`} aria-haspopup="dialog" bind:this={expandButton} onclick={openExpanded}><span aria-hidden="true">⤢</span></button>{/if}
       </div>
     </div>
   {/if}
@@ -295,7 +303,7 @@
           <div aria-hidden="true" style:height={`${expandedHeight}px`}></div>
           <dialog class="expanded-station-map" aria-modal="true" aria-labelledby={mapHeadingId} use:attachExpandedMap>
             <header><h2 id={mapHeadingId}>{mapProjection === "globe" ? "Station globe" : "Station map"}</h2>
-              <button type="button" class="restore-station-map" aria-label={`Restore ${mapName} size`} onclick={() => expanded = false}>Restore size</button>
+              <button type="button" class="restore-station-map" aria-label={`Restore ${mapName} size`} onclick={closeExpanded}>Restore size</button>
             </header>
             {@render mapContents()}
           </dialog>
@@ -356,13 +364,19 @@
 <style>
   .has-map { container: station-directory / inline-size; }
   .directory-heading, .directory-layout-controls, .station-results-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
-  .directory-heading { margin-block-end: 9px; }
+  .directory-heading { margin-block-end: 7px; }
   .directory-layout-controls { gap: 6px; }
   .directory-views { display: inline-flex; gap: 2px; border: 1px solid var(--line); border-radius: var(--button-radius, 8px); padding: 2px; background: var(--surface); }
   .directory-views button { border: 1px solid transparent; background: transparent; }
   .directory-views button[aria-pressed="true"] { border-color: var(--accent); background: var(--raised); color: var(--text); font-weight: 700; }
   .expand-station-map span { font-size: 19px; line-height: 1; }
   .search-fields { display: grid; gap: 10px; }
+  .has-map .search-fields { gap: 7px 12px; }
+  .has-map .search-fields label, .station-results-heading label { margin: 0; line-height: 1.3; }
+  .has-map .search-fields :is(input, select), .has-map :is(.radio-keyword, .genre-field) button {
+    height: var(--station-field-height, 44px);
+    min-height: var(--station-field-height, 44px);
+  }
   .radio-keyword, .radio-filters label, .station-results-heading label, .genre-filter { display: grid; gap: 5px; min-width: 0; color: var(--muted); font-size: 12px; }
   .radio-keyword > div, .genre-field { display: flex; gap: 5px; min-width: 0; }
   .radio-keyword input, .genre-field input { flex: 1; width: 0; }
@@ -375,10 +389,10 @@
   .genre-suggestions p { margin: 8px; }
   button { min-height: 44px; }
   .directory-layout-controls button, .genre-field button { min-width: 44px; }
-  .station-directory-content { display: grid; gap: 14px; margin-block-start: 12px; align-items: start; }
+  .station-directory-content { display: grid; gap: 12px; margin-block-start: 9px; align-items: start; }
   .station-map-panel, .station-search-results { min-width: 0; }
   .station-results-heading { margin-block-end: 7px; }
-  .station-result-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+  .station-result-filters { display: flex; flex-wrap: wrap; gap: 6px 12px; }
   .station-result-filters label { flex: 1 1 auto; }
   h2 { margin: 0; font-size: 15px; color: var(--text); }
   .map-placeholder { display: grid; place-items: center; min-height: 11rem; border-radius: var(--button-radius, 8px); background: var(--raised); color: var(--muted); }
@@ -395,7 +409,8 @@
   }
   @media (pointer: fine) {
     @container station-directory (min-width: 720px) {
-      .has-map button, .has-map input, .has-map select { min-height: 32px; }
+      .has-map { --station-field-height: 34px; }
+      .has-map button, .has-map input, .has-map select { min-height: var(--station-field-height); }
       .directory-layout-controls button, .genre-field button { min-width: 32px; }
     }
   }
