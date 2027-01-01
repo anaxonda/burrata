@@ -9620,7 +9620,13 @@ describe("saved recording navigation", () => {
       expect([...document.querySelectorAll('.library-view-tabs [role=tab][aria-selected="true"]')].map(tab => tab.textContent?.trim())).toEqual(["Playlists"]);
       const page = document.querySelector<HTMLElement>(".desktop-playlists-page")!;
       const filter = page.querySelector<HTMLInputElement>('[aria-label="Filter playlists"]')!;
-      for (const [query, names] of [["HiSt", ["History"]], ["songs", ["Liked Songs"]], ["missing", []], ["", ["History", "Liked Songs", "Empty Collection", "Saved Collection"]]] as const) {
+      for (const [query, names] of [
+        ["HiSt", ["History"]],
+        ["songs", ["Liked Songs"]],
+        ["rAdIo", ["Radio favorites"]],
+        ["missing", []],
+        ["", ["Radio favorites", "History", "Liked Songs", "Empty Collection", "Saved Collection"]],
+      ] as const) {
         filter.value = query;
         filter.dispatchEvent(new Event("input", { bubbles: true }));
         await settle();
