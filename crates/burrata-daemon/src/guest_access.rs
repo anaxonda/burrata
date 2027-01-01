@@ -349,6 +349,7 @@ const SEARCH_TOOLS: &[&str] = &[
 const CATALOG_PAGE_TOOLS: &[&str] = &[
     "get_release_tracks",
     "get_release_editions",
+    "get_discogs_master_versions",
     "get_remote_album_tracks",
     "get_remote_track",
     "get_remote_artist",
@@ -2214,6 +2215,24 @@ mod tests {
             assert!(ok(&perms, name, json!({"query":"Spotify show"})), "{name}");
             assert!(lists_public_rows(name));
         }
+    }
+
+    #[test]
+    fn discogs_release_history_uses_the_public_catalog_and_live_credentials_scope() {
+        let tool = "get_discogs_master_versions";
+        let args = json!({"masterId":"481", "sourceUrl":"https://www.discogs.com/master/481"});
+        let mut perms = GuestPermissions {
+            connected_services: true,
+            ..Default::default()
+        };
+        assert!(!ok(&perms, tool, args.clone()));
+        perms.search_online = true;
+        assert!(ok(&perms, tool, args.clone()));
+        perms.connected_services = false;
+        assert!(ok(&perms, tool, args));
+        assert!(connected_catalog(tool));
+        assert!(lists_public_rows(tool));
+        assert!(!crate::party::party_guest_allows(spec(tool)));
     }
 
     #[test]

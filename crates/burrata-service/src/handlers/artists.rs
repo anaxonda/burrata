@@ -5,12 +5,17 @@ use crate::{
     tracks::track_for,
     BoxFuture, CommandError, ErrorCode, ServiceCtx,
 };
-use burrata_providers::artists::ArtistCredentials;
+use burrata_providers::artists::{
+    ArtistCredentials, DiscogsHistoryError, DiscogsMasterVersionsRequest,
+};
+use serde::Deserialize;
 use serde_json::{json, Value};
+use std::time::Duration;
 
 pub(super) const NAMES: &[&str] = &[
     "get_artist_discography",
     "get_release_editions",
+    "get_discogs_master_versions",
     "get_release_tracks",
     "get_artist_tracks",
     "get_artist_collaborations",
@@ -22,6 +27,80 @@ async fn credentials(ctx: &ServiceCtx) -> Result<ArtistCredentials, CommandError
     artist_credentials(ctx.connections.clone())
         .await
         .map_err(CommandError::failed)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DiscogsHistoryArgs {
+    master_id: String,
+    source_url: String,
+    cursor: Option<String>,
+}
+
+async fn discogs_master_versions(ctx: &ServiceCtx, value: Value) -> Result<Value, CommandError> {
+    let invalid =
+        || CommandError::invalid_argument("Use an exact Discogs master URL, ID and page cursor");
+    let args: DiscogsHistoryArgs = serde_json::from_value(value).map_err(|_| invalid())?;
+    let request = DiscogsMasterVersionsRequest::new(
+        &args.master_id,
+        &args.source_url,
+        args.cursor.as_deref(),
+    )
+    .map_err(|_| invalid())?;
+    let public_unavailable = || CommandError::failed("Discogs release history is unavailable");
+    if !burrata_store::storage::catalog_credentials_allowed() {
+        return Err(public_unavailable());
+    }
+
+    static IN_FLIGHT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    let permit = IN_FLIGHT
+        .try_acquire()
+        .map_err(|_| CommandError::new(ErrorCode::Busy, "Discogs release history is busy"))?;
+    let connections = ctx.connections.clone();
+    let guest_scope = burrata_store::storage::guest_search_scope();
+    let is_guest = guest_scope.is_some();
+    tokio::time::timeout(Duration::from_secs(12), async {
+        let (_permit, token) = tokio::task::spawn_blocking(move || {
+            let read_token = || {
+                let allowed = guest_scope
+                    .as_ref()
+                    .is_none_or(|scope| scope.catalog_access.as_ref().is_some_and(|grant| grant()));
+                if !allowed || !connections.settings().ok()?.discogs_enabled {
+                    return None;
+                }
+                connections.credential("discogs").ok().flatten()
+            };
+            (permit, read_token())
+        })
+        .await
+        .map_err(|_| public_unavailable())?;
+        let token = token
+            .as_deref()
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+            .ok_or_else(|| {
+                if is_guest {
+                    public_unavailable()
+                } else {
+                    CommandError::failed("Connect Discogs in Settings to view release history")
+                }
+            })?;
+        let versions = ctx
+            .artists
+            .get_discogs_master_versions(&request, token)
+            .await
+            .map_err(|error| match error {
+                DiscogsHistoryError::InvalidRequest => invalid(),
+                DiscogsHistoryError::Unavailable => public_unavailable(),
+                DiscogsHistoryError::InvalidResponse => CommandError::new(
+                    ErrorCode::InvalidResponse,
+                    "Discogs returned incomplete release history metadata",
+                ),
+            })?;
+        Ok(json!(versions))
+    })
+    .await
+    .map_err(|_| CommandError::new(ErrorCode::Timeout, "Discogs took too long to respond"))?
 }
 
 pub(super) fn call<'a>(
@@ -59,6 +138,7 @@ pub(super) fn call<'a>(
                     .map_err(CommandError::failed)?;
                 json!(found)
             }
+            "get_discogs_master_versions" => discogs_master_versions(ctx, a).await?,
             "get_release_tracks" => {
                 // The artist is optional (the release carries its own identity).
                 let artist = a.get("artist").map(|_| artist_arg(&a)).transpose()?;

@@ -572,6 +572,10 @@
       "reason": "",
       "status": "supported"
     },
+    "get_discogs_master_versions": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_download_operation": {
       "reason": "",
       "status": "supported"

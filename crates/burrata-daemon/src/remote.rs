@@ -1090,6 +1090,7 @@ mod tests {
         "get_capabilities",
         "get_changes",
         "get_chart_memberships",
+        "get_discogs_master_versions",
         "get_library_entity",
         "get_library_track_membership",
         "get_live_bpm",

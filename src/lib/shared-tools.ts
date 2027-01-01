@@ -60,6 +60,7 @@ export const SHARED_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "get_device_sync_status",
   "get_directory_scan",
   "get_directory_sort_availability",
+  "get_discogs_master_versions",
   "get_download_operation",
   "get_folder_index_status",
   "get_guest_access",
