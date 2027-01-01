@@ -124,6 +124,7 @@ const UI_SETTINGS_CATEGORIES: &[&str] = &[
 /// and their categories. A test keeps this list equal to the frontend's.
 const UI_SETTINGS_SEARCH_TARGETS: &[(&str, &str)] = &[
     ("appearance-theme", "general"),
+    ("appearance-print-theme", "general"),
     ("animations-setting", "general"),
     ("provider-counts-setting", "general"),
     ("compact-playback-setting", "general"),
@@ -9787,11 +9788,17 @@ mod tests {
         let receipt = sanitize_ui_navigation_completion(&target, "settings", "complete").unwrap();
         assert_eq!(receipt["settingsTarget"], "library-catalog-filter-setting");
         assert_eq!(receipt["settingsCategory"], "library");
+        let print_theme = parse_ui_navigation_request(
+            &json!({"view":"settings","settingsTarget":"appearance-print-theme"}),
+        )
+        .unwrap();
+        assert_eq!(print_theme.payload()["settingsCategory"], "general");
         assert!(
             parse_ui_navigation_request(&json!({"settingsTarget":"acoustid-connection"})).is_ok()
         );
         assert!(parse_ui_navigation_request(&json!({"view":"settings","settingsCategory":"connections","settingsTarget":"acoustid-connection"})).is_ok());
         for invalid in [
+            json!({"view":"settings","settingsCategory":"library","settingsTarget":"appearance-print-theme"}),
             json!({"view":"settings","settingsCategory":"playback","settingsTarget":"acoustid-connection"}),
             json!({"view":"library","settingsTarget":"acoustid-connection"}),
             json!({"view":"settings","settingsTarget":"no-such-setting"}),

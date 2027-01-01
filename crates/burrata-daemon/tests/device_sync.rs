@@ -2885,6 +2885,10 @@ async fn run_large_library_sync_fixture() {
             "the phone has playlist {pid}"
         );
     }
+    // Drain the listeners and sync workers while the child's runtime is still
+    // active. The parent watchdog also covers this phase.
+    eprintln!("large-sync fixture: shut down private daemons");
+    tokio::join!(phone.daemon.shutdown(), desktop.daemon.shutdown());
 }
 
 /// A phone-sized daemon (two runtime workers) keeps accepting connections while a large first sync runs
