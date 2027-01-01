@@ -82,7 +82,7 @@ const TRACK: readonly ActionDef[] = [
   d("playlist", "Add to playlist…", "playlist-add", "library"),
   d("artist", "Go to artist", "user", "goto"),
   d("album", "Go to album", "album", "goto", { showDisabled: "Album link unavailable for this track." }),
-  d("searchYouTube", "Search YouTube", "video", "goto"),
+  d("searchYouTube", "Search on YouTube", "video", "goto"),
   d("details", "Track information", "info", "info"),
   d("note", "Add note…", "note", "info"),
   d("bookmarks", "Bookmarks", "bookmark", "info"),

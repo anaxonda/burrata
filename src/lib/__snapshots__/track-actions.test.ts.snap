@@ -319,7 +319,7 @@ exports[`buildActionGroups > snapshot of the full track menu 1`] = `
     "entries": [
       "Go to artist [user]",
       "Go to album [album]",
-      "Search YouTube [video]",
+      "Search on YouTube [video]",
     ],
     "group": "goto",
   },

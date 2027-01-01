@@ -14,7 +14,7 @@
   import SearchMoreMenu from "./SearchMoreMenu.svelte";
   import { fromLegacy, toLegacy, trackListSpec } from "./lib/list-filter-bridge";
   import { defaultState, describe, durationRange, loadState, saveState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
-  import type { ActionEntry, ActionGroup } from "./lib/track-actions";
+  import { buildActionGroups, type ActionEntry, type ActionGroup, type ItemType } from "./lib/track-actions";
   import type { MenuIconName } from "./lib/menu-icon";
   import { observeHeight } from "./lib/observe-height";
   import SelectionBar from "./SelectionBar.svelte";
@@ -47,7 +47,7 @@
   import { isLinkedAudioSearchCandidate } from "./lib/preview-source";
   import ArtworkImage from "./ArtworkImage.svelte";
   import TrackList from "./TrackList.svelte";
-  import ActionMenu from "./ActionMenu.svelte";
+  import ActionSheet from "./ActionSheet.svelte";
   import MenuIcon from "./MenuIcon.svelte";
   import VirtualResults from "./VirtualResults.svelte";
   import { boundedDescription } from "./lib/youtube-description";
@@ -156,6 +156,20 @@
   function hasSourceMenu(row: SearchRow) {
     return Boolean(row.url || (row.kind === "album" && onSearchAlbumYouTube)
       || (mergedGroupByRow.get(identity(row))?.items.length ?? 0) > 1);
+  }
+  /** The shared menu of the item's kind, so a result offers what the same item offers elsewhere. */
+  function resultMenuGroups(row: SearchRow): ActionGroup[] {
+    const alternatives = mergedGroupByRow.get(identity(row))?.items ?? [];
+    const release = row.kind === "album" ? rowAlbum(row) : null;
+    const type: ItemType = row.track ? "track" : row.kind === "album" ? "album" : row.kind === "playlist" ? "playlist" : "artist";
+    const url = row.url;
+    return buildActionGroups(type, {
+      open: !row.track && nonTrackAction(row) ? () => openNonTrackResult(row) : undefined,
+      source: url ? { run: () => { window.open(url, "_blank", "noopener,noreferrer"); }, label: type === "album" ? "Open album source" : type === "playlist" ? "Open original" : "Open on source", className: "source-link" } : undefined,
+      download: release && onDownloadAlbum && alternatives.length < 2 ? () => void onDownloadAlbum?.(release) : undefined,
+      soulseek: release && onSearchAlbumSoulseek ? () => onSearchAlbumSoulseek?.(release) : undefined,
+      searchYouTube: row.kind === "album" && onSearchAlbumYouTube ? () => onSearchAlbumYouTube?.(row.title, release?.credits.map(credit => credit.name).join(" ") || row.subtitle) : undefined,
+    }, { hideDisabled: true });
   }
   function openAlbumSourceMenu(row: SearchRow, event: (MouseEvent | KeyboardEvent) & { currentTarget: HTMLElement }) {
     if (guest) return;
@@ -2900,12 +2914,7 @@
 {#if albumSourceMenu}
   {@const alternatives = mergedGroupByRow.get(identity(albumSourceMenu.row))?.items ?? []}
   {@const release = albumSourceMenu.row.kind === "album" ? rowAlbum(albumSourceMenu.row) : null}
-  <ActionMenu label={`Actions for ${albumSourceMenu.row.title}`} title={albumSourceMenu.row.title} anchor={albumSourceMenu.anchor} onClose={() => albumSourceMenu = null}>
-    {#if release && onDownloadAlbum && alternatives.length < 2}<button type="button" onclick={() => { albumSourceMenu = null; void onDownloadAlbum?.(release); }}><MenuIcon name="download" /><span>Download album</span></button>{/if}
-    {#if release && onSearchAlbumSoulseek}<button type="button" onclick={() => { albumSourceMenu = null; onSearchAlbumSoulseek?.(release); }}><MenuIcon name="search" /><span>Search album on Soulseek</span></button>{/if}
-    <div class="source-row">
-      {#if albumSourceMenu.row.kind === "album" && onSearchAlbumYouTube}<button type="button" onclick={() => { const row = albumSourceMenu?.row; albumSourceMenu = null; if (row) onSearchAlbumYouTube?.(row.title, rowAlbum(row)?.credits.map(credit => credit.name).join(" ") || row.subtitle); }}><MenuIcon name="search" /><span>Search YouTube</span></button>{/if}
-      {#if albumSourceMenu.row.url}<a class="source-link" href={albumSourceMenu.row.url} target="_blank" rel="noreferrer" onclick={() => albumSourceMenu = null}><MenuIcon name="external" /><span>{albumSourceMenu.row.kind === "album" ? "Open album source" : "Open source"}</span></a>{/if}
+  {#snippet sources()}
       {#if alternatives.length > 1}
         <details class="catalog-alternatives">
           <summary>Sources and editions · {alternatives.length}</summary>
@@ -2927,8 +2936,8 @@
           </ul>
         </details>
       {/if}
-    </div>
-  </ActionMenu>
+  {/snippet}
+  <ActionSheet label={`Actions for ${albumSourceMenu.row.title}`} title={albumSourceMenu.row.title} anchor={albumSourceMenu.anchor} groups={resultMenuGroups(albumSourceMenu.row)} extra={alternatives.length > 1 ? sources : undefined} onClose={() => albumSourceMenu = null} />
 {/if}
 
 <style>

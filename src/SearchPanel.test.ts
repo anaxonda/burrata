@@ -1416,7 +1416,12 @@ describe("SearchPanel", () => {
       target.querySelector(".result-row")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
       await settle();
       const menu = target.querySelector<HTMLDialogElement>('[aria-label="Actions for Fixture"]')!;
-      expect(menu.querySelector(`a[href="${url}"]`)?.textContent).toContain("Open album source");
+      // The shared album menu, with the same wording as on the artist page.
+      expect([...menu.querySelectorAll("button[data-action]")].map(button => button.textContent?.trim())).toEqual(["Open album", "Open album source"]);
+      const opened = vi.spyOn(window, "open").mockReturnValue(null);
+      menu.querySelector<HTMLButtonElement>(".source-link")!.click();
+      expect(opened).toHaveBeenCalledWith(url, "_blank", "noopener,noreferrer");
+      opened.mockRestore();
       menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       await settle();
       target.querySelector<HTMLButtonElement>('[aria-label="Open album: Fixture"]')!.click();
