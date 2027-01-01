@@ -9849,7 +9849,7 @@ describe("saved recording navigation", () => {
       lookup.click(); await settle();
       expect(localStorage.getItem("burrata.lyrics-lookup.v1")).toBe("1");
       expect(document.querySelector("#lyrics-click-setting")).not.toBeNull();
-      expect(document.querySelector('[aria-label="Dictionary to download"]')).toBeNull();
+      expect(document.querySelector('[aria-label^="Dictionary to download"]')).toBeNull();
       expect(document.querySelector("button[aria-label^='Remove the']")).toBeNull();
       lookup.click();
       expect(document.querySelector("#np-ring")).not.toBeNull();
