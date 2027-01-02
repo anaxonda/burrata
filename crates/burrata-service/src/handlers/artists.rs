@@ -117,7 +117,7 @@ pub(super) fn call<'a>(
                 let request_id = optional_str_arg(&a, "requestId", 64)?;
                 let read = || async {
                     ctx.artists
-                        .get_artist_discography(&artist, cursor, &credentials)
+                        .browse_artist_discography(&artist, cursor, &credentials)
                         .await
                 };
                 let found = match (&ctx.provider_reads, request_id) {
@@ -143,7 +143,7 @@ pub(super) fn call<'a>(
                 // The artist is optional (the release carries its own identity).
                 let artist = a.get("artist").map(|_| artist_arg(&a)).transpose()?;
                 let release = release_arg(&a)?;
-                let tracks = crate::shared::release_tracks(
+                let tracks = crate::shared::browse_release_tracks(
                     &ctx.store,
                     &ctx.artists,
                     &release,
@@ -198,7 +198,11 @@ pub(super) fn call<'a>(
                 let artist = artist_arg(&a)?;
                 let credentials = credentials(ctx).await?;
                 let request_id = optional_str_arg(&a, "requestId", 64)?;
-                let read = || async { ctx.artists.get_artist_profile(&artist, &credentials).await };
+                let read = || async {
+                    ctx.artists
+                        .browse_artist_profile(&artist, &credentials)
+                        .await
+                };
                 let mut profile = match (&ctx.provider_reads, request_id) {
                     (Some(reads), Some(id)) => reads.run(Some(id), read).await,
                     _ => read().await,

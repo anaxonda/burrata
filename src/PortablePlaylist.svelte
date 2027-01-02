@@ -165,7 +165,7 @@
 <style>
   .actions { display:flex; align-items:center; gap:10px; justify-content:flex-start; margin:18px 0 12px; } .primary { background:var(--accent,#7aa2ff); color: var(--accent-ink); font-weight:650; }
   p { line-height:1.45; } .privacy { margin:16px 0 0; color:var(--muted); }
-  .preview { display:grid; gap:4px; margin:12px 0 18px; padding:12px; border:1px solid var(--line,#444); border-radius:8px; } .preview span { color:var(--muted); font-size:.9rem; }
+  .preview { display:grid; gap:4px; margin:12px 0 18px; padding:12px; border:1px solid var(--line,#444); border-radius:var(--preset-corner, 8px); } .preview span { color:var(--muted); font-size:.9rem; }
   .advanced,.privacy-details { border-top:1px solid var(--line,#444); padding-top:12px; margin-top:12px; } summary { cursor:pointer; font-weight:600; } details > p { color:var(--muted); font-size:.9rem; }
   .check-row,.field-row { display:flex; align-items:center; gap:10px; margin:12px 0; } .check-row input[type="checkbox"] { width:18px; height:18px; min-height:18px; flex:none; margin:0; } .check-row span { flex:1; }
   .check-row { flex-direction:row; justify-content:flex-start; text-align:left; }

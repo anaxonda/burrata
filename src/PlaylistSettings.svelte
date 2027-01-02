@@ -75,8 +75,8 @@
 </script>
 
 {#if part === "all" || part === "favorites"}
-  <SettingRow id="playlist-settings-title" label="Favorites playlist" hint="Playlist the heart button saves to." info="Existing playlists keep their tracks when you switch.">
-    <SettingChoice label="Favorites playlist" value={preferences.favoritesPlaylistId} disabled={saving} options={[...(collections.some(collection => collection.id === preferences.favoritesPlaylistId) ? [] : [{ value: preferences.favoritesPlaylistId, label: "Missing playlist · choose a new target" }]), ...collections.map(collection => ({ value: collection.id, label: collection.name }))]} onchange={value => void setFavoritesPlaylist(value)} />
+  <SettingRow id="playlist-settings-title" label="Liked Songs playlist" hint="Where the heart saves songs." info="Existing playlists keep their tracks when you switch.">
+    <SettingChoice label="Liked Songs playlist" value={preferences.favoritesPlaylistId} disabled={saving} options={[...(collections.some(collection => collection.id === preferences.favoritesPlaylistId) ? [] : [{ value: preferences.favoritesPlaylistId, label: "Missing playlist · choose a new target" }]), ...collections.map(collection => ({ value: collection.id, label: collection.name }))]} onchange={value => void setFavoritesPlaylist(value)} />
   </SettingRow>
 {/if}
 {#if part === "all" || part === "shortcuts"}
@@ -118,11 +118,11 @@
   p { margin:0 0 8px; color:var(--muted); font-size:12px; }
   .playlist-shortcuts > summary { cursor:pointer; font-weight:600; padding:10px 0; font-size:13px; }
   .slots { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin-bottom:8px; }
-  .slot-card { min-width:0; display:grid; gap:6px; padding:8px; border:1px solid var(--line); border-radius:8px; }
+  .slot-card { min-width:0; display:grid; gap:6px; padding:8px; border:1px solid var(--line); border-radius:var(--preset-corner, 8px); }
   .binding { margin-left:34px; }
   .binding > span { width:25px; color:var(--muted); font-size:10px; }
   .slot-card label { display:flex; flex-direction:row; align-items:center; gap:8px; min-width:0; margin:0; }
-  .key { display:grid; place-items:center; width:26px; height:26px; flex:none; border:1px solid var(--line); border-radius:6px; color:var(--muted); font-size:11px; }
+  .key { display:grid; place-items:center; width:26px; height:26px; flex:none; border:1px solid var(--line); border-radius:var(--preset-corner, 6px); color:var(--muted); font-size:11px; }
   .slot-card select,.slot-card input,form input { min-width:0; width:100%; }
   form { display:flex; gap:8px; }
   form button { flex:none; }

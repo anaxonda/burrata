@@ -150,7 +150,7 @@ export const COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Object.freez
   // The tool takes the UI's arguments and answers with an object; the UI reads the edited playlist's id.
   move_playlist_entry: { tool: "move_playlist_entry", shape: "result", result: field("playlistId") },
   // The tool has no page size (it uses its own default of 25).
-  search_artists: { tool: "search_artists", shape: "adapted", args: (a) => pick(a, ["query", "page", "musicbrainzOnly"]) },
+  search_artists: { tool: "search_artists", shape: "adapted", args: (a) => pick(a, ["query", "page", "musicbrainzOnly", "quick"]) },
   // The app's release objects carry extra fields (artwork URLs, identity links).
   get_release_editions: {
     tool: "get_release_editions",

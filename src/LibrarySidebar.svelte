@@ -466,13 +466,13 @@
   </nav>
 
   {#snippet ownCards()}
-        {#if matchesPlaylist(playlistNames.history, "History", "Recently played")}<button class="playlist-card" onclick={() => { onPlaylist("history"); closeDrawer(); }} oncontextmenu={(event)=>{ if (restrictedLibrary) return; event.preventDefault();onPlaylistContext?.("history",event);}}>
+        {#if matchesPlaylist(playlistNames.history, "History", "Recently played")}<button class="playlist-card" data-kind="history" onclick={() => { onPlaylist("history"); closeDrawer(); }} oncontextmenu={(event)=>{ if (restrictedLibrary) return; event.preventDefault();onPlaylistContext?.("history",event);}}>
           <span class="playlist-glyph history" aria-hidden="true"><TileIcon glyph="◷" /></span>
           <span class="playlist-copy"><strong>{playlistNames.history??"History"}</strong><small>Recently played</small></span>
         </button>{/if}
-        {#if matchesPlaylist(playlistNames[favoritesId], favoritesCollection?.name, playlistNames.favorites, "Liked Songs", "Favorites")}<button class="playlist-card" class:active={activeCollectionId===favoritesId || view === "favorites"} onclick={() => { onPlaylist(favoritesId); closeDrawer(); }} oncontextmenu={(event)=>{ if (restrictedLibrary) return; event.preventDefault();onPlaylistContext?.(favoritesId,event);}}>
+        {#if matchesPlaylist(playlistNames[favoritesId], favoritesCollection?.name, playlistNames.favorites, "Liked Songs", "Favorites")}<button class="playlist-card" data-kind="liked" class:active={activeCollectionId===favoritesId || view === "favorites"} onclick={() => { onPlaylist(favoritesId); closeDrawer(); }} oncontextmenu={(event)=>{ if (restrictedLibrary) return; event.preventDefault();onPlaylistContext?.(favoritesId,event);}}>
           <span class="playlist-glyph liked" aria-hidden="true"><TileIcon glyph="♥︎" /></span>
-          <span class="playlist-copy"><strong>{playlistNames[favoritesId]??favoritesCollection?.name??playlistNames.favorites??"Liked Songs"}</strong><small>{favoritesCollection ? `${favoritesCollection.trackCount} ${favoritesCollection.trackCount === 1 ? "track" : "tracks"}` : "Your favorites"}</small></span>
+          <span class="playlist-copy"><strong>{playlistNames[favoritesId]??favoritesCollection?.name??playlistNames.favorites??"Liked Songs"}</strong><small>{favoritesCollection ? `${favoritesCollection.trackCount} ${favoritesCollection.trackCount === 1 ? "track" : "tracks"}` : "Songs you like"}</small></span>
         </button>{/if}
   {/snippet}
 
@@ -506,7 +506,7 @@
           </ListRow>
           {:else}
           <button class="playlist-card" class:active={(view==="radio" && activeRadioStationId===station.id) || playingRadioStationId===station.id} class:playing={playingRadioStationId===station.id} aria-current={playingRadioStationId===station.id ? "true" : undefined} onclick={()=>{onRadioStation(station);closeDrawer();}} oncontextmenu={(event)=>{if(onRadioContext){event.preventDefault();onRadioContext(station,event);closeDrawer();}}} title={station.name}>
-            <span class="playlist-glyph radio-glyph" aria-hidden="true"><StationArtwork src={stationArtworkSource(station)} onImageError={() => onStationArtworkError(station)} alt="" fallbackLabel={`${station.name} station artwork`} imageClass="radio-station-icon" placeholderClass="radio-station-placeholder" symbol="◉" /></span><span class="playlist-copy"><strong>{station.name}</strong><small>{playingRadioStationId===station.id ? (radioPaused ? "Paused · " : "Playing · ") : ""}{station.country || "Live radio"}</small></span>
+            <span data-kind="radio" class="playlist-glyph radio-glyph" aria-hidden="true"><StationArtwork src={stationArtworkSource(station)} onImageError={() => onStationArtworkError(station)} alt="" fallbackLabel={`${station.name} station artwork`} imageClass="radio-station-icon" placeholderClass="radio-station-placeholder" symbol="◉" /></span><span class="playlist-copy"><strong>{station.name}</strong><small>{playingRadioStationId===station.id ? (radioPaused ? "Paused · " : "Playing · ") : ""}{station.country || "Live radio"}</small></span>
           </button>
           {/if}
         {/each}
@@ -522,7 +522,7 @@
       </div>
       <div id="sidebar-personal-playlists" class="playlist-list built-in-playlists" hidden={!personalPlaylistsOpen}>
         {@render ownCards()}
-        {#if matchesPlaylist(playlistNames[downloadsId], collections.find(item=>item.id===downloadsId)?.name, "Downloads")}<button class="playlist-card" class:active={activeCollectionId===downloadsId || view === "downloads"} onclick={()=>{onPlaylist(downloadsId);closeDrawer();}} oncontextmenu={(event)=>{event.preventDefault();onPlaylistContext?.(downloadsId,event);}}><span class="playlist-glyph" aria-hidden="true">↓</span><span class="playlist-copy"><strong>{playlistNames[downloadsId]??collections.find(item=>item.id===downloadsId)?.name??"Downloads"}</strong><small>{collections.find(item=>item.id===downloadsId)?.trackCount??0} tracks</small></span>{#if activeJobs>0}<span class="jobs-count" aria-label={`${activeJobs} active download jobs`}>{activeJobs}</span>{/if}</button>{/if}
+        {#if matchesPlaylist(playlistNames[downloadsId], collections.find(item=>item.id===downloadsId)?.name, "Downloads")}<button class="playlist-card" data-kind="history" class:active={activeCollectionId===downloadsId || view === "downloads"} onclick={()=>{onPlaylist(downloadsId);closeDrawer();}} oncontextmenu={(event)=>{event.preventDefault();onPlaylistContext?.(downloadsId,event);}}><span class="playlist-glyph" aria-hidden="true">↓</span><span class="playlist-copy"><strong>{playlistNames[downloadsId]??collections.find(item=>item.id===downloadsId)?.name??"Downloads"}</strong><small>{collections.find(item=>item.id===downloadsId)?.trackCount??0} tracks</small></span>{#if activeJobs>0}<span class="jobs-count" aria-label={`${activeJobs} active download jobs`}>{activeJobs}</span>{/if}</button>{/if}
         {#each filteredPersonalCollections as collection (collection.id)}
           {#if phoneRows}
           <ListRow title={collection.name} subtitle={playlistSecondary(collection.trackCount, collection.durationSeconds)} device={collection.device ?? ""} offline={collection.offline ? "Available offline" : ""} active={activeCollectionId === collection.id}
@@ -530,8 +530,8 @@
             {#snippet art()}<PlaylistArtwork coverUrl={collection.artworkUrl} urls={playlistArtwork[collection.id] ?? []} fallback={collection.id===favoritesPlaylistId?"♥︎":"▤"} />{/snippet}
           </ListRow>
           {:else}
-          <button draggable="true" ondragstart={(event)=>dragPlaylist(event,collection.id)} class="playlist-card collection-card" class:active={activeCollectionId === collection.id} onclick={() => { onPlaylist(collection.id); closeDrawer(); }} oncontextmenu={(event) => { if (onPlaylistContext) { event.preventDefault(); onPlaylistContext(collection.id, event); closeDrawer(); } }}>
-            <span class="playlist-glyph collection-glyph" class:liked={collection.id===favoritesPlaylistId} aria-hidden="true"><PlaylistArtwork coverUrl={collection.artworkUrl} urls={playlistArtwork[collection.id] ?? []} fallback={collection.id===favoritesPlaylistId?"♥︎":"▤"} /></span>
+          <button data-kind={collection.id===favoritesPlaylistId ? "liked" : "playlists"} draggable="true" ondragstart={(event)=>dragPlaylist(event,collection.id)} class="playlist-card collection-card" class:active={activeCollectionId === collection.id} onclick={() => { onPlaylist(collection.id); closeDrawer(); }} oncontextmenu={(event) => { if (onPlaylistContext) { event.preventDefault(); onPlaylistContext(collection.id, event); closeDrawer(); } }}>
+            <span class="playlist-glyph collection-glyph" aria-hidden="true"><PlaylistArtwork coverUrl={collection.artworkUrl} urls={playlistArtwork[collection.id] ?? []} fallback={collection.id===favoritesPlaylistId?"♥︎":"▤"} /></span>
             <span class="playlist-copy"><strong>{collection.name}{#if notedPlaylists.has(collection.id)}<span class="playlist-note-badge" role="img" aria-label="Has a note" title="Has a note">✎</span>{/if}</strong><small>{collection.trackCount} {collection.trackCount === 1 ? "track" : "tracks"}</small></span>
           </button>
           {/if}
@@ -543,7 +543,7 @@
           <details class="source-group" open={!collapseDefaults || Boolean(playlistFilter.trim())} data-fold={`folder:${folder.id}`} use:foldState={`folder:${folder.id}`}>
             <summary class="source-heading"><span class="source-name">{folder.name}</span></summary>
             {#each (organized.folderEntries.get(folder.id) ?? []).filter(item => matchesPlaylist(item.name, folder.name, item.ownerName, item.ownerId)) as item (item.id)}
-              <button draggable="true" ondragstart={(event)=>dragPlaylist(event,item.id)} class="playlist-card collection-card" class:active={activeCollectionId === item.id} onclick={() => { onPlaylist(item.id); closeDrawer(); }} oncontextmenu={(event) => { if (onPlaylistContext) { event.preventDefault(); onPlaylistContext(item.id, event); closeDrawer(); } }}>
+              <button data-kind="playlists" draggable="true" ondragstart={(event)=>dragPlaylist(event,item.id)} class="playlist-card collection-card" class:active={activeCollectionId === item.id} onclick={() => { onPlaylist(item.id); closeDrawer(); }} oncontextmenu={(event) => { if (onPlaylistContext) { event.preventDefault(); onPlaylistContext(item.id, event); closeDrawer(); } }}>
                 <span class="playlist-glyph collection-glyph" aria-hidden="true"><PlaylistArtwork coverUrl={item.artworkUrl} urls={playlistArtwork[item.id] ?? []} /></span>
                 <span class="playlist-copy"><strong>{item.name}</strong><small>{item.trackCount} {item.trackCount === 1 ? "track" : "tracks"}</small></span>
               </button>
@@ -567,7 +567,7 @@
               {#each matchingRows as { id, imported, collection } (id)}
                 {@const title = imported ? playlistTitle(playlistNames[id] || imported.title || collection?.name || "Imported playlist", imported.provider) : collection?.name}
                 {@const count = collection?.trackCount ?? 0}
-                <button draggable="true" ondragstart={(event)=>dragPlaylist(event,id)} class="playlist-card collection-card imported-card" class:active={activeCollectionId === id} onclick={() => { onPlaylist(id); closeDrawer(); }} oncontextmenu={(event) => { if (onPlaylistContext) { event.preventDefault(); onPlaylistContext(id, event); closeDrawer(); } }}>
+                <button data-kind="playlists" draggable="true" ondragstart={(event)=>dragPlaylist(event,id)} class="playlist-card collection-card imported-card" class:active={activeCollectionId === id} onclick={() => { onPlaylist(id); closeDrawer(); }} oncontextmenu={(event) => { if (onPlaylistContext) { event.preventDefault(); onPlaylistContext(id, event); closeDrawer(); } }}>
                   <span class="playlist-glyph collection-glyph" aria-hidden="true"><PlaylistArtwork coverUrl={collection?.artworkUrl} urls={playlistArtwork[id] ?? []} /></span>
                   <span class="playlist-copy"><strong>{title}{#if !imported && notedPlaylists.has(id)}<span class="playlist-note-badge" role="img" aria-label="Has a note" title="Has a note">✎</span>{/if}</strong><small>{count} {count === 1 ? "track" : "tracks"}</small></span>
                 </button>
@@ -683,10 +683,6 @@
     text-transform: uppercase;
   }
   .source-mark { display: grid; place-items: center; width: 19px; height: 19px; border-radius: var(--preset-corner, 5px); background: var(--raised); color: var(--text); font-size: 11px; font-weight: 750; }
-  .source-mark.spotify { color: #8fdf9b; }
-  .source-mark.beatport { color: #d3ee75; }
-  .source-mark.traxsource { color: #f5a16d; }
-  .source-mark.local { color: #95bff4; }
   .playlist-section { margin-top: 27px; }
   .icon-button { width: 26px; height: 26px; padding: 0; border: 0; background: transparent; color: var(--muted); font-size: 19px; line-height: 1; }
   .icon-button:hover { color: var(--accent); background: var(--raised); }
@@ -715,14 +711,13 @@
   .playlist-card.active { border-color: color-mix(in srgb, var(--accent) 25%, transparent); background: color-mix(in srgb, var(--raised) 78%, var(--accent) 8%); }
   .playlist-card.playing { border-color: color-mix(in srgb, var(--accent) 58%, transparent); background: color-mix(in srgb, var(--raised) 68%, var(--accent) 16%); }
   .playlist-glyph { display: grid; place-items: center; flex: 0 0 34px; width: 34px; height: 34px; border-radius: var(--preset-corner, 7px); background: var(--raised); color: var(--muted); font-size: 15px; }
-  .playlist-glyph.liked { background: linear-gradient(145deg, #6546a6, #b8499b); color: #fff; }
-  .playlist-glyph.history { background: color-mix(in srgb, var(--accent) 16%, var(--raised)); color: var(--accent); font-size: 20px; }
+  .playlist-glyph.history { font-size: 20px; }
   .collection-glyph { color: var(--muted); }
   .radio-glyph :global(.radio-station-icon) { display:block; width:100%; height:100%; object-fit:contain; border-radius:inherit; }
   .playlist-copy { display: grid; min-width: 0; gap: 3px; }
   .playlist-copy strong { overflow: hidden; color: var(--text); font-size: 11px; font-weight: 590; text-overflow: ellipsis; white-space: nowrap; }
   .playlist-copy small { color: var(--muted); font-size: 10px; }
-  .jobs-count { display: grid; place-items: center; min-width: 19px; height: 19px; margin-left: auto; padding: 0 5px; border-radius: 10px; background: color-mix(in srgb, var(--accent) 18%, var(--raised)); color: var(--accent); font-size: 10px; }
+  .jobs-count { display: grid; place-items: center; min-width: 19px; height: 19px; margin-left: auto; padding: 0 5px; border-radius: var(--preset-corner, 10px); background: color-mix(in srgb, var(--accent) 18%, var(--raised)); color: var(--accent); font-size: 10px; }
   .sidebar-scrim { display: none; }
   .rail-toggle { display:grid;place-items:center;flex:none;width:26px;height:30px;padding:0;border:1px solid var(--line);border-radius:var(--preset-corner, 7px);background:var(--raised);color:var(--text); }
   .library-brand > span { overflow:hidden;text-overflow:ellipsis; }

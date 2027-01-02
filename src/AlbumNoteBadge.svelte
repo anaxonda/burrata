@@ -22,5 +22,5 @@
 {#if label}<small class="album-note-badge" title="This album has notes">✎ {label}</small>{/if}
 
 <style>
-  .album-note-badge{display:block;color:#e0a030;font-size:11px}
+  .album-note-badge{display:block;color:var(--note);font-size:11px}
 </style>

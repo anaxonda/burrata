@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { discoveryShortcut } from "./discovery-shortcuts";
 
-const all = ["concerts", "venues", "radio", "works", "places"] as const;
+const all = ["concerts", "radio", "works", "places"] as const;
 describe("explicit discovery shortcuts", () => {
   it.each([
     ["CONCERTS by  Night River", "concerts", "Night River"],
-    ["Venues played by Night River", "venues", "Night River"],
+    ["Venues played by Night River", "concerts", "Night River"],
     ["Compositions by Dvořák", "works", "Dvořák"],
     ["Works by 李煥之", "works", "李煥之"],
     ["Artists from São Paulo", "places", "São Paulo"],
@@ -13,6 +13,10 @@ describe("explicit discovery shortcuts", () => {
   ])("keeps the name in %s", (query, destination, draft) => {
     expect(discoveryShortcut(query, all)).toMatchObject({ destination, draft });
     expect(discoveryShortcut(query, [])).toBeNull();
+  });
+
+  it("opens Concerts on its venues view for a venue question", () => {
+    expect(discoveryShortcut("Venues played by Night River", all)?.target).toEqual({ venues: true });
   });
 
   it("offers an artist and song only when both are explicit", () => {

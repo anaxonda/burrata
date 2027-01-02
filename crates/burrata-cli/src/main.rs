@@ -1116,7 +1116,7 @@ data and browsing commands:
   radio | radio search <q> [--country C] [--tag T] | radio info <id>
   concerts artists QUERY | concerts venues ARTIST_ID [QUERY]
   concerts shows ARTIST_ID [--year YYYY|--date YYYY-MM-DD] [--venue ID] [--cursor C]
-  concerts show ARTIST_ID YYYY-MM-DD SHOW_ID
+  concerts show ARTIST_ID YYYY-MM-DD SHOW_ID [--setlist]
   concerts songs ARTIST_ID QUERY [--viewed-shows DATE=SHOW_ID,...]
   servers [status|list [library|downloads|device]] | servers link <library|downloads|device> <link-or-number> | --tailnet <name> [--name N] [--fingerprint SHA256:..] | servers unlink <library|downloads> | servers unlink device <peer> | servers access <peer>   (device: sync with a server; this device only dials out)
   download --on-server [--source S] [--album|--playlist] ID...  use the desktop download link (S: best, slskd, youtube, bandcamp, soundcloud, monochrome)

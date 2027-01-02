@@ -138,7 +138,7 @@
     : (hasMoreRemoteTracks ? "loaded tracks" : "all tracks"));
   const loadedScopeLabel = $derived(listCountLabel(tracks.length, "track", page?.total != null && page.total > tracks.length ? page.total : undefined));
   const summaryLine = $derived(tracks.length || page?.complete === true ? `${loadedScopeLabel}${page?.visibility ? ` · ${page.visibility}` : ""}${page?.complete === false ? " · Snapshot incomplete" : page && page.complete !== true ? " · Completeness unknown" : ""}` : "");
-  // A small phone: the header is one row; Shuffle, Add to library, the creator and the track count are in its menu.
+  // A small phone: the header is one row; Shuffle, Save to Library, the creator and the track count are in its menu.
   const oneRow = $derived(Boolean(mobileBack) && isSmallPhone() && !isPhoneLandscape());
   const playlistCoverUrl = $derived(safeArtworkUrls([page?.artworkUrl, page?.imageUrl], 1)[0] ?? null);
   const playlistArtworkUrls = $derived(safeArtworkUrls([...new Set(tracks.slice(0, 16).map(track => track.artworkUrl))], 4));
@@ -394,7 +394,7 @@
       </div>
     </div>
     <CollectionActions class="remote-detail-actions header-actions" name={page?.title || "playlist"} disabled={!canPlayPlaylist || !visibleTracks.length} playTitle={`Play ${actionScope}`} onPlay={playAll} onShuffle={oneRow ? undefined : shuffleAll}
-      save={oneRow || webDevice.active?.guest ? undefined : { saved: false, label: "Add to library", disabled: adding || !page, onToggle: () => void addToLibrary() }}
+      save={oneRow || webDevice.active?.guest ? undefined : { saved: false, label: "Save to Library", disabled: adding || !page, onToggle: () => void addToLibrary() }}
       onMore={canPlayPlaylist && (tracks.length || oneRow && page) ? button => { button.focus(); queueAnchor = button.getBoundingClientRect(); } : undefined} moreLabel="More playlist actions" />
     {#if playlistBackdrop}<img class="playlist-ambient" src={playlistBackdrop} alt="" aria-hidden="true" />{/if}
   </header>
@@ -402,7 +402,7 @@
     <ActionMenu label="Playlist actions" title={oneRow ? page?.title || knownTitle || "Remote playlist" : undefined} subtitle={oneRow ? [summaryLine, page?.ownerName ? `By ${page.ownerName}` : ""].filter(Boolean).join(" · ") : undefined} anchorRect={queueAnchor} onClose={() => queueAnchor = null}>
       {#if oneRow}
         <button disabled={!visibleTracks.length} onclick={() => { queueAnchor = null; shuffleAll(); }}><MenuIcon name="shuffle" /><span>Shuffle {actionScope}</span></button>
-        {#if !webDevice.active?.guest}<button disabled={adding || !page} onclick={() => { queueAnchor = null; void addToLibrary(); }}><MenuIcon name="plus" /><span>Add to library</span></button>{/if}
+        {#if !webDevice.active?.guest}<button disabled={adding || !page} onclick={() => { queueAnchor = null; void addToLibrary(); }}><MenuIcon name="plus" /><span>Save to Library</span></button>{/if}
         {#if ownerUrl()}<button onclick={() => { queueAnchor = null; openOwner(); }}><MenuIcon name="user" /><span>{provider === "spotify" && onBrowseOwner ? `Browse ${page?.ownerName || "creator"} playlists` : `Open ${page?.ownerName || "creator"} profile in browser`}</span></button>{/if}
       {/if}
       <button disabled={!visibleTracks.length} onclick={() => queueAll("next")}><MenuIcon name="play" /><span>Play {actionScope} next</span></button>
@@ -457,4 +457,6 @@
   .remote-detail-more { align-self:center; }
   .remote-detail-retry { align-self:flex-start; width:auto; min-width:0; min-height:34px; height:auto; margin:0 12px; padding:5px 10px; font-size:12px; line-height:1.25; }
   .remote-playlist-detail :global(.shared-track-list) { flex:none; }
+  .remote-detail-error::before { content: "✕ "; }
+  .remote-detail-notice::before { content: "✓ "; }
 </style>

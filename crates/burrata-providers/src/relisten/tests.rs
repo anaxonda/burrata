@@ -165,3 +165,90 @@ fn imported_song_metadata_keeps_its_reported_show_count() {
     let result = song(row.imported_song.unwrap(), SIERRA).unwrap();
     assert_eq!(result.performance_count, Some(3));
 }
+
+#[test]
+fn a_song_identity_round_trips_and_rejects_anything_else() {
+    let id = [
+        "00000000000000000000000001",
+        "00000000000000000000000002",
+        "00000000000000000000000003",
+        "00000000000000000000000004",
+    ]
+    .join(".");
+    let identity = playback::Identity::parse(&id).unwrap();
+    assert_eq!(identity.provider_id(), id);
+    assert_eq!(identity.source_id, "source_00000000000000000000000003");
+    for bad in [
+        "",
+        "a.b.c.d",
+        &id[..80],
+        &format!("{id}.extra"),
+        &id.replace('.', "/"),
+    ] {
+        assert!(playback::Identity::parse(bad).is_none(), "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn audio_addresses_stay_on_archive_org_through_every_redirect() {
+    use playback::{follow, Audio, Hop, AUDIO_REFUSED, NO_AUDIO};
+    let hop = |status: u16, location: Option<&'static str>| -> Hop {
+        std::sync::Arc::new(move |url: url::Url| {
+            Box::pin(async move {
+                Ok(if url.host_str() == Some("archive.org") {
+                    (status, location.map(str::to_owned))
+                } else {
+                    (200, None)
+                })
+            })
+        })
+    };
+    let good = "https://archive.org/download/item/01.mp3";
+    for bad in [
+        "http://archive.org/download/item/01.mp3",
+        "https://archive.org.example.invalid/download/item/01.mp3",
+        "https://evilarchive.org/download/item/01.mp3",
+        "https://127.0.0.1/download/item/01.mp3",
+        "https://user@archive.org/download/item/01.mp3",
+        "https://archive.org:8443/download/item/01.mp3",
+        "https://archive.org/details/item",
+    ] {
+        assert_eq!(
+            follow(bad, &hop(200, None)).await,
+            Err(AUDIO_REFUSED),
+            "{bad}"
+        );
+        assert!(!Audio::new(Some(bad.into()), None, true).is_playable());
+    }
+    for target in [
+        "https://example.invalid/01.mp3",
+        "http://ia801.us.archive.org/01.mp3",
+        "https://10.0.0.1/01.mp3",
+        "//localhost/01.mp3",
+    ] {
+        assert_eq!(
+            follow(good, &hop(302, Some(target))).await,
+            Err(AUDIO_REFUSED),
+            "{target}"
+        );
+    }
+    let moved = hop(302, Some("https://dn801.ca.archive.org/0/01.mp3"));
+    assert_eq!(
+        follow(good, &moved).await.unwrap().as_str(),
+        "https://dn801.ca.archive.org/0/01.mp3"
+    );
+    assert_eq!(follow(good, &hop(404, None)).await, Err(NO_AUDIO));
+    // A loop ends.
+    assert_eq!(
+        follow(good, &hop(302, Some(good))).await,
+        Err(AUDIO_REFUSED)
+    );
+    assert!(!Audio::new(Some(good.into()), None, false).is_playable());
+}
+
+#[test]
+fn artists_continue_page_by_page() {
+    let rows = [1, 2, 3, 4, 5];
+    assert_eq!(page(rows.iter(), 0, 2), (vec![1, 2], Some(2)));
+    assert_eq!(page(rows.iter(), 4, 2), (vec![5], None));
+}

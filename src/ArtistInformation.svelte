@@ -58,18 +58,41 @@
   /** The normal sources answered and have no text about this artist (a busy source is not an answer). */
   let nothingKnown = $state(false);
   let askedFor = "";
+  const RETRY_AFTER = [3_000, 10_000, 30_000];
+  /** Loads that ended without an answer, and whether another one is wanted. */
+  let failures = $state(0);
+  let waiting = $state(false);
+  let attempt = $state(0);
   let aiError = $state("");
   let aiText = $state<{text: string; names?: string[] | null; model: string | null} | null>(null);
   const aiSegments = $derived(aiText ? aiTextSegments(aiText.text, onArtistName ? aiText.names ?? [] : [], [track.artist, profile?.artist.name, ...(profile?.aliases ?? [])]) : []);
   $effect(() => {
     identity;
+    profile = null; expanded = false; nothingKnown = false; aiText = null; aiError = "";
+    failures = 0; waiting = false; attempt = 0;
+  });
+  $effect(() => {
+    identity; attempt;
     const current = untrack(() => track);
-    profile = null; loading = false; expanded = false; nothingKnown = false; aiText = null; aiError = "";
+    loading = false;
     if (featuredArtist) return;
     loading = true;
     let cancelled = false;
-    void loadArtist(current).then(value => {if (!cancelled) {profile = value; nothingKnown = !value?.biography;}}).catch(() => {}).finally(() => {if (!cancelled) loading = false;});
+    void loadArtist(current).then(value => {if (!cancelled) {profile = value; nothingKnown = !value?.biography; failures = 0; waiting = false;}})
+      .catch(() => {
+        if (cancelled) return;
+        failures++;
+        waiting = failures <= RETRY_AFTER.length;
+        // Out of retries: no source will say more for now.
+        if (!waiting) nothingKnown = true;
+      }).finally(() => {if (!cancelled) loading = false;});
     return () => {cancelled = true;};
+  });
+  $effect(() => {
+    // Only a card on screen retries.
+    if (!waiting || !visible || loading) return;
+    const timer = setTimeout(() => {waiting = false; attempt++;}, RETRY_AFTER[failures - 1]);
+    return () => clearTimeout(timer);
   });
   $effect(() => {
     // Switched on in the meantime: ask again.
@@ -100,11 +123,12 @@
   {#if biography.length}<p class:clamped={!expanded}>{@render linked(biography)}</p><button class="subtle" onclick={() => expanded = !expanded}>{expanded ? "Show less" : "Read more"}</button>{#if profile?.biographySource}<small class="attribution">{#if wikipediaSource}<button class="source" onclick={() => void call("open_external_url", { url: wikipediaSource })}>Wikipedia ↗︎</button> · <button class="source" onclick={() => void call("open_external_url", { url: "https://creativecommons.org/licenses/by-sa/4.0/" })}>CC BY-SA ↗︎</button>{:else}{profile.biographySource}{/if}</small>{/if}
   {:else if featuredArtist}<p>Featured artist from the video title.</p>
   {:else if aiText}<p>{@render linked(aiSegments)}</p><small class="ai-note" data-testid="artist-ai-note">Written by AI, may contain mistakes{aiText.model ? ` · ${aiText.model}` : ""}</small>
+  {:else if failures}<p role="status">{failures <= RETRY_AFTER.length ? "The music catalogs are not answering. Trying again…" : aiError || "The music catalogs are not answering. Try again later."}</p>{#if nothingKnown && onAiTextSetting}<button class="subtle ai-offer" data-testid="artist-ai-setting" onclick={onAiTextSetting}>Let AI write missing artist information…</button>{/if}
   {:else}<p>{loading ? "Loading artist information…" : aiError || "Artist information is not available for this recording."}</p>{#if nothingKnown && onAiTextSetting}<button class="subtle ai-offer" data-testid="artist-ai-setting" onclick={onAiTextSetting}>Let AI write missing artist information…</button>{/if}{/if}
   <button class="browse" onclick={browse}>Browse artist</button>
 </section>
 <style>
   .ai-offer{display:block;text-align:left}
   .ai-note{display:block;color:var(--muted);font-size:12px;margin:6px 0 10px;overflow-wrap:anywhere}
-  .portrait{width:95px;height:95px;border-radius:50%;overflow:hidden;margin-bottom:22px}.artist-name{display:block;max-width:100%;white-space:normal;overflow-wrap:anywhere;border:0;padding:0;background:transparent;color:var(--text);text-align:left;font-size:20px;font-weight:700;cursor:pointer}.source{border:0;background:transparent;color:inherit;padding:0;font:inherit;cursor:pointer;text-decoration:underline}.attribution{display:block;margin-top:12px;color:var(--muted)}.browse{margin-top:18px;background:var(--raised);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 12px}.compact .artist-name{font-size:14px}.compact .portrait{width:64px;height:64px;margin-bottom:12px}.compact .browse{font-size:12px}
+  .portrait{width:95px;height:95px;border-radius:var(--cover-round, 50%);overflow:hidden;margin-bottom:22px}.artist-name{display:block;max-width:100%;white-space:normal;overflow-wrap:anywhere;border:0;padding:0;background:transparent;color:var(--text);text-align:left;font-size:20px;font-weight:700;cursor:pointer}.source{border:0;background:transparent;color:inherit;padding:0;font:inherit;cursor:pointer;text-decoration:underline}.attribution{display:block;margin-top:12px;color:var(--muted)}.browse{margin-top:18px;background:var(--raised);color:var(--text);border:1px solid var(--line);border-radius:var(--preset-corner, 8px);padding:7px 12px}.compact .artist-name{font-size:14px}.compact .portrait{width:64px;height:64px;margin-bottom:12px}.compact .browse{font-size:12px}
 </style>

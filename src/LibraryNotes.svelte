@@ -7,6 +7,7 @@
   import { openNoteEditor } from "./lib/note-editor";
   import ListHeader from "./ListHeader.svelte";
   import ListStatusLine from "./ListStatusLine.svelte";
+  import { isRemoved, removeWithUndo } from "./lib/undo-removal.svelte";
   import { loadState, type ListFilterSpec } from "./lib/list-filters";
   import { LEVEL_LABEL, NOTES_CHANGED_EVENT, listNotes, removeNote, type Note, type NoteKind } from "./lib/notes";
 
@@ -31,7 +32,6 @@
   let nextCursor = $state<string | null>(null);
   let loading = $state(false);
   let error = $state("");
-  let confirmDelete = $state("");
   let generation = 0;
 
   async function load(append = false) {
@@ -61,12 +61,10 @@
     return () => window.removeEventListener(NOTES_CHANGED_EVENT, refresh);
   });
   const edit = (note: Note) => openNoteEditor({ target: { kind: note.targetKind, label: note.targetLabel || LEVEL_LABEL[note.targetKind], args: { targetKey: note.targetKey } } });
-  async function remove(note: Note) {
-    if (confirmDelete !== note.id) { confirmDelete = note.id; return; }
-    confirmDelete = "";
-    try { await removeNote({ kind: note.targetKind, targetKey: note.targetKey }); }
-    catch (reason) { error = reason instanceof Error ? reason.message : String(reason); }
-  }
+  const removalKey = (note: Note) => `note:${JSON.stringify({ kind: note.targetKind, targetKey: note.targetKey })}`;
+  const shown = $derived(items.filter(note => !isRemoved(removalKey(note))));
+  const remove = (note: Note) => removeWithUndo({ key: removalKey(note), message: "Deleted note.", name: "the note", approval: { tools: ["delete_note"], target: { kind: note.targetKind, targetKey: note.targetKey } },
+    commit: () => removeNote({ kind: note.targetKind, targetKey: note.targetKey }) });
 </script>
 
 <section class="library-notes" aria-label="Notes">
@@ -81,14 +79,14 @@
     {#if query.trim() || kind}<EmptyState icon="search" title="No notes match this filter" />{:else}<EmptyState icon="note" title="No notes yet" hint="Use a track's ⋯ menu and choose Add note…" />{/if}
   {/if}
   <ul>
-    {#each items as note (note.id)}
+    {#each shown as note (note.id)}
       <li>
         <header>
           <span class={`kind kind-${note.targetKind}`}>{LEVEL_LABEL[note.targetKind]}</span>
           <strong title={note.targetLabel}>{note.targetLabel || "Untitled target"}</strong>
           <span class="actions">
             <button type="button" onclick={() => edit(note)}>Edit</button>
-            <button type="button" class="danger" onclick={() => void remove(note)}>{confirmDelete === note.id ? "Confirm delete" : "Delete"}</button>
+            <button type="button" class="danger" onclick={() => remove(note)}>Delete</button>
           </span>
         </header>
         <NoteBody body={note.body} />
@@ -109,12 +107,12 @@
   /* padding: the app-wide page-header rule must not indent a note's heading away from its text. */
   header{display:flex;align-items:baseline;gap:.6rem;min-width:0;margin-bottom:.2rem;padding:0;font-size:13px}
   header strong{min-width:0;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .kind{flex:none;padding:0 6px;border:1px solid var(--line);border-radius:999px;font-size:11px;color:var(--muted)}
+  .kind{flex:none;padding:0 6px;border:1px solid var(--line);border-radius:var(--preset-corner, 999px);font-size:11px;color:var(--muted)}
   .kind-track { color: var(--warning); }
-  .kind-playlist_entry { color: color-mix(in srgb, var(--text) 55%, #4a90e2); }
-  .kind-album { color: color-mix(in srgb, var(--text) 55%, #3fb8a8); }
-  .kind-artist { color: color-mix(in srgb, var(--text) 55%, #c77dd6); }
-  .kind-work,.kind-work_recording { color: color-mix(in srgb, var(--text) 55%, #d6a05a); }
+  .kind-playlist_entry { color: var(--cat-4); }
+  .kind-album { color: var(--cat-1); }
+  .kind-artist { color: var(--cat-5); }
+  .kind-work,.kind-work_recording { color: var(--cat-6); }
   .actions{display:flex;gap:.25rem;flex:none}
   /* The same ghost buttons as every other row action; only Delete tints its label. */
   .actions button{min-height:32px;padding:0 10px;border:0;background:transparent;color:var(--text);font-size:12px;cursor:pointer}

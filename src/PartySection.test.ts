@@ -63,6 +63,14 @@ describe("PartySection party name", () => {
   });
 });
 
+/** Open a choice setting and pick one of its entries. */
+async function choose(trigger: HTMLButtonElement, value: string) {
+  trigger.click();
+  await tick();
+  document.querySelector<HTMLButtonElement>(`[data-action="${value}"]`)!.click();
+  await tick(); await tick();
+}
+
 describe("PartySection start options", () => {
   it("starts with the chosen queue option and exposes the pause setting", async () => {
     h.active = false;
@@ -90,10 +98,9 @@ describe("PartySection start options", () => {
       expect(toggle.checked).toBe(true);
       toggle.click();
     }
-    const pause = target.querySelector<HTMLSelectElement>("[data-testid=party-pause-control]")!;
-    expect(pause.value).toBe("host");
-    pause.value = "everyone";
-    pause.dispatchEvent(new Event("change", { bubbles: true }));
+    const pause = target.querySelector<HTMLButtonElement>("[data-testid=party-pause-control] button")!;
+    expect(pause.getAttribute("aria-label")).toBe("Who can pause: Only the host");
+    await choose(pause, "everyone");
     expect(target.querySelector<HTMLInputElement>("[data-testid=party-saved-music]")).not.toBeNull();
     await tick();
     target.querySelector<HTMLButtonElement>("[data-testid=party-save]")!.click();
@@ -221,11 +228,9 @@ it("defaults lone voting on, only shows it for votes and saves off", async () =>
   const lone = () => target.querySelector<HTMLInputElement>("[data-testid=party-single-skip]");
   expect(lone()?.checked).toBe(true);
   lone()!.click();
-  const mode = lone()!.closest("details")!.querySelector("select")!;
+  const mode = lone()!.closest("details")!.querySelector<HTMLButtonElement>('[aria-label^="Skip songs"]')!;
   for (const value of ["off", "direct", "vote"]) {
-    mode.value = value;
-    mode.dispatchEvent(new Event("change", { bubbles: true }));
-    await tick();
+    await choose(mode, value);
     expect(lone()?.checked).toBe(value === "vote" ? false : undefined);
   }
   target.querySelector<HTMLButtonElement>("[data-testid=party-save]")!.click();

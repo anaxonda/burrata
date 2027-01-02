@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { confirmDialog } from "./lib/confirm.svelte";
+  import { approveDeletion } from "./lib/undo-removal.svelte";
   // The one list of music folders for every platform: desktop folder picker, Android system picker (a folder
   // grant), or a typed path on a headless host. Removing a folder keeps the tracks already in the library.
   import { onMount } from "svelte";
@@ -42,7 +44,10 @@
     await call("add_directory_browser_root", { path });
     typedPath = "";
   });
-  const remove = (root: Root) => run(async () => { await call("remove_directory_browser_root", { rootId: root.id }); });
+  const remove = async (root: Root) => {
+    if (!await confirmDialog("Its music leaves the folder view. No files are deleted.", { title: `Remove the folder “${root.name}”?`, confirmLabel: "Remove", danger: true })) return;
+    await run(async () => { await approveDeletion({ tools: ["remove_directory_root"], target: root.id }, () => call("remove_directory_browser_root", { rootId: root.id })); });
+  };
   onMount(() => { void refresh(); });
 </script>
 

@@ -32,8 +32,8 @@ it("renders catalog tracks with the Library's array of favorite IDs", async () =
   });
   try {
     await vi.waitFor(() => {
-      expect(target.querySelector('[aria-label="Remove First from favorites"]')).not.toBeNull();
-      expect(target.querySelector('[aria-label="Add Second to favorites"]')).not.toBeNull();
+      expect(target.querySelector('[aria-label="Remove First from Liked Songs"]')).not.toBeNull();
+      expect(target.querySelector('[aria-label="Add Second to Liked Songs"]')).not.toBeNull();
     });
     expect(call).toHaveBeenCalledWith("browse_subsonic", { query: "", offset: 0, limit: 100 });
     const library = target.querySelector(".subsonic-library")!;

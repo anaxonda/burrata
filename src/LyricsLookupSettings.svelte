@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SettingChoice from "./SettingChoice.svelte";
   import SettingRow from "./SettingRow.svelte";
   import { onDestroy } from "svelte";
   import { cleanErrorText } from "./lib/not-shared";
@@ -36,10 +37,7 @@
 {/if}
 {#if lyricsLookup.on}
   <SettingRow indent wrap={false} label="Click or tap in lyrics" hint={lyricsLookup.click === "jump" ? "Press and hold a word to look it up." : "Press and hold a word to jump to its line."}>
-    <select id="lyrics-click-setting" aria-label="Click or tap in lyrics" value={lyricsLookup.click} onchange={event => lyricsLookup.setClick(event.currentTarget.value === "word" ? "word" : "jump")}>
-      <option value="jump">Jump to that position</option>
-      <option value="word">Look up the word</option>
-    </select>
+    <SettingChoice label="Click or tap in lyrics" value={lyricsLookup.click} id="lyrics-click-setting" options={[{ value: "jump", label: "Jump to that position" }, { value: "word", label: "Look up the word" }]} onchange={value => lyricsLookup.setClick(value === "word" ? "word" : "jump")} />
   </SettingRow>
 {/if}
 {#if lyricsLookup.on && manage}
@@ -51,7 +49,7 @@
   {#if missing.length}
     <SettingRow indent wide wrap={false} label="Add a dictionary" hint={progress === null ? "" : `Downloading… ${Math.round(progress * 100)}%`}>
       <span class="add-dictionary">
-        <select aria-label="Dictionary to download" bind:value={chosen} disabled={Boolean(busy)}>{#each missing as item (item.language)}<option value={item.language}>{item.name} ({megabytes(item.bytes)})</option>{/each}</select>
+        <SettingChoice label="Dictionary to download" value={chosen} disabled={Boolean(busy)} options={missing.map(item => ({ value: item.language, label: `${item.name} (${megabytes(item.bytes)})` }))} onchange={value => chosen = value} />
         <button type="button" disabled={!chosen || Boolean(busy)} onclick={() => void run(`+${chosen}`, () => { progress = 0; return downloadDictionary(chosen, part => { progress = part; }, ending.signal); })}>Download</button>
       </span>
     </SettingRow>
@@ -61,6 +59,5 @@
 
 <style>
   .add-dictionary { display: flex; align-items: center; gap: 8px; }
-  .add-dictionary select { flex: 0 1 auto; width: auto; min-width: 0; margin: 0; }
   .lookup-failure { margin: 4px 0; color: var(--danger, #e79a93); font-size: 13px; }
 </style>

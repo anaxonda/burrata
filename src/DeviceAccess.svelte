@@ -75,6 +75,6 @@
   .device-access { display: grid; gap: 0.4rem; }
   .device-access-head { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
   .device-access-head button { white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
-  fieldset { min-width: 0; border: 1px solid var(--border, #444); border-radius: 8px; margin: 0; padding: 0.3rem 0.5rem; display: grid; gap: 0.2rem; }
+  fieldset { min-width: 0; border: 1px solid var(--border, #444); border-radius: var(--preset-corner, 8px); margin: 0; padding: 0.3rem 0.5rem; display: grid; gap: 0.2rem; }
   legend { font-size: 0.85rem; opacity: 0.8; }
 </style>

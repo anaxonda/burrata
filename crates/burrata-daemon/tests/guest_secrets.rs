@@ -44,6 +44,7 @@ async fn a_guest_call_carries_no_catalog_key_even_on_another_thread() {
             discogs_token: Some("discogs-test-token".into()),
             lastfm_api_key: Some("lastfm-test-key".into()),
             acoustid_api_key: None,
+            setlistfm_api_key: None,
             lyrics_translation_api_key: None,
             session_only: false,
         })

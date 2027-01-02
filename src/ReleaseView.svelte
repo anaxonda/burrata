@@ -224,7 +224,7 @@
     onDownloadAlbum={onDownloadAlbum ? (items => onDownloadAlbum?.(items)) : undefined}
     {onSearchAlbumSoulseek} {onSearchAlbumYouTube} {soulseekSearchAvailable}
     onAddAlbumToPlaylist={onAddAlbumToPlaylist}
-    onSaveAlbum={onSaveCompleteAlbum ? (_items => saveAlbumToLibrary(true)) : undefined} saveAlbumLabel="Save album"
+    onSaveAlbum={onSaveCompleteAlbum ? (_items => saveAlbumToLibrary(true)) : undefined} saveAlbumLabel="Save to Library"
     saving={savingToLibrary}
     ownershipTotal={release.trackCount} ownershipRelease={release.release} {trackListProps}
     filterValue={filter} onFilterChange={value => filter = value}
@@ -241,5 +241,5 @@
 {#snippet scopeHelp()}{#if releaseFrom || releaseTo}<span>Release range applies to these tracks. Album actions still use the album.</span>{/if}{/snippet}
 {#snippet headerActions()}{#if onOpenEdition}<OtherEditions {release} {getReleaseEditions} onOpen={onOpenEdition} />{/if}{/snippet}
 <style>
-  .release-view{display:flex;flex-direction:column;min-width:0;min-height:0;height:100%;overflow:auto;border-radius:12px}.release-view .error{margin:0;padding:6px 8px;color:var(--danger)}.release-view .muted{color:var(--muted,#a3a8ae)}
+  .release-view{display:flex;flex-direction:column;min-width:0;min-height:0;height:100%;overflow:auto;border-radius:var(--preset-corner, 12px)}.release-view .error{margin:0;padding:6px 8px;color:var(--danger)}.release-view .muted{color:var(--muted,#a3a8ae)}
 </style>

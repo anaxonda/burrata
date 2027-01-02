@@ -3,7 +3,7 @@ use serde_json::Value;
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 
-const BASE: &str = "https://api.lidarr.audio/api/v0.4/";
+pub(crate) const BASE: &str = "https://api.lidarr.audio/api/v0.4/";
 const MAX_BODY: usize = 2 * 1024 * 1024;
 const REQUEST_BUDGET: Duration = Duration::from_millis(1500);
 static REQUEST_SLOTS: Semaphore = Semaphore::const_new(4);
@@ -183,8 +183,8 @@ pub fn album(value: &Value) -> Option<Value> {
 }
 
 /// Normalize a complete Lidarr release-group response for representative edition
-/// selection. Edition details still come from MusicBrainz, which supplies fields
-/// absent from Lidarr such as recording relations and ISRCs.
+/// selection. Identity reads still take edition details from MusicBrainz, which
+/// supplies fields absent here such as recording relations and ISRCs.
 pub fn release_group(value: &Value, expected_id: &str) -> Option<Value> {
     if !burrata_store::spotify_mb_crosswalk::valid_mbid(expected_id)
         || value["id"].as_str()? != expected_id
@@ -256,6 +256,109 @@ pub fn release_group(value: &Value, expected_id: &str) -> Option<Value> {
         normalized.push(serde_json::json!({"id": id, "status": status, "date": date}));
     }
     Some(serde_json::json!({"id": group["id"], "releases": normalized}))
+}
+
+const VARIOUS_ARTISTS: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
+
+/// One edition of a release group in the shape of a MusicBrainz release. The
+/// copy has no ISRCs, recording relations or per-track credits.
+pub fn edition(value: &Value, group: &str, edition: &str) -> Option<Value> {
+    // Checks every edition for one album artist and a complete track list.
+    release_group(value, group)?;
+    let artist = artist(&value["artists"][0])?;
+    if artist["id"].as_str()? == VARIOUS_ARTISTS {
+        return None;
+    }
+    let release = value["Releases"]
+        .as_array()?
+        .iter()
+        .find(|release| release["Id"].as_str() == Some(edition))?;
+    let media = release["Media"]
+        .as_array()?
+        .iter()
+        .map(|medium| {
+            let position = medium["Position"].as_u64()?;
+            let tracks: Vec<_> = release["Tracks"]
+                .as_array()?
+                .iter()
+                .filter(|track| track["MediumNumber"].as_u64() == Some(position))
+                .map(|track| {
+                    let length = track["DurationMs"].as_u64().filter(|length| *length > 0);
+                    serde_json::json!({
+                        "id": track["Id"], "number": track["TrackNumber"],
+                        "position": track["TrackPosition"], "title": track["TrackName"],
+                        "recording": {"id": track["RecordingId"], "length": length},
+                    })
+                })
+                .collect();
+            Some(serde_json::json!({
+                "position": position, "format": medium["Format"],
+                "track-count": tracks.len(), "tracks": tracks,
+            }))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    // The copy pads a partial date to 1 January.
+    let date = release["ReleaseDate"].as_str()?;
+    let date = date.strip_suffix("-01-01").unwrap_or(date);
+    Some(serde_json::json!({
+        "id": edition, "title": release["Title"].as_str().or(value["title"].as_str())?,
+        "date": date, "release-group": {"id": group},
+        "artist-credit": [{"name": artist["name"], "artist": {"id": artist["id"], "name": artist["name"]}}],
+        "label-info": release["Label"][0].as_str()
+            .map(|label| vec![serde_json::json!({"label": {"name": label}})]),
+        "media": media,
+    }))
+}
+
+fn names(values: &Value) -> Vec<Value> {
+    values
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|name| !name.trim().is_empty() && name.len() <= 1024)
+        .map(|name| serde_json::json!({"name": name}))
+        .collect()
+}
+
+/// An artist record with the fields an artist page shows.
+pub fn artist_page(value: &Value, expected_id: &str) -> Option<Value> {
+    let mut row = artist(value).filter(|row| row["id"].as_str() == Some(expected_id))?;
+    row["aliases"] = names(&value["artistaliases"]).into();
+    row["genres"] = names(&value["genres"]).into();
+    row["overview"] = value["overview"]
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty() && text.len() <= 20_000)
+        .into();
+    Some(row)
+}
+
+/// The artist's album list. Credits stay absent: the list does not say which
+/// albums are joint ones.
+pub fn release_groups(value: &Value, expected_id: &str, limit: usize) -> Option<Value> {
+    if value["id"].as_str()? != expected_id {
+        return None;
+    }
+    let albums = value["Albums"].as_array()?;
+    let rows: Vec<_> = albums
+        .iter()
+        .take(limit)
+        .filter_map(|album| {
+            let id = album["Id"]
+                .as_str()
+                .filter(|id| burrata_store::spotify_mb_crosswalk::valid_mbid(id))?;
+            let title = album["Title"]
+                .as_str()
+                .filter(|title| !title.trim().is_empty() && title.len() <= 1024)?;
+            Some(serde_json::json!({
+                "id": id, "title": title, "primary-type": album["Type"],
+                "secondary-types": album["SecondaryTypes"],
+                "first-release-date": album["ReleaseDate"].as_str().filter(|date| !date.is_empty()),
+            }))
+        })
+        .collect();
+    Some(serde_json::json!({"release-groups": rows, "truncated": rows.len() < albums.len()}))
 }
 
 #[cfg(test)]

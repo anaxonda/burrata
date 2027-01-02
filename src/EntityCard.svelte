@@ -6,10 +6,9 @@
   import type { Snippet } from "svelte";
   import ListRow, { type RowMenuPoint } from "./ListRow.svelte";
   import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
-  import { raveLabelColor } from "./lib/print-theme";
   import { touchGestures } from "./lib/touch-gestures";
 
-  let { title, subtitle = "", meta = "", detail = "", icon = "", art, layout = "grid", round = false, active = false, sourceBadge = "", label, menuLabel = "", playLabel = "",
+  let { title, subtitle = "", meta = "", detail = "", icon = "", art, layout = "grid", round = false, kind = round ? "artists" : "albums", active = false, sourceBadge = "", label, menuLabel = "", playLabel = "",
     onOpen, onPlay, onmenu, extra, class: className = "" }: {
     title: string;
     /** One line under the title (artist, country). */
@@ -23,6 +22,8 @@
     art?: Snippet;
     layout?: "grid" | "list";
     round?: boolean;
+    /** What the card stands for: colours an empty cover. */
+    kind?: string;
     active?: boolean;
     /** Small label on the cover, only for items that are not in the user's own library. */
     sourceBadge?: string;
@@ -38,7 +39,6 @@
     class?: string;
   } = $props();
   const shownMeta = $derived(gridCardPrefs.detailed && detail ? detail : meta);
-  const tapeLabel = $derived(raveLabelColor(`${title}:${subtitle}`));
   let moreButton = $state<HTMLButtonElement>();
   function openMenu(event: Event) {
     if (!onmenu) return;
@@ -51,13 +51,13 @@
 </script>
 
 {#if layout === "list"}
-  <div class={`entity-card ec-list ${className}`} style:--rave-label={tapeLabel}>
+  <div class={`entity-card ec-list ${className}`} data-kind={kind}>
   <ListRow class="ec-row" {title} subtitle={[subtitle, gridCardPrefs.detailed && detail ? detail : meta].filter(Boolean).join(" · ")} {round} {active} {icon} {art} {label}
     onclick={onOpen} {onmenu} {menuLabel} />
   {@render extra?.()}
   </div>
 {:else}
-  <article class={`entity-card ec-grid ${className}`} style:--rave-label={tapeLabel} class:active use:touchGestures={onmenu ? { onLongPress: point => onmenu({ x: point.x, y: point.y, rect: point.rect }) } : {}} oncontextmenu={openMenu}>
+  <article class={`entity-card ec-grid ${className}`} data-kind={kind} class:active use:touchGestures={onmenu ? { onLongPress: point => onmenu({ x: point.x, y: point.y, rect: point.rect }) } : {}} oncontextmenu={openMenu}>
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="ec-cover" onclick={event => { if (!(event.target as Element).closest("button")) onOpen(); }}>
       <div class="ec-art" class:round aria-hidden="true">{#if art}{@render art()}{:else}<span class="ec-icon">{icon}</span>{/if}</div>
@@ -78,10 +78,10 @@
   .ec-grid { display: grid; gap: .45rem; align-content: start; min-width: 0; max-width: 100%; padding: 0; border: 1px solid transparent; background: transparent; box-sizing: border-box; }
   .ec-cover { position: relative; min-width: 0; cursor: pointer; }
   .ec-art { display: grid; place-items: center; width: 100%; aspect-ratio: 1; overflow: hidden; border-radius: var(--preset-corner, 6px); background: color-mix(in srgb, var(--accent) 14%, var(--raised)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 10%, transparent); }
-  .ec-art.round { border-radius: 50%; }
+  .ec-art.round { border-radius: var(--cover-round, 50%); }
   .ec-art :global(img) { width: 100%; height: 100%; object-fit: cover; }
   .ec-icon { font-size: 2rem; font-weight: 700; color: var(--accent); }
-  .ec-badge { position: absolute; left: 6px; top: 6px; max-width: calc(100% - 12px); padding: 1px 6px; overflow: hidden; border-radius: 999px; background: color-mix(in srgb, var(--base) 78%, transparent); color: var(--text); font-size: .68rem; text-overflow: ellipsis; white-space: nowrap; }
+  .ec-badge { position: absolute; left: 6px; top: 6px; max-width: calc(100% - 12px); padding: 1px 6px; overflow: hidden; border-radius: var(--preset-corner, 999px); background: color-mix(in srgb, var(--base) 78%, transparent); color: var(--text); font-size: .68rem; text-overflow: ellipsis; white-space: nowrap; }
   .ec-play, .ec-more { position: absolute; opacity: 0; transition: opacity 120ms ease; }
   .ec-play { right: 8px; bottom: 8px; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: var(--accent); color: var(--accent-ink); }
   .ec-more { right: 6px; top: 6px; min-width: 32px; min-height: 32px; padding: 0 6px; background: color-mix(in srgb, var(--base) 78%, transparent); }

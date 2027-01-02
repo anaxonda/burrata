@@ -74,13 +74,13 @@
 <style>
   .note-mark-wrap{display:inline-block}
   .note-mark{display:inline-grid;place-items:center;min-width:14px;height:14px;margin:0 3px;padding:0;border:0;background:transparent;font-size:11px;line-height:1;cursor:pointer;vertical-align:baseline}
-  .note-track{color:#e0a030}
-  .note-entry{color:#4a90e2}
-  .note-version{color:#e8743b;font-size:9px}
-  .note-album{color:#3fb8a8;font-size:8px}
-  .note-artist{color:#c77dd6;font-size:8px}
+  .note-track{color:var(--note)}
+  .note-entry{color:var(--cat-4)}
+  .note-version{color:var(--cat-6);font-size:9px}
+  .note-album{color:var(--cat-1);font-size:8px}
+  .note-artist{color:var(--cat-5);font-size:8px}
   .note-mark:hover,.note-mark:focus-visible{filter:brightness(1.25)}
-  .note-popover{position:fixed;z-index:60;width:320px;max-height:280px;overflow:auto;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--text);box-shadow:0 8px 28px rgba(0,0,0,.35);text-align:left;font-weight:400}
+  .note-popover{position:fixed;z-index:60;width:320px;max-height:280px;overflow:auto;padding:10px 12px;border:1px solid var(--line);border-radius:var(--preset-corner, 10px);background:var(--surface);color:var(--text);box-shadow:0 8px 28px rgba(0,0,0,.35);text-align:left;font-weight:400}
   .note-popover p{margin:0;font-size:12px;color:var(--muted)}
   .note-popover section{padding:6px 0;border-top:1px solid var(--line)}
   .note-popover section:first-child{border-top:0;padding-top:0}

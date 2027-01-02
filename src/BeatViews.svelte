@@ -210,7 +210,7 @@
   .bv.light { --bv-ink: #1c1a22; --bv-ink-soft: rgba(28,26,34,.62); }
   /* Same box as the cover: the stage's content box, capped like .hero-art. */
   .bv-frame { position: absolute; left: 50%; top: 50%; width: min(calc(100% - 2 * var(--cover-gutter, 16px)), 1000px, var(--cover-height, 100vmin)); aspect-ratio: 1; transform: translate(-50%, -50%); }
-  .bv-glow { position: absolute; inset: 0; border-radius: 16px; opacity: 0; will-change: opacity; box-shadow: 0 0 44px 8px var(--bv-accent); }
+  .bv-glow { position: absolute; inset: 0; border-radius: var(--preset-corner, 16px); opacity: 0; will-change: opacity; box-shadow: 0 0 44px 8px var(--bv-accent); }
   .light .bv-glow { box-shadow: 0 14px 54px -4px var(--bv-accent); }
   .circular .bv-glow { border-radius: 50%; }
   /* Beat ring: a hairline track, a soft comet that travels once around the cover per bar, and a light on each beat position. */

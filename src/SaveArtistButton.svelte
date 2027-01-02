@@ -1,5 +1,5 @@
 <script lang="ts">
-  import HeartIcon from './HeartIcon.svelte';
+  import MenuIcon from './MenuIcon.svelte';
   import { call as invoke } from './lib/api';
   import { webDevice } from './lib/web-device.svelte';
   import type { LibraryEntity } from './lib/library';
@@ -40,19 +40,19 @@
 </script>
 <!-- Saved artists live in the host's library, which refuses guests. -->
 {#if !webDevice.active?.guest}
-<button type="button" class="save-artist" disabled={busy} onclick={() => void toggle()}>
-  <span class="save-icon" aria-hidden="true"><HeartIcon filled={saved} /></span><span class="save-label">{busy ? 'Saving…' : saved ? 'Remove artist save' : 'Save artist'}</span>
+<button type="button" class="save-artist" class:saved disabled={busy} onclick={() => void toggle()}>
+  <span class="save-icon" aria-hidden="true"><MenuIcon name={saved ? 'check' : 'plus'} /></span><span class="save-label">{busy ? 'Saving…' : saved ? 'Remove from Library' : 'Save to Library'}</span>
 </button>
-{#if saved}<small class="save-note">Saved to Library</small>{/if}
 {#if error && !onError}<p role="alert">{error}</p>{/if}
 {/if}
 
 <style>
-  .save-icon { display: none; }
+  .save-artist { display: inline-flex; align-items: center; justify-content: center; gap: .35rem; }
+  .save-icon { display: grid; }
+  .save-artist.saved { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
   /* Narrow pane: Save becomes an icon button so Play, Shuffle, Save and the one more-actions button share a row. */
   @container artist-pane (max-width: 620px) {
     .save-artist { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border-radius: 50%; }
-    .save-icon { display: grid; }
-    .save-label, .save-note { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .save-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   }
 </style>

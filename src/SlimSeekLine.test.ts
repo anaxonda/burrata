@@ -43,3 +43,11 @@ it("draws the running segment only while loading, also without a length", () => 
   expect(document.querySelector(".slim-loading i")).not.toBeNull();
   expect(document.querySelector(".knob")).toBeNull();
 });
+
+it("follows the reports without an animation in the Linux desktop's WebKit, which would redraw 60 times a second", () => {
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15");
+  try {
+    expect(setup({ playing: true, positionSec: 25 }).animate).not.toHaveBeenCalled();
+    expect(document.querySelector<HTMLElement>(".fill")!.style.transform).toBe("scaleX(0.2500)");
+  } finally { agent.mockRestore(); }
+});

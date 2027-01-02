@@ -106,7 +106,7 @@
 <style>
   .detected-tracks { display:grid; gap:5px; min-width:0; margin:8px 0; padding:8px 0; border:0; border-top:1px solid var(--line); border-radius:0; background:transparent; }
   .detection-list-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; color:var(--muted); font-size:10px; font-weight:700; text-transform:uppercase; letter-spacing:.06em; }
-  .add-all { padding:3px 7px; border:1px solid var(--line); border-radius:5px; background:transparent; color:var(--text); font:inherit; font-size:10px; text-transform:none; letter-spacing:0; cursor:pointer; }
+  .add-all { padding:3px 7px; border:1px solid var(--line); border-radius:var(--preset-corner, 5px); background:transparent; color:var(--text); font:inherit; font-size:10px; text-transform:none; letter-spacing:0; cursor:pointer; }
   .detection-control-row { position:relative; display:flex; flex-wrap:nowrap; align-items:center; gap:8px; min-height:28px; }
   .detection-toggle { display:flex; flex-direction:row; margin:0; color:var(--text); align-items:center; gap:7px; min-height:32px; font-size:12px; font-weight:600; cursor:pointer; }
   .detection-toggle input { width:16px; height:16px; margin:0; accent-color:var(--accent); }
@@ -116,15 +116,15 @@
   .detection-markers-toggle { display:flex; flex-direction:row; margin:0; align-items:center; gap:6px; min-height:28px; color:var(--muted); font-size:11px; cursor:pointer; }
   .detection-markers-toggle input { flex:0 0 auto; width:14px; height:14px; margin:0; accent-color:var(--accent); }
   .detection-help { position:static; flex:0 0 auto; }
-  .detection-help > button { display:grid; place-items:center; width:28px; height:28px; padding:0; border-color:transparent; border-radius:var(--button-round); background:transparent; color:var(--muted); font-size:12px; font-weight:700; cursor:pointer; }
+  .detection-help > button { display:grid; place-items:center; width:28px; height:28px; padding:0; border-color:transparent; border-radius:var(--preset-corner, var(--button-round)); background:transparent; color:var(--muted); font-size:12px; font-weight:700; cursor:pointer; }
   .detection-help > button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-  .detection-help-copy { position:absolute; z-index:4; top:calc(100% + 5px); right:0; width:min(260px, 100%); max-width:calc(100vw - 32px); box-sizing:border-box; padding:9px 11px; border:1px solid var(--line); border-radius:8px; background:var(--surface); box-shadow:0 8px 24px #0004; }
+  .detection-help-copy { position:absolute; z-index:4; top:calc(100% + 5px); right:0; width:min(260px, 100%); max-width:calc(100vw - 32px); box-sizing:border-box; padding:9px 11px; border:1px solid var(--line); border-radius:var(--preset-corner, 8px); background:var(--surface); box-shadow:0 8px 24px #0004; }
   .detection-help-copy p { margin:0; color:var(--muted); font-size:11px; line-height:1.45; }
   .detection-help-copy p + p { margin-top:6px; }
   .detection-status { margin:0; color:var(--muted); font-size:10px; line-height:1.35; }
   ol { display:grid; gap:2px; margin:0; padding:0; list-style:none; }
-  .detected-track { width:100%; min-width:0; display:grid; grid-template-columns:38px minmax(0,1fr) 28px; align-items:center; gap:6px; padding:4px 5px; border-radius:5px; }
-  .detected-track:hover { background:var(--surface-hover); }
+  .detected-track { width:100%; min-width:0; display:grid; grid-template-columns:38px minmax(0,1fr) 28px; align-items:center; gap:6px; padding:4px 5px; border-radius:var(--preset-corner, 5px); }
+  .detected-track:hover { background:var(--raised); }
   .detection-time { padding:0; border:0; background:transparent; color:var(--muted); font-size:10px; text-align:left; cursor:pointer; }
   .detection-time:hover { color:var(--accent); text-decoration:underline; }
   .detection-copy { display:grid; gap:2px; min-width:0; }

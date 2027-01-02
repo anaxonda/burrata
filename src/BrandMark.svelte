@@ -19,7 +19,7 @@
   .brand-mark { display: block; flex: none; width: var(--brand-mark-size, 30px); height: var(--brand-mark-size, 30px); }
   .presets-only, svg { display: none; }
   img, svg { width: 100%; height: 100%; }
-  img { display: block; object-fit: contain; border-radius: 7px; }
+  img { display: block; object-fit: contain; border-radius: var(--preset-corner, 7px); }
   svg { fill: none; stroke-width: 1.55; stroke-linejoin: round; }
   .pouch { fill: var(--mark-pouch, var(--surface)); stroke: var(--mark-outline, var(--accent)); }
   .leaf { fill: var(--mark-leaf, var(--surface)); stroke: var(--mark-leaf-edge, var(--accent)); }

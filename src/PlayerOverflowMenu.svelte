@@ -24,7 +24,7 @@
   const ICONS: Record<string, MenuIconName> = {
     shuffle: "shuffle", autoplayRadio: "radio", previous: "undo", repeat: "retry", waveform: "list-check", fullscreen: "window",
     heart: "heart", queue: "queue", lyrics: "note", info: "info", downloadHere: "download", previousBookmark: "bookmark", nextBookmark: "bookmark", addBookmark: "bookmark",
-    display: "invert", partyScreen: "device", translation: "swap",
+    display: "invert", partyScreen: "device", songRadio: "radio", liveVersions: "album", identifySong: "search", moreInfo: "info", openMpv: "external", showFile: "folder-open", downloadTrack: "download",
   };
   const groups = $derived<ActionGroup[]>([{
     id: "play", title: label,
@@ -62,7 +62,7 @@
 
 <style>
   .player-overflow { position:relative; flex:0 0 auto; }
-  .player-overflow-trigger { display:grid; place-items:center; min-width:36px; width:36px; height:36px; padding:0; border:0; border-radius:8px; background:transparent; color:var(--muted); font-size:20px; line-height:1; cursor:pointer; }
+  .player-overflow-trigger { display:grid; place-items:center; min-width:36px; width:36px; height:36px; padding:0; border:0; border-radius:var(--preset-corner, 8px); background:transparent; color:var(--muted); font-size:20px; line-height:1; cursor:pointer; }
   .player-overflow-trigger:hover, .player-overflow-trigger[aria-expanded="true"] { background:var(--raised); color:var(--accent); }
   .player-overflow-trigger:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   :global(.player-overflow-item[aria-pressed="true"]) { color:var(--accent); background:var(--raised); }

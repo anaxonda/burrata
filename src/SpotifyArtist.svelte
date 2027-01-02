@@ -396,7 +396,8 @@
       onChooseSources={sourceRequest ? chooseSources : undefined}
       onAddAlbumToPlaylist={onAddAlbumToPlaylist}
       onSaveAlbum={onSaveCompleteAlbum ? (items => void saveCompleteAlbum(items)) : undefined}
-      saveAlbumLabel="Save album"
+      saveAlbumLabel="Save to Library"
+      libraryRelease={{ provider: "spotify", id: album.id }}
       saving={librarySaveStatus?.kind === "saving"} {mobileListActions} {mobileBack}
       trackListProps={albumTrackListProps}
       filterValue={trackQuery} onFilterChange={value => { trackQuery = value; cancelRestore(); }}
@@ -416,7 +417,7 @@
 </section>
 
 <style>
-  .spotify-artist { height: 100%; min-height: 0; overflow: auto; padding: 1rem; display: flex; flex-direction: column; gap: .8rem; color: var(--text, #eee); background: var(--base, #17191c); border-radius: 12px; }
+  .spotify-artist { height: 100%; min-height: 0; overflow: auto; padding: 1rem; display: flex; flex-direction: column; gap: .8rem; color: var(--text, #eee); background: var(--base, #17191c); border-radius: var(--preset-corner, 12px); }
   .spotify-artist.album-view { padding-block-start: 0; }
   .spotify-artist > .notice, .spotify-artist > .error { margin: 0; }
   :global(.app-shell.phone) .spotify-artist { padding-inline: var(--phone-grid-inset, 8px); }

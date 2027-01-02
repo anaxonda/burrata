@@ -2,6 +2,7 @@
   /** The sleek 3 px seek line: played part in the cover accent, bookmark dots, knob on hover, click or tap to jump. Shared by the beat grid and the auto-hide mode. */
   import { onMount } from "svelte";
   import { pageVisibility } from "./lib/page-visibility.svelte";
+  import { isWebKitGtk } from "./lib/step-motion";
   import { FALLBACK_PALETTE, loadCoverPalette, type CoverPalette } from "./lib/cover-palette";
   let { playing = false, rate = 1, positionSec = 0, duration = 0, bookmarks = [], canSeek = true, accent: accentProp = "", tint: tintProp = "", coverUrl = null, loading = false, onSeek }: {
     playing?: boolean; rate?: number; positionSec?: number; duration?: number; bookmarks?: number[]; canSeek?: boolean; accent?: string; tint?: string; coverUrl?: string | null; /** Being prepared or buffering: a segment runs along the line until the sound starts. */ loading?: boolean; onSeek?: (seconds: number) => void;
@@ -22,7 +23,8 @@
   const stop = () => { running?.animation.cancel(); running = null; };
   $effect(() => {
     const at = f, speed = rate, total = duration, pixels = width * (globalThis.devicePixelRatio || 1);
-    if (!playing || pageVisibility.hidden || !fill?.animate || total <= 0 || at >= 1) { stop(); return; }
+    // WebKitGTK redraws the whole window 60x a second while it runs: there the line just follows the reports.
+    if (!playing || pageVisibility.hidden || isWebKitGtk() || !fill?.animate || total <= 0 || at >= 1) { stop(); return; }
     const key = `${total}|${speed}|${pixels}`;
     if (running?.key === key) {
       const elapsed = Number(running.animation.currentTime ?? 0);
@@ -53,13 +55,13 @@
 
 <style>
   .slim { position: relative; height: 16px; display: flex; align-items: center; cursor: pointer; touch-action: none; }
-  .track { position: relative; width: 100%; height: 3px; border-radius: 2px; background: color-mix(in srgb, currentColor 46%, transparent); }
-  .fill { position: absolute; inset: 0; border-radius: 2px; transform-origin: 0 50%; background: var(--sl-accent); will-change: transform; }
+  .track { position: relative; width: 100%; height: 3px; border-radius: var(--preset-corner, 2px); background: color-mix(in srgb, currentColor 46%, transparent); }
+  .fill { position: absolute; inset: 0; border-radius: var(--preset-corner, 2px); transform-origin: 0 50%; background: var(--sl-accent); will-change: transform; }
   .knob { position: absolute; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 3px color-mix(in srgb, var(--sl-accent) 35%, transparent), 0 1px 4px rgba(0,0,0,.4); opacity: 0; transition: opacity .15s; pointer-events: none; }
   .slim:hover .knob { opacity: 1; }
   .bm { position: absolute; top: 50%; width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px; border-radius: 50%; background: var(--sl-accent); box-shadow: 0 0 0 1.5px rgba(255,255,255,.85); }
-  .slim-loading { position: absolute; inset: 0; overflow: hidden; border-radius: 2px; pointer-events: none; animation: slim-load-in .2s ease .15s backwards; }
-  .slim-loading i { position: absolute; inset: 0 auto 0 0; width: 32%; border-radius: 2px; background: currentColor; animation: slim-load 1.4s ease-in-out infinite; }
+  .slim-loading { position: absolute; inset: 0; overflow: hidden; border-radius: var(--preset-corner, 2px); pointer-events: none; animation: slim-load-in .2s ease .15s backwards; }
+  .slim-loading i { position: absolute; inset: 0 auto 0 0; width: 32%; border-radius: var(--preset-corner, 2px); background: currentColor; animation: slim-load 1.4s ease-in-out infinite; }
   @keyframes slim-load-in { from { opacity: 0; } }
   @keyframes slim-load { from { transform: translateX(-100%); } to { transform: translateX(313%); } }
   @keyframes slim-load-calm { from { opacity: .35; } to { opacity: .9; } }

@@ -26,8 +26,10 @@
   import { directStationLogo, resolveStationLogo, type StationLogoLookup } from "./lib/radio-station-art";
   import { isPhone } from "./lib/phone.svelte";
   import { radioSecondary } from "./lib/phone-list";
-  import ActionSheet from "./ActionSheet.svelte";
-  import { buildActionGroups } from "./lib/track-actions";
+  import PlaylistMenu from "./PlaylistMenu.svelte";
+  import MenuIcon from "./MenuIcon.svelte";
+  import type { StationActions } from "./lib/station-menu";
+  import { isRemoved, removeWithUndo } from "./lib/undo-removal.svelte";
   import { identifiedAgoLabel, showLastIdentification } from "./lib/radio-identification-age";
   import { filterTracks, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
 
@@ -57,7 +59,7 @@
 
   let {
       directory, ownerDiscovery, discoveryTabs, mobileBack, mobileOptions, onExploreStationPlace, onPlayStation, onPausePlayback, onArtist, playingStationId = "", playOnStationClick = false, onNowPlaying, selectedStationId: requestedStationId = "", onStationsChanged, stationNames={}, savedStations,
-    onPlayTrack, onDownloadTrack, onFavoriteTrack, onQueueTracks, onAddTrackToPlaylist, onAddSelectedToPlaylist, onTrackContext, onInfoTrack, onTrackAlbum, onOpenHistory, onIdentifyPlayingStation, identifyingPlayingStation = false, currentStationMetadata, playingTrack, bufferingTrack, playingTrackId = "", bufferingTrackId = "", paused = false, favoriteTrackIds = [],
+    onPlayTrack, onDownloadTrack, onFavoriteTrack, onQueueTracks, onAddTrackToPlaylist, onAddSelectedToPlaylist, onTrackContext, onInfoTrack, onTrackAlbum, stationActions, editStationUrlId = "", onStationUrlEditOpened, onOpenHistory, onIdentifyPlayingStation, identifyingPlayingStation = false, currentStationMetadata, playingTrack, bufferingTrack, playingTrackId = "", bufferingTrackId = "", paused = false, favoriteTrackIds = [],
   }:
     { onPlayStation: (station: RadioStation) => void; onPausePlayback?: () => void; onArtist: (track: Track) => void; playingStationId?: string; playOnStationClick?: boolean; onNowPlaying?: (station: RadioStation, track: RadioTrackMetadata | null) => void; selectedStationId?: string; onStationsChanged?: (stations: RadioStation[]) => void;stationNames?:Record<string,string>; savedStations?:RadioStation[];
       onPlayTrack?: (track: Track, tracks: Track[], index: number) => void | Promise<void>; onDownloadTrack?: (track: Track) => void | Promise<void>; onFavoriteTrack?: (track: Track) => void | Promise<void>;
@@ -65,6 +67,9 @@
       onAddSelectedToPlaylist?: (tracks: Track[]) => void | Promise<void>;
       onInfoTrack?: (track: Track) => void | Promise<void>;
       onTrackAlbum?: (track: Track) => void | Promise<void>;
+      /** The app's station menu actions, shared with the sidebar and the library list. */
+      stationActions?: (station: RadioStation) => StationActions;
+      editStationUrlId?: string; onStationUrlEditOpened?: () => void;
       onOpenHistory?: (stationId: string) => void;
       onIdentifyPlayingStation?: () => Promise<void>; identifyingPlayingStation?: boolean; currentStationMetadata?: RadioTrackMetadata | null;
       playingTrack?: Track | null; bufferingTrack?: Track | null;
@@ -335,7 +340,30 @@
   const displayedNowPlaying = $derived(currentAudioMetadata ?? (directory ? null : metadata?.nowPlaying ?? recentLastIdentified));
   const showingLastIdentified = $derived(!currentAudioMetadata && !metadata?.nowPlaying && Boolean(displayedNowPlaying));
   const lastIdentifiedAge = $derived(showingLastIdentified ? identifiedAgoLabel(displayedNowPlaying?.observedAt, identificationClock) : "");
-  let stationMoreMenu = $state<{ x: number; y: number } | null>(null);
+  let stationMoreMenu = $state<{ x: number; y: number; rect?: DOMRect | null; station: RadioStation } | null>(null);
+  function openStationUrlEdit(station: RadioStation) {
+    if (selectedStationId !== station.id) chooseStation(station);
+    editedStationUrl = station.streamUrl; editStreamOpen = true; alternateStreamResults = []; stationActionError = ""; stationActionStatus = "";
+  }
+  $effect(() => {
+    const station = selectedStation;
+    if (!editStationUrlId || station?.id !== editStationUrlId) return;
+    untrack(() => { openStationUrlEdit(station); onStationUrlEditOpened?.(); });
+  });
+  function menuActions(station: RadioStation): StationActions {
+    const shared = stationActions?.(station);
+    const editing = editStreamOpen && selectedStationId === station.id;
+    return {
+      play: () => onPlayStation(station),
+      ...shared,
+      open: selectedStationId === station.id ? undefined : () => void chooseStation(station),
+      identify: !directory && playingStationId === station.id && selectedStationId === station.id ? () => void identifyCurrentSong(station.id) : shared?.identify,
+      identifying: recognizing || identifyingPlayingStation,
+      editUrl: directory ? undefined : () => { if (editing) cancelStationUrlEdit(); else openStationUrlEdit(station); },
+      editingUrl: editing,
+      remove: shared ? shared.remove : directory || !removable(station) ? undefined : () => removeWithUndo({ key: `station:${station.id}`, message: `Removed station “${station.name}”.`, name: `station “${station.name}”`, approval: { tools: ["remove_radio_station"], target: station.id }, commit: () => removeStation(station) }),
+    };
+  }
   const visibleHistory = $derived.by(() => {
     const query = searchFold(historyQuery.trim());
     return currentHistory
@@ -725,15 +753,13 @@
   }
   async function removeStation(station: RadioStation) {
     stationActionError = "";
-    try {
-      stations = await call<RadioStation[]>("remove_radio_station", { stationId: station.id });
-      onStationsChanged?.(stations);
-      if (activeStationId === station.id) {
-        activeStationId = stations[0]?.id ?? "";
-        metadata = null;
-        if (activeStationId && activeStationId === playingStationId) void fetchMetadata(activeStationId);
-      }
-    } catch (failure) { stationActionError = String(failure); }
+    stations = await call<RadioStation[]>("remove_radio_station", { stationId: station.id });
+    onStationsChanged?.(stations);
+    if (activeStationId === station.id) {
+      activeStationId = stations[0]?.id ?? "";
+      metadata = null;
+      if (activeStationId && activeStationId === playingStationId) void fetchMetadata(activeStationId);
+    }
   }
   const stationPlace = $derived(onExploreStationPlace ? stationPlaceLink(selectedStation) : undefined);
   onMount(() => {
@@ -743,6 +769,7 @@
   });
 </script>
 
+{#snippet discoverButton()}<button type="button" class="discover-stations" aria-label="Discover stations" title="Discover stations" onclick={() => ownerDiscovery?.onShow(true)}>{mobileBack ? "Discover" : "Discover stations"}</button>{/snippet}
 <section bind:this={pageElement} class="radio-page" class:directory={browsingDirectory} aria-label="Radio">
   <header class="page-heading" class:station-hero={Boolean(mobileBack && selectedStation)}>
     {#if mobileBack && selectedStation}<div class="hero-back">{@render mobileBack()}</div>{/if}
@@ -756,34 +783,28 @@
     {/if}
     <div class="station-copy">
       {#if !browsingDirectory}<p class="eyebrow">LIVE RADIO</p>{/if}
-      <h1>{selectedStation?.name ?? "Radio"}</h1>
+      <h1>{selectedStation?.name ?? (ownerDiscovery?.show ? "Discover stations" : "Radio")}</h1>
       {#if !browsingDirectory}
         <p>{selectedStation?.description || (selectedStation?.country ? `Live internet radio from ${selectedStation.country}.` : "Live internet radio stream.")}</p>
       {/if}
-    </div>{#if mobileOptions}<span class="station-page-options">{@render mobileOptions()}</span>{/if}</div>
-    {#if selectedStationWebsite || stationPlace}
+    </div>{#if mobileBack && ownerDiscovery && !ownerDiscovery.show && !selectedStation}{@render discoverButton()}{/if}{#if mobileOptions}<span class="station-page-options">{@render mobileOptions()}</span>{/if}</div>
+    {#if selectedStationWebsite || stationPlace || (!mobileBack && ownerDiscovery && !ownerDiscovery.show)}
       <div class="heading-actions">
+        {#if !mobileBack && ownerDiscovery && !ownerDiscovery.show}{@render discoverButton()}{/if}
         {#if selectedStationWebsite}<a href={selectedStationWebsite} target="_blank" rel="noreferrer">Station website ↗︎</a>{/if}
         {#if stationPlace}<button type="button" class="station-place-link" aria-label={`Explore artists here · ${stationPlace.name}`} onclick={() => onExploreStationPlace?.(stationPlace.entry)}>Explore artists here</button>{/if}
       </div>
     {/if}
   </header>
   {@render discoveryTabs?.()}
-  {#if ownerDiscovery && (!ownerDiscovery.show || !selectedStation)}
-    <div class="radio-directory-options" role="group" aria-label="Your stations and directory">
-      <button type="button" aria-pressed={!ownerDiscovery.show} onclick={() => ownerDiscovery?.onShow(false)}>Saved stations</button>
-      <button type="button" aria-pressed={ownerDiscovery.show} onclick={() => ownerDiscovery?.onShow(true)}>Discover stations</button>
-    </div>
-  {/if}
   {#if !directory && loadingStations && !stations.length}<p role="status">Loading stations…</p>{/if}
   {#snippet stationCards(shown: RadioStation[])}<nav class="stations" aria-label="Radio stations" style:--grid-card-min={`${gridCardPrefs.minWidth}px`}>
-    {#each shown as station (station.id)}
-      <EntityCard class="station-card" layout={isPhone() ? "list" : "grid"} title={station.name} subtitle={station.country || ""} icon="♫"
+    {#each shown.filter(station => !isRemoved(`station:${station.id}`)) as station (station.id)}
+      <EntityCard kind="radio" class="station-card" layout={isPhone() ? "list" : "grid"} title={station.name} subtitle={station.country || ""} icon="♫"
         meta={[station.codec, (station.bitrateKbps ?? station.bitrate) ? `${station.bitrateKbps ?? station.bitrate} kbps` : ""].filter(Boolean).join(" · ") || (playingStationId === station.id ? "Playing" : "Live stream")}
-        active={(directory ? playingStationId : selectedStationId) === station.id} onOpen={() => void chooseStation(station)} onPlay={isPhone() ? undefined : () => playFromCard(station)} playLabel={`Play ${station.name}`}>
+        active={(directory ? playingStationId : selectedStationId) === station.id} menuLabel={`More actions for ${station.name}`} onmenu={point => stationMoreMenu = { ...point, station }} onOpen={() => void chooseStation(station)} onPlay={isPhone() ? undefined : () => playFromCard(station)} playLabel={`Play ${station.name}`}>
         {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl || station.favicon} name={station.name} lookup={logoLookup} />{/snippet}
       </EntityCard>
-      {#if !directory && removable(station)}<button class="danger" aria-label={`Remove ${station.name}`} onclick={() => void removeStation(station)}>Remove</button>{/if}
     {/each}
   </nav>{/snippet}
   {#snippet directoryRows(shown: RadioStationSearchResult[], selection: StationDirectorySelection, owner: boolean)}
@@ -812,7 +833,7 @@
             {#if owner && !saved}
               <button type="button" disabled={Boolean(savingDirectoryStation)} aria-label={`Save ${station.name}`} title="Save station"
                 onclick={() => void saveDirectoryStation(station)}><span aria-hidden="true">{savingDirectoryStation === station.id ? "…" : "+"}</span></button>
-            {:else if saved}<span class="saved-station-label">Saved</span>{/if}
+            {:else if saved}<span class="saved-station-label">Saved</span><button type="button" aria-haspopup="dialog" aria-label={`More actions for ${station.name}`} title="More actions" onclick={event => { const rect = event.currentTarget.getBoundingClientRect(); stationMoreMenu = { x: rect.right, y: rect.bottom, rect, station: stations.find(row => row.id === station.id) ?? station }; }}><MenuIcon name="more" /></button>{:else if !owner}<button type="button" aria-haspopup="dialog" aria-label={`More actions for ${station.name}`} title="More actions" onclick={event => { const rect = event.currentTarget.getBoundingClientRect(); stationMoreMenu = { x: rect.right, y: rect.bottom, rect, station }; }}><MenuIcon name="more" /></button>{/if}
           </div>
         </li>
       {/each}
@@ -822,12 +843,10 @@
     {#if directory?.shared?.status === "loading"}
       <p class="radio-empty" role="status">Loading shared stations…</p>
     {:else if directory?.shared?.status === "failed"}
-      <div class="shared-radio-status">
-        <p class="radio-empty" role="status">Could not load shared stations.</p>
-        <button type="button" class="secondary" aria-label="Retry loading shared stations" onclick={directory.shared.retry}>Try again</button>
-      </div>
+      <PageError message="Could not load shared stations." onRetry={directory.shared.retry} />
     {/if}
   {/snippet}
+  {#if stationMoreMenu}{@const menu = stationMoreMenu}<PlaylistMenu kind="radio station" name={menu.station.name} anchor={menu} anchorRect={menu.rect} stationActions={menuActions(menu.station)} onClose={() => stationMoreMenu = null} />{/if}
   {#if directory}
     {#if !selectedStation}
       {@const shared = stations.filter(s => s.id.startsWith("shared:"))}
@@ -835,13 +854,13 @@
       {#if directory.favorites}
         <div class="radio-directory-options" role="group" aria-label="Radio station views">
           <button type="button" aria-pressed={!directory.favorites.show} onclick={() => directory?.favorites?.onShow(false)}>Browse stations</button>
-          <button type="button" aria-pressed={directory.favorites.show} onclick={() => directory?.favorites?.onShow(true)}>Radio favorites</button>
+          <button type="button" aria-pressed={directory.favorites.show} onclick={() => directory?.favorites?.onShow(true)}>Saved stations</button>
         </div>
       {/if}
       {#if directory.favorites?.show}
         {#if directory.favorites.stations.length}
           {@render stationCards(directory.favorites.stations)}
-        {:else if !sharedPending}<p class="radio-empty" role="status">No favorite stations available. Open a station to add it to Radio favorites.</p>{/if}
+        {:else if !sharedPending}<p class="radio-empty" role="status">No saved stations yet. Open a station to save it.</p>{/if}
         {@render sharedStationStatus()}
       {:else}
         {#if directory.canSearch !== false}
@@ -900,21 +919,14 @@
       {#if selectedStation.country || selectedStation.tags?.length || selectedStation.codec || selectedStation.bitrateKbps || selectedStation.bitrate || selectedStation.language}
         <p class="station-details">{[selectedStation.country, selectedStation.language, stationTags(selectedStation).join(" · "), selectedStation.codec, (selectedStation.bitrateKbps ?? selectedStation.bitrate) ? `${selectedStation.bitrateKbps ?? selectedStation.bitrate} kbps` : ""].filter(Boolean).join(" · ")}</p>
       {/if}
-      <CollectionActions class="station-actions" name={selectedStation.name} playTitle="Play station" onPlay={() => onPlayStation(selectedStation)} onPause={playingStationId === selectedStation.id ? onPausePlayback : undefined} moreLabel={`More actions for ${selectedStation.name}`} onMore={directory ? undefined : (button) => { const rect = button.getBoundingClientRect(); stationMoreMenu = stationMoreMenu ? null : { x: rect.left, y: rect.bottom + 4 }; }} />
+      <CollectionActions class="station-actions" name={selectedStation.name} playTitle="Play station" onPlay={() => onPlayStation(selectedStation)} onPause={playingStationId === selectedStation.id ? onPausePlayback : undefined} moreLabel={`More actions for ${selectedStation.name}`} onMore={(button) => { const rect = button.getBoundingClientRect(); stationMoreMenu = stationMoreMenu ? null : { x: rect.left, y: rect.bottom + 4, station: selectedStation }; }} />
       {#if directory?.favorites}
         {@const station = selectedStation}
         {@const saved = directory.favorites.stations.some(favorite => favorite.id === station.id)}
-        <button type="button" class="station-favorite" aria-pressed={saved} aria-label={saved ? `Remove ${station.name} from Radio favorites` : `Add ${station.name} to Radio favorites`} onclick={() => directory?.favorites?.onToggle(station)}>
-          <HeartIcon filled={saved} />{saved ? "Favorited station" : "Favorite station"}
+        <button type="button" class="station-favorite" aria-pressed={saved} aria-label={saved ? `Remove ${station.name} from saved stations` : `Save ${station.name}`} onclick={() => directory?.favorites?.onToggle(station)}>
+          <MenuIcon name={saved ? "check" : "plus"} />{saved ? "Saved station" : "Save station"}
         </button>
       {/if}
-      {#if stationMoreMenu}{@const station = selectedStation}<ActionSheet class="station-more-menu" label={`Actions for ${station.name}`} title={station.name} anchor={stationMoreMenu} closeLabel="Close station actions" onClose={() => stationMoreMenu = null}
-        groups={buildActionGroups("station", {
-          play: () => onPlayStation(station),
-          identify: playingStationId === station.id ? { run: () => void identifyCurrentSong(station.id), disabled: recognizing || identifyingPlayingStation } : undefined,
-          editUrl: { label: editStreamOpen ? "Cancel URL edit" : "Edit stream URL", run: () => { if (editStreamOpen) cancelStationUrlEdit(); else { editedStationUrl = station.streamUrl; editStreamOpen = true; alternateStreamResults = []; } stationActionError = ""; stationActionStatus = ""; } },
-          remove: removable(station) ? { ariaLabel: `Remove ${station.name}`, run: () => void removeStation(station) } : undefined,
-        })} />{/if}
       {#if editStreamOpen}<form class="edit-station-url" onsubmit={(event) => { event.preventDefault(); void saveStationStreamUrl(); }}><label for="radio-stream-url">Stream URL</label><input id="radio-stream-url" aria-label="Edit stream URL" type="url" disabled={editStreamSaving} bind:value={editedStationUrl} maxlength="2048" required /><button type="button" disabled={alternateStreamSearching || editStreamSaving} onclick={() => void searchAlternateStreams()}>{alternateStreamSearching ? "Searching…" : "Find alternate streams"}</button>{#if alternateStreamResults.length}<ul aria-label="Alternate streams" class="search-results">{#each alternateStreamResults as candidate (candidate.id)}<li><div><strong>{candidate.name}</strong><small>{[candidate.country, candidate.codec, (candidate.bitrateKbps ?? candidate.bitrate) ? `${candidate.bitrateKbps ?? candidate.bitrate} kbps` : "Reported stream details"].filter(Boolean).join(" · ")}</small></div><button type="button" onclick={() => { editedStationUrl = candidate.streamUrl; }}>{"Use URL"}</button></li>{/each}</ul>{:else if !alternateStreamSearching}<small>Search directory matches by station name. Check the stream before saving; reported codec and bitrate may vary.</small>{/if}<button class="primary" disabled={editStreamSaving || !editedStationUrl.trim()}>{editStreamSaving ? "Saving…" : "Save stream URL"}</button><button type="button" class="remove-station" disabled={editStreamSaving} onclick={cancelStationUrlEdit}>Cancel URL edit</button><small>The new stream will be used the next time you play this station.</small></form>{/if}
       {#if stationActionStatus}<p role="status">{stationActionStatus}</p>{/if}
       {#if stationActionError}<PageError message={stationActionError} />{/if}
@@ -930,7 +942,7 @@
           {/key}
           <div class="radio-track-copy">
             {#if !directory && onFavoriteTrack}
-              <button class="icon-button radio-heart" aria-label={liked ? `Remove ${item.title} from favorites` : `Add ${item.title} to favorites`} aria-pressed={liked} onclick={() => favoriteHistoryTrack(song, item)}><HeartIcon filled={liked} /></button>
+              <button class="icon-button radio-heart" aria-label={liked ? `Remove ${item.title} from Liked Songs` : `Add ${item.title} to Liked Songs`} aria-pressed={liked} onclick={() => favoriteHistoryTrack(song, item)}><HeartIcon filled={liked} /></button>
             {/if}
             <h2>{item.title}</h2><button class="artist-link" aria-label={`Search artist information for ${item.artist}`} onclick={() => openArtistForMetadata(item)}>{item.artist}</button>{#if item.album}<p>{item.album}{item.year ? ` · ${item.year}` : ""}</p>{/if}</div>
         </div>
@@ -973,7 +985,7 @@
   .directory-result { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 3px; border-block-end: 1px solid var(--line); border-inline-start: 2px solid transparent; }
   .directory-result.active { background: var(--raised); border-inline-start-color: var(--accent); }
   .station-result-info { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; min-height: 44px; border: 0; padding: 4px; background: transparent; text-align: start; }
-  .station-result-logo { display: grid; place-items: center; flex: 0 0 28px; height: 28px; border-radius: var(--button-radius, 5px); background: var(--raised); overflow: hidden; }
+  .station-result-logo { display: grid; place-items: center; flex: 0 0 28px; height: 28px; border-radius: var(--preset-corner, var(--button-radius, 5px)); background: var(--raised); overflow: hidden; }
   .station-result-logo :global(img) { width: 100%; height: 100%; object-fit: contain; }
   .station-result-copy { display: grid; gap: 2px; overflow: hidden; }
   .station-result-copy strong, .station-result-copy small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -995,8 +1007,6 @@
   .directory > .page-heading { padding: 0; margin-block-end: 12px; }
   .directory .radio-directory-options { margin-block-end: 12px; }
   .shared-radio-stations { margin-block-start: 16px; }
-  .shared-radio-status { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-  .shared-radio-status button { min-height: 44px; }
   .shared-radio-stations h2 { margin: 0 0 8px; font-size: 15px; }
   .radio-page:not(.directory) { padding-block-start: 0; }
   .radio-page:not(.directory) > .page-heading:not(.station-hero) { padding-block-start: var(--radio-inset); }

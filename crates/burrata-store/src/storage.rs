@@ -3986,6 +3986,7 @@ impl Store {
                     | "itunes"
                     | "deezer"
                     | "musicbrainz"
+                    | "relisten"
             )
         {
             return Ok(None);
@@ -4027,6 +4028,18 @@ impl Store {
                     u.to_string()
                 })
                 .unwrap_or_default(),
+            // The public concert page and the tape chosen on it.
+            "relisten" => url::Url::parse(&url)
+                .ok()
+                .filter(|u| {
+                    u.scheme() == "https"
+                        && u.username().is_empty()
+                        && u.password().is_none()
+                        && u.port().is_none()
+                        && u.host_str() == Some("relisten.net")
+                })
+                .map(String::from)
+                .unwrap_or_default(),
             _ => String::new(),
         };
         // Older imports can carry field-level overrides directly in a listing.
@@ -4046,6 +4059,7 @@ impl Store {
             title: text("title").unwrap_or_default(),
             artist: text("artist").unwrap_or_default(),
             album: text("album"),
+            version: text("version").filter(|_| provider == "relisten"),
             duration_seconds: metadata["durationSeconds"]
                 .as_f64()
                 .filter(|_| public("durationSeconds")),
@@ -6869,6 +6883,90 @@ impl Store {
             .into_iter()
             .filter(|id| !excluded.contains(id))
             .collect())
+    }
+
+    /// The listing ids in the playlists the user created, each once, in the
+    /// order `list_tracks` gives them. Ids only: nothing is loaded.
+    pub fn user_playlist_track_ids(&self) -> Result<Vec<String>> {
+        Ok(self
+            .user_playlist_entries()?
+            .into_iter()
+            .map(|(_, id)| id)
+            .collect())
+    }
+
+    fn user_playlist_entries(&self) -> Result<Vec<(String, String)>> {
+        let playlists = self.user_created_playlist_ids()?;
+        let conn = self.lock_read_connection()?;
+        let mut ordered = conn
+            .prepare(
+                "SELECT EXISTS(SELECT 1 FROM playlist_ordered_collections WHERE collection_id=?1)",
+            )
+            .map_err(err)?;
+        let mut entries = conn
+            .prepare("SELECT l.id FROM playlist_ordered_entries e JOIN catalog_listings l ON l.id=e.listing_id WHERE e.collection_id=?1 ORDER BY e.position")
+            .map_err(err)?;
+        let mut members = conn
+            .prepare("SELECT l.id FROM catalog_listings l JOIN collection_members m ON l.recording_id=m.recording_id WHERE m.collection_id=?1 AND l.id=l.recording_id ORDER BY m.position,l.rowid")
+            .map_err(err)?;
+        let mut seen = std::collections::HashSet::new();
+        let mut ids = Vec::new();
+        for playlist in playlists {
+            let statement = if ordered
+                .query_row([&playlist], |row| row.get::<_, bool>(0))
+                .map_err(err)?
+            {
+                &mut entries
+            } else {
+                &mut members
+            };
+            let rows = statement
+                .query_map([&playlist], |row| row.get::<_, String>(0))
+                .map_err(err)?;
+            for id in rows {
+                let id = id.map_err(err)?;
+                if seen.insert(id.clone()) {
+                    ids.push((playlist.clone(), id));
+                }
+            }
+        }
+        Ok(ids)
+    }
+
+    /// One pass over the user's playlist songs: which playlist each was found
+    /// in and its id, in playlist order, each song once. Built once per pass.
+    pub fn user_playlist_pass(&self) -> Result<std::collections::VecDeque<(String, String)>> {
+        Ok(self.user_playlist_entries()?.into_iter().collect())
+    }
+
+    /// Takes songs off the pass until `wanted` accepts one: one indexed check
+    /// and one song loaded per step. Songs since removed are passed over.
+    pub fn next_user_playlist_track(
+        &self,
+        pass: &mut std::collections::VecDeque<(String, String)>,
+        mut wanted: impl FnMut(&Track) -> bool,
+    ) -> Result<Option<Track>> {
+        while let Some((playlist, id)) = pass.pop_front() {
+            let listed: bool = self
+                .lock_read_connection()?
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM collections c WHERE c.id=?1 AND c.deleted_at IS NULL AND (
+                        EXISTS(SELECT 1 FROM playlist_ordered_entries e WHERE e.collection_id=c.id AND e.listing_id=?2)
+                        OR EXISTS(SELECT 1 FROM collection_members m JOIN catalog_listings l ON l.recording_id=m.recording_id WHERE m.collection_id=c.id AND l.id=?2)))",
+                    [&playlist, &id],
+                    |row| row.get(0),
+                )
+                .map_err(err)?;
+            if !listed {
+                continue;
+            }
+            if let Some(track) = self.get_track(&id)? {
+                if wanted(&track) {
+                    return Ok(Some(track));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// Fill only empty fields of one saved listing from a verified exact
@@ -10679,6 +10777,28 @@ impl Store {
         rows.map(|row| hydrate_asset(self.hooks.as_ref(), &conn, decode(row.map_err(err)?)?))
             .collect()
     }
+    /// The stored content hash of each of these files that still exists.
+    pub fn asset_hashes(
+        &self,
+        asset_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, String>> {
+        let conn = self.lock_connection()?;
+        let mut stmt = conn
+            .prepare("SELECT hash FROM local_assets WHERE id=?1")
+            .map_err(err)?;
+        let mut hashes = std::collections::HashMap::new();
+        for id in asset_ids {
+            if let Some(hash) = stmt
+                .query_row([id], |row| row.get(0))
+                .optional()
+                .map_err(err)?
+            {
+                hashes.insert(id.clone(), hash);
+            }
+        }
+        Ok(hashes)
+    }
+
     pub fn list_assets_by_ids(&self, asset_ids: &[String]) -> Result<Vec<LocalAsset>> {
         if asset_ids.len() > 200 {
             return Err("At most 200 asset IDs may be queried at once".into());
@@ -13903,6 +14023,9 @@ fn upsert_track(conn: &Connection, track: &Track, promote: bool) -> Result<()> {
             &old,
             &mut metadata,
         );
+        if track.provider == "relisten" {
+            keep_tape_lock(&old, &mut metadata);
+        }
         if let (Some(new), Some(old)) = (metadata.as_object_mut(), old.as_object()) {
             if old.get("dateAdded").is_some_and(|v| !v.is_null()) {
                 new.insert("dateAdded".into(), old["dateAdded"].clone());
@@ -13945,6 +14068,29 @@ fn upsert_track(conn: &Connection, track: &Track, promote: bool) -> Result<()> {
         promote_track(conn, &track.id)?;
     }
     Ok(())
+}
+
+/// A concert song stays tied to its tape when an edit or another device sends it back
+/// without the marks that say so.
+fn keep_tape_lock(old: &serde_json::Value, new: &mut serde_json::Value) {
+    let Some(old) = old["provenance"].as_object() else {
+        return;
+    };
+    if !new["provenance"].is_object() {
+        new["provenance"] = serde_json::json!({});
+    }
+    for key in [
+        "explicitSourceLock",
+        "playbackMode",
+        "concert",
+        "downloadable",
+    ] {
+        if new["provenance"][key].is_null() {
+            if let Some(value) = old.get(key) {
+                new["provenance"][key] = value.clone();
+            }
+        }
+    }
 }
 
 fn known_provenance_count(
@@ -28844,3 +28990,70 @@ pub struct AnalysisCacheUsage {
     pub evictable_bytes: u64,
     pub protected_bytes: u64,
 }
+
+#[cfg(test)]
+mod user_playlist_track_tests {
+    use super::*;
+
+    #[test]
+    fn the_first_wanted_playlist_song_is_found_loading_one_at_a_time() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open_for_test(&directory.path().join("library.sqlite")).unwrap();
+        let song = |id: &str| Track {
+            id: format!("manual:{id}"),
+            provider: "manual".into(),
+            provider_id: id.into(),
+            title: id.into(),
+            artist: "Fixture".into(),
+            ..Default::default()
+        };
+        // Playlists go by name; a song in two of them counts once.
+        let later = store.create_collection("B later").unwrap();
+        store
+            .add_to_collection(&later.id, &[song("three"), song("one")])
+            .unwrap();
+        let first = store.create_collection("A first").unwrap();
+        store
+            .add_to_collection(&first.id, &[song("one"), song("two")])
+            .unwrap();
+        let gone = store.create_collection("C deleted").unwrap();
+        store.add_to_collection(&gone.id, &[song("four")]).unwrap();
+        store.delete_collection(&gone.id).unwrap();
+
+        let ids = store.user_playlist_track_ids().unwrap();
+        let listed: Vec<String> = [&first.id, &later.id]
+            .iter()
+            .flat_map(|id| store.list_tracks("collection", Some(id)).unwrap())
+            .map(|track| track.id)
+            .fold(Vec::new(), |mut out, id| {
+                if !out.contains(&id) {
+                    out.push(id);
+                }
+                out
+            });
+        assert_eq!(ids, listed);
+
+        let mut pass = store.user_playlist_pass().unwrap();
+        let _ = history_counts::take();
+        let found = store
+            .next_user_playlist_track(&mut pass, |track| track.title == "two")
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.title, "two");
+        assert_eq!(history_counts::take().0, 2, "nothing past it is loaded");
+        assert_eq!(pass.len(), 1, "refused songs are not looked at again");
+
+        // A song taken off its playlist during the pass is left alone.
+        store
+            .remove_from_collection(&later.id, &["manual:three".into()])
+            .unwrap();
+        assert!(store
+            .next_user_playlist_track(&mut pass, |_| true)
+            .unwrap()
+            .is_none());
+    }
+}
+
+#[cfg(test)]
+#[path = "storage_read_cost_tests.rs"]
+mod read_cost_tests;

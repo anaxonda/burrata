@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { sectionKind } from "./lib/print-theme";
   import { parseReleaseWindow, releaseMatches } from "./lib/release-window";
   import { getScrollTop, setScrollTop } from "./lib/page-scroll";
   import EmptyState from "./EmptyState.svelte";
@@ -14,7 +15,7 @@
   import SearchMoreMenu from "./SearchMoreMenu.svelte";
   import { fromLegacy, toLegacy, trackListSpec } from "./lib/list-filter-bridge";
   import { defaultState, describe, durationRange, loadState, saveState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
-  import type { ActionEntry, ActionGroup } from "./lib/track-actions";
+  import { buildActionGroups, type ActionEntry, type ActionGroup, type ItemType } from "./lib/track-actions";
   import type { MenuIconName } from "./lib/menu-icon";
   import { observeHeight } from "./lib/observe-height";
   import SelectionBar from "./SelectionBar.svelte";
@@ -47,7 +48,7 @@
   import { isLinkedAudioSearchCandidate } from "./lib/preview-source";
   import ArtworkImage from "./ArtworkImage.svelte";
   import TrackList from "./TrackList.svelte";
-  import ActionMenu from "./ActionMenu.svelte";
+  import ActionSheet from "./ActionSheet.svelte";
   import MenuIcon from "./MenuIcon.svelte";
   import VirtualResults from "./VirtualResults.svelte";
   import { boundedDescription } from "./lib/youtube-description";
@@ -156,6 +157,20 @@
   function hasSourceMenu(row: SearchRow) {
     return Boolean(row.url || (row.kind === "album" && onSearchAlbumYouTube)
       || (mergedGroupByRow.get(identity(row))?.items.length ?? 0) > 1);
+  }
+  /** The shared menu of the item's kind, so a result offers what the same item offers elsewhere. */
+  function resultMenuGroups(row: SearchRow): ActionGroup[] {
+    const alternatives = mergedGroupByRow.get(identity(row))?.items ?? [];
+    const release = row.kind === "album" ? rowAlbum(row) : null;
+    const type: ItemType = row.track ? "track" : row.kind === "album" ? "album" : row.kind === "playlist" ? "playlist" : "artist";
+    const url = row.url;
+    return buildActionGroups(type, {
+      open: !row.track && nonTrackAction(row) ? () => openNonTrackResult(row) : undefined,
+      source: url ? { run: () => { window.open(url, "_blank", "noopener,noreferrer"); }, label: type === "album" ? "Open album source" : type === "playlist" ? "Open original" : "Open on source", className: "source-link" } : undefined,
+      download: release && onDownloadAlbum && alternatives.length < 2 ? () => void onDownloadAlbum?.(release) : undefined,
+      soulseek: release && onSearchAlbumSoulseek ? () => onSearchAlbumSoulseek?.(release) : undefined,
+      searchYouTube: row.kind === "album" && onSearchAlbumYouTube ? () => onSearchAlbumYouTube?.(row.title, release?.credits.map(credit => credit.name).join(" ") || row.subtitle) : undefined,
+    }, { hideDisabled: true });
   }
   function openAlbumSourceMenu(row: SearchRow, event: (MouseEvent | KeyboardEvent) & { currentTarget: HTMLElement }) {
     if (guest) return;
@@ -824,12 +839,14 @@
     : selectedSourceNames[0]);
   function portalSourcePicker(node: HTMLDivElement) {
     const theme = sourceButton && getComputedStyle(sourceButton);
-    for (const property of ["--line", "--surface", "--raised", "--base", "--text", "--muted", "--accent", "--accent-ink",
+    for (const property of ["--line", "--edge", "--preset-corner", "--surface", "--raised", "--base", "--text", "--muted", "--accent", "--accent-ink",
       "--button-min-height", "--button-radius", "--button-fill", "--button-edge", "--button-hover", "--button-down"]) {
       const value = theme?.getPropertyValue(property);
       if (value) node.style.setProperty(property, value);
     }
     if (theme?.colorScheme) node.style.colorScheme = theme.colorScheme;
+    // outside the app shell, so the chosen font is carried over too
+    if (theme) node.style.fontFamily = theme.fontFamily;
     document.body.appendChild(node);
     const dismissOnScroll = (event: Event) => {
       if (!(event.target instanceof Node && node.contains(event.target))) closeSourcePicker();
@@ -2840,7 +2857,7 @@
                     </section>{/each}
                   </div>{:else}<p class="soulseek-unverified">No observed folder locators are available for this artist group yet.</p>{/if}
                 {:else if ["playlist","profile","channel"].includes(row.kind) || row.kind === "album" || (["spotify", "bandcamp"].includes(row.sourceId) && row.kind === "artist")}
-                  {#if ["spotify", "youtube"].includes(row.sourceId) && row.kind === "playlist" && onAddRemotePlaylist}<button class="add-playlist-result" type="button" disabled={playlistImportDone.includes(identity(row))} onclick={() => void addPlaylistResult(row)}>{playlistImportBusy.includes(identity(row)) ? "Adding…" : playlistImportDone.includes(identity(row)) ? "Added to library" : "Add to library"}</button>{#if playlistImportBusy.includes(identity(row))}<span class="notice" role="status">{playlistImportProgress[identity(row)] ?? "Adding playlist…"}</span><button type="button" onclick={() => cancelPlaylistImport(row)}>Cancel import</button>{/if}{#if playlistImportProgress[identity(row)] && !playlistImportBusy.includes(identity(row))}<Notice>{playlistImportProgress[identity(row)]}</Notice>{/if}{#if playlistImportErrors[identity(row)]}<Notice kind="error">{playlistImportErrors[identity(row)]}</Notice>{/if}{/if}
+                  {#if ["spotify", "youtube"].includes(row.sourceId) && row.kind === "playlist" && onAddRemotePlaylist}<button class="add-playlist-result" type="button" disabled={playlistImportDone.includes(identity(row))} onclick={() => void addPlaylistResult(row)}>{playlistImportBusy.includes(identity(row)) ? "Adding…" : playlistImportDone.includes(identity(row)) ? "Added to library" : "Save to Library"}</button>{#if playlistImportBusy.includes(identity(row))}<span class="notice" role="status">{playlistImportProgress[identity(row)] ?? "Adding playlist…"}</span><button type="button" onclick={() => cancelPlaylistImport(row)}>Cancel import</button>{/if}{#if playlistImportProgress[identity(row)] && !playlistImportBusy.includes(identity(row))}<Notice>{playlistImportProgress[identity(row)]}</Notice>{/if}{#if playlistImportErrors[identity(row)]}<Notice kind="error">{playlistImportErrors[identity(row)]}</Notice>{/if}{/if}
                 {:else}
                   {@const metadata = row.data && typeof row.data === "object" ? row.data as Record<string, unknown> : {}}
                   {@const details = [metadata.description, metadata.creator ?? metadata.uploader, metadata.uploadDate ? `Uploaded ${metadata.uploadDate}` : null, metadata.releaseDate ? `Released ${metadata.releaseDate}` : null].filter((value): value is string => typeof value === "string" && Boolean(value.trim()) && value.trim() !== row.subtitle?.trim())}
@@ -2863,7 +2880,7 @@
   {#each sections as section (section.id)}
     {@const { rows } = section}
     {@const groupId = `search-results-${section.id}`}
-    <section class="source-group" aria-label={`${section.name} results`}>
+    <section class="source-group" data-kind={sectionKind(section.id)} aria-label={`${section.name} results`}>
       <header><h3>{section.name}</h3>
         {#if !phone && previewed(section)}<button type="button" class="see-all-results" aria-label={`See all ${rows.length} ${section.name.toLowerCase()}`} onclick={() => openType(section.id)}>See all {rows.length}</button>{:else}<span class="source-count">{rows.length}</span>{/if}
       </header>
@@ -2900,12 +2917,7 @@
 {#if albumSourceMenu}
   {@const alternatives = mergedGroupByRow.get(identity(albumSourceMenu.row))?.items ?? []}
   {@const release = albumSourceMenu.row.kind === "album" ? rowAlbum(albumSourceMenu.row) : null}
-  <ActionMenu label={`Actions for ${albumSourceMenu.row.title}`} title={albumSourceMenu.row.title} anchor={albumSourceMenu.anchor} onClose={() => albumSourceMenu = null}>
-    {#if release && onDownloadAlbum && alternatives.length < 2}<button type="button" onclick={() => { albumSourceMenu = null; void onDownloadAlbum?.(release); }}><MenuIcon name="download" /><span>Download album</span></button>{/if}
-    {#if release && onSearchAlbumSoulseek}<button type="button" onclick={() => { albumSourceMenu = null; onSearchAlbumSoulseek?.(release); }}><MenuIcon name="search" /><span>Search album on Soulseek</span></button>{/if}
-    <div class="source-row">
-      {#if albumSourceMenu.row.kind === "album" && onSearchAlbumYouTube}<button type="button" onclick={() => { const row = albumSourceMenu?.row; albumSourceMenu = null; if (row) onSearchAlbumYouTube?.(row.title, rowAlbum(row)?.credits.map(credit => credit.name).join(" ") || row.subtitle); }}><MenuIcon name="search" /><span>Search YouTube</span></button>{/if}
-      {#if albumSourceMenu.row.url}<a class="source-link" href={albumSourceMenu.row.url} target="_blank" rel="noreferrer" onclick={() => albumSourceMenu = null}><MenuIcon name="external" /><span>{albumSourceMenu.row.kind === "album" ? "Open album source" : "Open source"}</span></a>{/if}
+  {#snippet sources()}
       {#if alternatives.length > 1}
         <details class="catalog-alternatives">
           <summary>Sources and editions · {alternatives.length}</summary>
@@ -2927,8 +2939,8 @@
           </ul>
         </details>
       {/if}
-    </div>
-  </ActionMenu>
+  {/snippet}
+  <ActionSheet label={`Actions for ${albumSourceMenu.row.title}`} title={albumSourceMenu.row.title} anchor={albumSourceMenu.anchor} groups={resultMenuGroups(albumSourceMenu.row)} extra={alternatives.length > 1 ? sources : undefined} onClose={() => albumSourceMenu = null} />
 {/if}
 
 <style>
@@ -3037,7 +3049,7 @@
 
   input,select{font:inherit}input,select{color:inherit;background:var(--surface,#202328);border:1px solid var(--border,#454a50);border-radius:var(--preset-corner, 7px);padding:.5rem .65rem}select:disabled{opacity:.55;cursor:default}.search-form input{flex:1;min-width:0;height:36px;padding:.35rem .6rem}.search-form button{min-height:36px;padding:.35rem .6rem}.search-form .search-input-wrap.has-text input{padding-right:36px}.search-form .search-input-clear{position:absolute;top:0;right:0;width:36px;height:100%;min-height:0;padding:0;border:0;background:transparent;color:var(--muted,#a3a8ae)}.search-form .search-input-clear:hover{color:inherit}:global(.filters){display:flex;gap:.4rem;flex-wrap:wrap}:global(.filters button){font-size:.84rem}
   .scope-controls{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:.55rem;min-width:0}:global(.search-mode){display:flex;min-width:0;padding:3px;gap:2px;border:1px solid var(--border,#454a50);border-radius:var(--preset-corner, 9px);background:var(--surface,#202328)}:global(.search-mode button){min-width:0;padding:.4rem .65rem;font-size:.82rem;white-space:nowrap}.library-helper{grid-column:2/-1;min-width:0;margin:0;color:var(--muted,#a3a8ae);font-size:.76rem;line-height:1.35}.scope-hint{margin:0;color:var(--muted,#a3a8ae);font-size:.8rem;line-height:1.4}
-  .source-results{display:flex;flex-direction:column;gap:.65rem;min-width:0}.source-group{min-width:0;max-width:100%;border:1px solid var(--border,#383d43);border-radius:var(--preset-corner, 10px);padding:.55rem}.source-group>header{padding:0 .15rem .35rem}.source-group h3{margin:0;font-size:.93rem}.result-row{min-width:0;border-top:1px solid var(--border,#30343a);padding:.5rem .15rem}.result-main{min-width:0;overflow-wrap:anywhere}.result-title{display:flex;align-items:center;gap:.5rem;min-width:0}.result-title strong{font-size:.92rem;min-width:0;overflow-wrap:anywhere}.result-row-title{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.search-result-art{position:relative;display:grid;place-items:center;flex:0 0 32px;width:32px;height:32px;overflow:hidden;border-radius:var(--preset-corner, 4px);background:var(--surface,#202328);color:var(--muted,#a3a8ae)}.search-result-art.portrait{border-radius:50%}.subtitle{margin:.2rem 0 0 .1rem;overflow-wrap:anywhere}.open-result{display:inline-flex;align-items:baseline;flex:1 1 auto;gap:.45rem;max-width:100%;min-width:0;border:0;padding:.2rem 0;background:none;text-align:left;color:inherit;font-weight:600;white-space:normal;overflow-wrap:anywhere}.open-result strong{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.open-result span{flex:none;color:var(--accent,#9dbfff);font-size:.76rem}.result-main>a{display:inline-block;margin-top:.35rem;color:var(--accent,#9dbfff);font-size:.78rem;overflow-wrap:anywhere}.details-toggle{margin-top:.4rem;padding:.3rem .45rem;font-size:.75rem}.result-details{margin:.35rem 0;overflow-wrap:anywhere}.chapter-details{margin-top:.4rem;max-width:100%}.chapter-badge{display:inline-flex;margin-top:.4rem;border-radius:999px;background:var(--surface,#202328);padding:.2rem .55rem;color:var(--muted,#a3a8ae);font-size:.72rem;white-space:normal;overflow-wrap:anywhere}.chapter-badge.available{color:var(--accent,#9dbfff);cursor:pointer}.chapter-check{margin:.25rem 0;padding:.2rem .4rem;font-size:.72rem;color:var(--muted,#a3a8ae)}.chapter-lookup-status{margin:.25rem;color:var(--muted,#a3a8ae);font-size:.72rem}.chapter-list{margin-top:.55rem;padding:.45rem;border-left:2px solid var(--accent,#9dbfff);min-width:0}.chapter-row{display:flex;align-items:center;gap:.3rem;margin-top:.35rem;min-width:0;flex-wrap:wrap}.chapter-row span{flex:1 1 10rem;min-width:0;font-size:.78rem;overflow-wrap:anywhere}.chapter-row button{font-size:.76rem;padding:.35rem .5rem}.error{color:var(--danger)}.load-more{margin:.4rem}.search-empty{padding:.25rem;overflow-wrap:anywhere}.source-group a{color:var(--accent,#9dbfff)}
+  .source-results{display:flex;flex-direction:column;gap:.65rem;min-width:0}.source-group{min-width:0;max-width:100%;border:1px solid var(--border,#383d43);border-radius:var(--preset-corner, 10px);padding:.55rem}.source-group>header{padding:0 .15rem .35rem}.source-group h3{margin:0;font-size:.93rem}.result-row{min-width:0;border-top:1px solid var(--border,#30343a);padding:.5rem .15rem}.result-main{min-width:0;overflow-wrap:anywhere}.result-title{display:flex;align-items:center;gap:.5rem;min-width:0}.result-title strong{font-size:.92rem;min-width:0;overflow-wrap:anywhere}.result-row-title{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.search-result-art{position:relative;display:grid;place-items:center;flex:0 0 32px;width:32px;height:32px;overflow:hidden;border-radius:var(--preset-corner, 4px);background:var(--surface,#202328);color:var(--muted,#a3a8ae)}.search-result-art.portrait{border-radius:50%}.subtitle{margin:.2rem 0 0 .1rem;overflow-wrap:anywhere}.open-result{display:inline-flex;align-items:baseline;flex:1 1 auto;gap:.45rem;max-width:100%;min-width:0;border:0;padding:.2rem 0;background:none;text-align:left;color:inherit;font-weight:600;white-space:normal;overflow-wrap:anywhere}.open-result strong{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.open-result span{flex:none;color:var(--accent,#9dbfff);font-size:.76rem}.result-main>a{display:inline-block;margin-top:.35rem;color:var(--accent,#9dbfff);font-size:.78rem;overflow-wrap:anywhere}.details-toggle{margin-top:.4rem;padding:.3rem .45rem;font-size:.75rem}.result-details{margin:.35rem 0;overflow-wrap:anywhere}.chapter-details{margin-top:.4rem;max-width:100%}.chapter-badge{display:inline-flex;margin-top:.4rem;border-radius:var(--preset-corner, 999px);background:var(--surface,#202328);padding:.2rem .55rem;color:var(--muted,#a3a8ae);font-size:.72rem;white-space:normal;overflow-wrap:anywhere}.chapter-badge.available{color:var(--accent,#9dbfff);cursor:pointer}.chapter-check{margin:.25rem 0;padding:.2rem .4rem;font-size:.72rem;color:var(--muted,#a3a8ae)}.chapter-lookup-status{margin:.25rem;color:var(--muted,#a3a8ae);font-size:.72rem}.chapter-list{margin-top:.55rem;padding:.45rem;border-left:2px solid var(--accent,#9dbfff);min-width:0}.chapter-row{display:flex;align-items:center;gap:.3rem;margin-top:.35rem;min-width:0;flex-wrap:wrap}.chapter-row span{flex:1 1 10rem;min-width:0;font-size:.78rem;overflow-wrap:anywhere}.chapter-row button{font-size:.76rem;padding:.35rem .5rem}.error{color:var(--danger)}.load-more{margin:.4rem}.search-empty{padding:.25rem;overflow-wrap:anywhere}.source-group a{color:var(--accent,#9dbfff)}
   .search-playlist-selection{display:flex;align-items:center;gap:.5rem;padding:.4rem .55rem;border:1px solid var(--border,#454a50);border-radius:var(--preset-corner, 8px);margin:.4rem 0}.search-playlist-selection span{margin-right:auto}.search-track-select{display:inline-flex;align-items:center;gap:.25rem;font-size:.75rem;color:var(--muted,#a3a8ae)}.add-playlist-result{margin:.4rem .45rem 0 0}
   .queue-search-results{flex:none;min-height:36px;padding:.3rem .7rem;font-size:.8rem;white-space:nowrap}
   .result-row:has(.compact-track){padding:0 .15rem}

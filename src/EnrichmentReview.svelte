@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { modalDialog } from "./lib/modal-dialog";
+  import { sheetDialog } from "./lib/sheet-dialog";
   import { untrack } from "svelte";
   import { enrichmentFieldList, enrichmentLooksLike, enrichmentSourceName, type EnrichmentItem } from "./lib/youtube-enrichment";
   type NativeCall = <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -62,7 +62,7 @@
   const label = (item: EnrichmentItem) => item.track?.title ?? item.trackId;
 </script>
 {#if open}
-  <dialog use:modalDialog={onClose} class="enrichment-review" aria-modal="true" aria-labelledby="enrichment-review-title">
+  <dialog use:sheetDialog={onClose} class="enrichment-review" aria-modal="true" aria-labelledby="enrichment-review-title">
     <header>
       <div><h2 id="enrichment-review-title">Review catalog suggestions</h2>
         <p>Review missing YouTube metadata and possible retags of local files. Accepting a retag merges the recordings. You can undo the merge here.</p></div>
@@ -94,7 +94,7 @@
 {/if}
 <style>
   .enrichment-review::backdrop{background:#0009}
-  .enrichment-review{box-sizing:border-box;width:min(720px,calc(100vw - 32px));max-height:min(88vh,900px);overflow:auto;padding:1rem;border:1px solid var(--line,#454a50);border-radius:12px;background:var(--panel,#1d2024);color:inherit}
+  .enrichment-review{box-sizing:border-box;width:min(720px,calc(100vw - 32px));max-height:min(88vh,900px);overflow:auto;padding:1rem;border:1px solid var(--line,#454a50);border-radius:var(--preset-corner, 12px);background:var(--panel,#1d2024);color:inherit}
   .enrichment-review header{display:flex;justify-content:space-between;gap:1rem;align-items:start}
   .enrichment-review h2{margin:.1rem 0 .35rem;font-size:1.2rem}.enrichment-review h3{font-size:1rem;margin:1rem 0 .3rem}
   .enrichment-review header p,.enrichment-empty{margin:.25rem 0;color:var(--muted,#a3a8ae);font-size:.88rem}

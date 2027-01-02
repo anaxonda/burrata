@@ -81,5 +81,5 @@
      stretch them) so each option stays on one line. */
   .history-mirror-scope label{white-space:nowrap}
   .history-mirror-scope input[type="radio"]{flex:none;width:auto;max-width:none;margin:0;accent-color:var(--accent)}
-  .history-mirror-settings input[type="number"]{max-width:110px;padding:6px 8px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--text);font:inherit}
+  .history-mirror-settings input[type="number"]{max-width:110px;padding:6px 8px;border:1px solid var(--line);border-radius:var(--preset-corner, 7px);background:var(--surface);color:var(--text);font:inherit}
 </style>

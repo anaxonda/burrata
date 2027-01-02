@@ -1317,16 +1317,23 @@ fn ack_factory_reset(state: State<'_, AppState>, reset_id: uuid::Uuid) -> Result
     factory_reset::acknowledge(&state.profile_dir, reset_id)
 }
 
-// Async + blocking pool: counting pending source preparation reads the whole
-// library, and a synchronous command would run on (and freeze) the main thread.
+// Only the review panel asks for counts; they read many rows, so async + the
+// blocking pool: a synchronous command would run on (and freeze) the main thread.
 #[tauri::command]
 async fn get_restore_work_policy(
     state: State<'_, AppState>,
+    panel: Option<bool>,
 ) -> Result<restore_work_policy::RestoreWorkPolicyState> {
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || restore_work_policy::state(&store))
-        .await
-        .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || {
+        if panel == Some(true) {
+            restore_work_policy::panel(&store)
+        } else {
+            Ok(restore_work_policy::flags(&store))
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -2406,11 +2413,12 @@ async fn search_artists(
     page: Option<u32>,
     page_size: Option<u32>,
     musicbrainz_only: Option<bool>,
+    quick: Option<bool>,
 ) -> Result<serde_json::Value> {
     service_tool(
         &state,
         "search_artists",
-        serde_json::json!({"query": query, "page": page, "pageSize": page_size, "musicbrainzOnly": musicbrainz_only}),
+        serde_json::json!({"query": query, "page": page, "pageSize": page_size, "musicbrainzOnly": musicbrainz_only, "quick": quick}),
     )
     .await
 }
@@ -2814,7 +2822,7 @@ async fn get_release_tracks(
     state
         .provider_reads
         .run(request_id, || async {
-            burrata_service::shared::release_tracks(
+            burrata_service::shared::browse_release_tracks(
                 &state.store,
                 &state.artists,
                 &release,
@@ -8545,13 +8553,13 @@ async fn get_current_youtube_transcript(
 async fn get_current_track_lyrics(
     state: State<'_, AppState>,
     visible_track: Option<serde_json::Value>,
+    search: Option<String>,
 ) -> Result<serde_json::Value> {
-    service_tool(
-        &state,
-        "get_lyrics",
-        serde_json::json!({"visibleTrack": visible_track}),
-    )
-    .await
+    let mut arguments = serde_json::json!({"visibleTrack": visible_track});
+    if let Some(search) = search {
+        arguments["search"] = search.into();
+    }
+    service_tool(&state, "get_lyrics", arguments).await
 }
 #[tauri::command]
 async fn search_current_track_lyric_candidates(

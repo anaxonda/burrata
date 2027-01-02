@@ -194,6 +194,19 @@ describe("ImportSources", () => {
     expect(JSON.stringify(applyArgs)).not.toContain("https://");
   });
 
+  it("names a concert song that comes back from its own tape, and counts nothing as unresolved", async () => {
+    const preview = {
+      previewId: "tape", sourceHash: "sha256:tape", name: "Tapes", entryCount: 1, duplicateOccurrences: 0, exactLocalMatches: 0,
+      ambiguousLocalMatches: 0, unresolvedEntries: 0, providerMatchSuggestions: 0, providerAmbiguousEntries: 0, providerConflictEntries: 0,
+      targetEntryCount: 0, projectedAddedEntries: 1, projectedSkippedDuplicates: 0, warnings: [],
+      entries: [{ entryOrder: 1, order: 1, title: "Opening", artists: ["Fixture Band"], status: "exactSource", conflicts: [] }],
+    };
+    mountSource("paste-playlist", vi.fn(async (command: string) => command === "preview_portable_playlist_import" ? preview : undefined));
+    const textarea = document.querySelector("textarea")!;
+    textarea.value = "#EXTM3U\n#BURRATA-PLAYLIST:{\"version\":1}"; textarea.dispatchEvent(new Event("input", { bubbles: true })); await settlePortable();
+    expect(document.querySelector(".resolution")!.textContent).toBe("Concert recording");
+  });
+
   it("routes a Burrata backup file to Restore Backup without parsing or consuming its contents", async () => {
     const onBackupSelected = vi.fn();
     const call = vi.fn(async () => []);

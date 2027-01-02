@@ -94,7 +94,7 @@
 {/if}
 
 <style>
-  .set-tracks-badge { pointer-events:auto; display:inline; flex:none; white-space:nowrap; margin:0 0 0 .4em; padding:0 .45em; min-height:0; height:auto; line-height:inherit; font:inherit; font-size:.92em; border:1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius:999px; background:transparent; color:var(--accent); cursor:pointer; vertical-align:baseline; }
+  .set-tracks-badge { pointer-events:auto; display:inline; flex:none; white-space:nowrap; margin:0 0 0 .4em; padding:0 .45em; min-height:0; height:auto; line-height:inherit; font:inherit; font-size:.92em; border:1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius:var(--preset-corner, 999px); background:transparent; color:var(--accent); cursor:pointer; vertical-align:baseline; }
   .set-tracks-badge:hover, .set-tracks-badge[aria-expanded="true"] { background:color-mix(in srgb, var(--accent) 14%, transparent); }
   :global(.phone) .set-tracks-badge { position:relative; min-width:44px; line-height:1.2; }
   :global(.phone) .set-tracks-badge::after { content:""; position:absolute; inset-inline:0; top:50%; height:44px; transform:translateY(-50%); }

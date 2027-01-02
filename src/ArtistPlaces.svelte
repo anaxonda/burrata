@@ -29,17 +29,16 @@
     type ArtistPlace, type ArtistPlacesEntry, type ArtistPlacesState,
     type CatalogArtistPlacePage, type LibraryArtistPlacePage, type LoadedPlaces, type PlaceBrowse, type PlacePage,
     type PlacePopularity, type PlaceRelationship, type PlaceSource, type PlaceSort,
+    isBusyError, MUSICBRAINZ_BUSY, savedAgo,
   } from "./lib/artist-places";
 
-  let { call, entry, initialState, allowLibrary, allowPopularity, allowChart = false, onBack, onNavigate, onOpenArtist, onOpenChartSong }: {
+  let { call, entry, initialState, allowLibrary, allowPopularity, allowChart = false, onOpenArtist, onOpenChartSong }: {
     call: <T>(command: string, args: Record<string, unknown>) => Promise<T>;
     entry?: ArtistPlacesEntry;
     initialState?: ArtistPlacesState;
     allowLibrary: boolean;
     allowPopularity: boolean;
     allowChart?: boolean;
-    onBack: () => void;
-    onNavigate: () => void;
     onOpenArtist: (artist: ArtistPlace) => void;
     onOpenChartSong?: (song: RegionalChartEntry) => void;
   } = $props();
@@ -128,8 +127,8 @@
     try {
       const page = await call<PlacePage<ArtistArea>>("search_artist_areas", { query, offset, limit: PLACE_PAGE });
       if (request === sequence) browser = { ...browser, choices: placePage(browser.choices, page, item => item.mbid, offset) };
-    } catch {
-      if (request === sequence) browser = { ...browser, choices: { ...browser.choices, failed: true } };
+    } catch (error) {
+      if (request === sequence) browser = { ...browser, choices: { ...browser.choices, failed: true, busy: isBusyError(error) } };
     } finally {
       if (request === sequence) progress = null;
     }
@@ -138,7 +137,6 @@
   async function selectArea(area: ArtistArea) {
     if (progress || !slots || selectedIds.has(area.mbid)
       || browser.places.length && (!countries || !isCountry(area) || browser.places.length >= MAX_COUNTRIES)) return;
-    onNavigate();
     artistPageScope++;
     browser = { ...browser, places: [...browser.places, emptyPlaceBrowse(area)], choosing: false, evicted: false };
     void browseArtists([area.mbid]);
@@ -160,7 +158,6 @@
   }
 
   async function removePlace(area: ArtistArea) {
-    onNavigate();
     artistPageScope++;
     const places = browser.places.filter(place => place.area.mbid !== area.mbid);
     if (!places.length) clearProgress();
@@ -199,8 +196,8 @@
         const catalog = placePage(place.catalog, page, item => item.artist.id, offset);
         if (allowLibrary) pendingMembership = [...pendingMembership, ...catalog.items.slice(place.catalog.items.length).map(item => item.artist.id)];
         updatePlace(areaId, { catalog, pendingMembership });
-      } catch {
-        if (current()) updatePlace(areaId, { catalog: { ...place.catalog, failed: true } });
+      } catch (error) {
+        if (current()) updatePlace(areaId, { catalog: { ...place.catalog, failed: true, busy: isBusyError(error) } });
       }
     }
 
@@ -252,7 +249,6 @@
   }
 
   function applyFilters(filters: Partial<Pick<ArtistPlacesState, "genre" | "genreDraft" | "relationship">>) {
-    onNavigate();
     clearProgress();
     artistPageScope++;
     browser = { ...browser, ...filters, places: browser.places.map(place => emptyPlaceBrowse(place.area)) };
@@ -318,7 +314,7 @@
 
 <section class="places" aria-label={activeMode === "charts" ? "Chart songs by place" : "Artists by place"} bind:this={section}>
   <div class="content">
-    <div class="heading"><h1 tabindex="-1" bind:this={heading}>{activeMode === "charts" ? "Chart songs by place" : "Artists by place"}</h1><button type="button" onclick={onBack}>Back</button></div>
+    <div class="heading"><h1 tabindex="-1" bind:this={heading}>{activeMode === "charts" ? "Chart songs by place" : "Artists by place"}</h1></div>
     {#if allowChart}
       <Tabs label="By place mode" value={activeMode} onchange={chooseMode}
         items={[{ id: "artists", label: "Artists" }, { id: "charts", label: "Chart songs" }]} />
@@ -373,7 +369,7 @@
 
     {#if !browser.places.length || browser.choosing}
       <form onsubmit={event => { event.preventDefault(); void searchPlaces(trimmed); }}>
-        <label class="place-query">{countries ? "Country name or code" : "Place name or country code"}
+        <label class="place-query"><span class="field-label">{countries ? "Country name or code" : "Place name or country code"}</span>
           <input type="search" maxlength={PLACE_QUERY_LIMIT} placeholder={countries ? "Country" : "City, region, or country"} bind:this={placeInput}
             value={browser.draft} oninput={event => editPlace(event.currentTarget.value)} />
         </label>
@@ -388,12 +384,13 @@
       {/if}
       {#if progress?.kind === "places"}<p role="status">Finding places on MusicBrainz…</p>{/if}
       {#if browser.choices.failed}
-        <PageError message="Could not find places on MusicBrainz." onRetry={() => void searchPlaces(browser.query, browser.choices.nextOffset !== undefined)} />
+        <PageError message={browser.choices.busy ? MUSICBRAINZ_BUSY : "Could not find places on MusicBrainz."} onRetry={() => void searchPlaces(browser.query, browser.choices.nextOffset !== undefined)} />
       {:else if browser.evicted && !browser.places.length}
         <p>Previous results were cleared from memory. Search again to reload them.</p>
       {:else if browser.query && !progress && !placeChoices.length}
         <p role="status">{browser.choices.nextOffset === undefined ? "Find places to resume this search." : `No available ${countries ? "countries" : "places"} found for “${browser.query}” on this page.`}</p>
       {/if}
+      {#if browser.choices.savedAt && placeChoices.length}<p class="saved">{savedAgo(browser.choices.savedAt)}</p>{/if}
       {#if placeChoices.length}
         <ul aria-label="Matching places">
           {#each placeChoices as area (area.mbid)}
@@ -467,10 +464,11 @@
           {@const started = hasCatalog && place.catalog.nextOffset !== undefined || allowLibrary && place.library.nextOffset !== undefined}
           {@const artistsHere = rows.some(row => row.matches.some(match => match.area.mbid === place.area.mbid))}
           <div class="place-status">
+            {#if hasCatalog && place.catalog.savedAt}<p class="saved">{savedAgo(place.catalog.savedAt)}{browser.places.length > 1 ? ` · ${place.area.name}` : ""}</p>{/if}
             {#if loading}
               <p role="status">Looking up artists for {place.area.name}…</p>
             {:else if failed}
-              <PageError message={hasCatalog && place.catalog.failed ? `MusicBrainz artist matches are unavailable for ${place.area.name}.` : `Library artist matches are unavailable for ${place.area.name}.`}
+              <PageError message={hasCatalog && place.catalog.failed ? place.catalog.busy ? MUSICBRAINZ_BUSY : `MusicBrainz artist matches are unavailable for ${place.area.name}.` : `Library artist matches are unavailable for ${place.area.name}.`}
                 onRetry={() => void browseArtists([place.area.mbid], "retry")} />
             {:else if started && !artistsHere}
               <p role="status">No exact artist matches on the loaded pages for {place.area.name}.</p>
@@ -541,9 +539,12 @@
   .heading, .selection, form, .controls { display: flex; flex-wrap: wrap; gap: .5rem; align-items: end; }
   .place-continuations { display: flex; flex-wrap: wrap; gap: .5rem; margin-block-start: .5rem; }
   .heading { justify-content: space-between; align-items: center; margin-bottom: .3rem; }
+  /* On a phone the top bar already names the page and holds Back. */
+  :global(.app-shell.phone) .heading { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .selection { align-items: center; margin-block: .55rem; }
   h1, h2, p { margin: .3rem 0; }
   h1 { font-size: 1.25rem; }
+  .saved { color: var(--muted); font-size: 12px; }
   h2 { font-size: .92rem; }
   h2 small { display: block; font-size: .9rem; font-weight: 400; }
   label { display: grid; width: fit-content; max-width: 100%; min-width: 0; gap: .2rem; margin: 0; }
@@ -598,4 +599,6 @@
     summary { display: list-item; min-height: 44px; line-height: 32px; }
   }
   :global(html.page-scroll) .places { overflow: visible; }
+  /* On a phone the placeholder names the field; the label stays for screen readers. */
+  :global(.app-shell.phone) .field-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 </style>

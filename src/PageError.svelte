@@ -13,7 +13,7 @@
 </div>
 
 <style>
-  .page-error { display: flex; align-items: center; gap: 10px; margin: 12px 16px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--line)); border-radius: 10px; background: color-mix(in srgb, var(--danger) 9%, var(--surface)); color: var(--text); font-size: 13px; line-height: 1.45; box-sizing: border-box; }
+  .page-error { display: flex; align-items: center; gap: 10px; margin: 12px 16px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--line)); border-radius: var(--preset-corner, 10px); background: color-mix(in srgb, var(--danger) 9%, var(--surface)); color: var(--text); font-size: 13px; line-height: 1.45; box-sizing: border-box; }
   .page-error-icon { flex: none; color: var(--danger); }
   .page-error-text { flex: 1 1 auto; min-width: 0; display: grid; gap: 2px; overflow-wrap: anywhere; }
   .page-error-detail { color: var(--muted); font-size: 12px; }

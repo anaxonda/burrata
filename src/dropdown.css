@@ -4,7 +4,7 @@
   color: var(--text);
   background-color: var(--surface);
   border: 1px solid var(--button-edge, var(--line));
-  border-radius: var(--button-radius, 8px);
+  border-radius: var(--preset-corner, var(--button-radius, 8px));
   font-size: 12px;
   font-weight: 600;
   line-height: 1.25;
@@ -108,7 +108,7 @@ details:where([open]) > summary.dropdown-trigger,
   height: 14px;
   color: var(--accent-ink);
   background: var(--accent);
-  border-radius: 4px;
+  border-radius: var(--preset-corner, 4px);
 }
 
 .dropdown-check::after {

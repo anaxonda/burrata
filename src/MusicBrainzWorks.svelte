@@ -397,7 +397,7 @@
 <style>
   .composed-works { margin: .9rem 0; min-width: 0; }
   .actions { display: flex; gap: .5rem; flex-wrap: wrap; }
-  .work-panel { margin-top: .65rem; padding: .8rem; border: 1px solid var(--border); border-radius: 8px; overflow-wrap: anywhere; }
+  .work-panel { margin-top: .65rem; padding: .8rem; border: 1px solid var(--border); border-radius: var(--preset-corner, 8px); overflow-wrap: anywhere; }
   h2, h3 { margin: .75rem 0 .35rem; }
   h2 { font-size: 1.1rem; }
   h3 { font-size: .95rem; }

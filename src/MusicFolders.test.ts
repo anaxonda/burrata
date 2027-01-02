@@ -14,6 +14,7 @@ import MusicFolders from "./MusicFolders.svelte";
 import { grantAndroidMusicFolder } from "./lib/android-folder";
 
 let instance: ReturnType<typeof mount> | undefined;
+import { answerConfirm } from "./lib/confirm.svelte";
 afterEach(async () => { if (instance) await unmount(instance); instance = undefined; document.body.innerHTML = ""; supported.clear(); (globalThis as { __saf?: boolean }).__saf = false; });
 const settle = async () => { for (let i = 0; i < 6; i++) { await tick(); await Promise.resolve(); } };
 
@@ -36,6 +37,9 @@ it("lists one set of roots, adds with the desktop picker and removes", async () 
   expect(call).toHaveBeenCalledWith("add_directory_browser_root", { path: "/mnt/more" });
   expect(document.querySelectorAll('[aria-label="Music folders"] li')).toHaveLength(2);
   document.querySelector<HTMLButtonElement>('[aria-label="Remove Music"]')!.click();
+  await settle();
+  expect(call).not.toHaveBeenCalledWith("remove_directory_browser_root", expect.anything());
+  answerConfirm(true);
   await settle();
   expect(document.querySelectorAll('[aria-label="Music folders"] li')).toHaveLength(1);
   expect(onChange).toHaveBeenCalledTimes(2);

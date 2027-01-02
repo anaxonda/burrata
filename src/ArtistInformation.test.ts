@@ -122,3 +122,43 @@ it("links artists in the AI text through the lookup by name, and shows older tex
   expect(callMock.mock.calls.map(([command]) => command)).toEqual(["get_artist_ai_text"]);
   await unmount(instance); target.remove();
 });
+
+const advance = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); for (let i = 0; i < 8; i++) await tick(); };
+const busyTrack = { id: "radio:busy", artist: "Example Duo", title: "Example Song", album: null };
+
+it("retries a busy catalog by itself and shows the text once it answers", async () => {
+  vi.useFakeTimers();
+  callMock.mockReset();
+  const target = document.createElement("div"); document.body.append(target);
+  const loadArtist = vi.fn().mockRejectedValueOnce(new Error("busy"))
+    .mockResolvedValue({ artist: { name: "Example Duo" }, biography: "Found later.", links: [] });
+  const instance = mount(ArtistInformation, { target, props: { track: busyTrack, loadArtist, onArtist: () => {} } });
+  await advance(0);
+  expect(target.textContent).toContain("Trying again…");
+  await advance(3_000);
+  expect(target.textContent).toContain("Found later.");
+  expect(callMock.mock.calls.filter(([command]) => command === "get_artist_ai_text")).toEqual([]);
+  await unmount(instance); target.remove(); vi.useRealTimers();
+});
+
+it("stops after a few retries, then asks for an AI text only when that is on", async () => {
+  vi.useFakeTimers();
+  for (const on of [false, true]) {
+    callMock.mockReset();
+    callMock.mockImplementation(async (command: string) => command === "get_artist_ai_text"
+      ? { text: on ? "Written for you." : null, model: "test/info" } : undefined);
+    const target = document.createElement("div"); document.body.append(target);
+    const loadArtist = vi.fn().mockRejectedValue(new Error("busy"));
+    const instance = mount(ArtistInformation, { target, props: { track: busyTrack, loadArtist, onArtist: () => {}, onAiTextSetting: on ? undefined : () => {} } });
+    const asked = () => callMock.mock.calls.filter(([command]) => command === "get_artist_ai_text").length;
+    for (const wait of [0, 3_000, 10_000]) { await advance(wait); expect(asked()).toBe(0); }
+    await advance(30_000);
+    await advance(120_000);
+    expect(loadArtist).toHaveBeenCalledTimes(4);
+    expect(asked()).toBe(1);
+    expect(target.textContent).toContain(on ? "Written for you." : "Try again later.");
+    expect(Boolean(target.querySelector('[data-testid="artist-ai-setting"]'))).toBe(!on);
+    await unmount(instance); target.remove();
+  }
+  vi.useRealTimers();
+});

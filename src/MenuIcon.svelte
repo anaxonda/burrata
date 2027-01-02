@@ -73,6 +73,7 @@
     <rect x="4" y="4" width="16" height="16" rx="2" /><path d="M12 4v16" /><path d="M12 4h6a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6z" fill="currentColor" />
   {:else if name === "more"}
     <circle cx="5" cy="12" r="1.3" fill="currentColor" /><circle cx="12" cy="12" r="1.3" fill="currentColor" /><circle cx="19" cy="12" r="1.3" fill="currentColor" />
+  {:else if name === "check"}<path d="m5 12.5 4.5 4.5L19 7.5" />
   {:else if name === "close"}
     <path d="M6 6l12 12M18 6 6 18" />
   {:else if name === "undo"}

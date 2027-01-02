@@ -598,7 +598,7 @@ describe("DirectoryBrowser", () => {
     expect(rows[1]?.textContent).toContain("Metadata unavailable");
     expect(rows[1]?.querySelector("button")).toBeNull();
     expect(rows[2]?.textContent).toContain("Track");
-    expect(target.querySelectorAll('.shared-track-list button[aria-label="Add Track to favorites"]')).toHaveLength(2);
+    expect(target.querySelectorAll('.shared-track-list button[aria-label="Add Track to Liked Songs"]')).toHaveLength(2);
     expect(target.querySelector('[aria-label="Filter directory tracks"]')).not.toBeNull();
     expect(target.querySelector('[data-sort="title"]')).not.toBeNull();
     expect(target.querySelector(".select-track")).toBeNull();

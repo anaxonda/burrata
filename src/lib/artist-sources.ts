@@ -6,7 +6,7 @@ export const DEFAULT_IMAGE_ORDER = ["wikimedia", "discogs", "lastfm", "youtube-m
 
 const shortNames: Record<string, string> = {
   wikipedia: "Wikipedia", wikimedia: "Wikimedia Commons", discogs: "Discogs", lastfm: "Last.fm",
-  "youtube-music": "YouTube Music", monochrome: "Monochrome", spotify: "Spotify",
+  "youtube-music": "YouTube Music", monochrome: "Monochrome", spotify: "Spotify", lidarr: "Lidarr metadata",
 };
 const choiceLabels: Record<string, string> = {
   wikipedia: "Wikipedia (via MusicBrainz)", wikimedia: "Wikimedia Commons (via MusicBrainz)",

@@ -2,7 +2,7 @@
 // @ts-expect-error The app's TypeScript config carries no Node types; this runs in Node.
 import { readFileSync } from "node:fs";
 import { beforeEach, expect, it, vi } from "vitest";
-import { DEFAULT_PRINT_THEME, loadPrintTheme, PRINT_PALETTES, PRINT_THEME_KEY, raveLabelColor, ravePaperColor, ravePaperForView, savePrintTheme } from "./print-theme";
+import { DEFAULT_PRINT_THEME, loadPrintTheme, pageKind, PRINT_PALETTES, PRINT_THEME_KEY, ravePaperColor, ravePaperFor, savePrintTheme } from "./print-theme";
 import { darkBackdropVeil, cachedPageTheme, pageColour, PAGE_THEME_KEY, resetPageTone, setNowPlayingPage, setPageControls, setPageTheme } from "./page-tone";
 
 const meta = () => document.querySelector('meta[name="theme-color"]')!.getAttribute("content");
@@ -13,7 +13,7 @@ const cover = { ambient: true, floor: { dark: [200, 40, 40] as [number, number, 
 
 beforeEach(() => {
   localStorage.clear();
-  document.head.innerHTML = '<meta name="theme-color" content="#101412" />';
+  document.head.innerHTML = '<meta name="theme-color" content="#0e1311" />';
   document.documentElement.removeAttribute("style");
   document.body.removeAttribute("style");
   setPageControls(true);
@@ -21,26 +21,26 @@ beforeEach(() => {
 });
 
 it("follows the theme on html, body and theme-color, and remembers it for the next start", () => {
-  expect(shown()).toEqual(all("#101412"));
-  setPageTheme("light", false); expect(shown()).toEqual(all("#f6f8f4")); expect(cachedPageTheme()).toBe("light");
-  setPageTheme("system", true); expect(shown()).toEqual(all("#f6f8f4"));
-  setPageTheme("system", false); expect(shown()).toEqual(all("#101412")); expect(cachedPageTheme()).toBe("system");
+  expect(shown()).toEqual(all("#0e1311"));
+  setPageTheme("light", false); expect(shown()).toEqual(all("#f2f5ef")); expect(cachedPageTheme()).toBe("light");
+  setPageTheme("system", true); expect(shown()).toEqual(all("#f2f5ef"));
+  setPageTheme("system", false); expect(shown()).toEqual(all("#0e1311")); expect(cachedPageTheme()).toBe("system");
 });
 
 it("takes the bottom colour of Now Playing, follows the song and the theme, and returns on close", () => {
   setPageTheme("light", false);
   setNowPlayingPage(cover); const first = pageColour("light", cover); expect(shown()).toEqual(all(first));
-  expect(first).not.toBe("#f6f8f4");
+  expect(first).not.toBe("#f2f5ef");
   setNowPlayingPage({ ...cover, floor: { dark: [0, 0, 200], light: [40, 40, 220] } }); expect(meta()).not.toBe(first);
   setNowPlayingPage(cover); setPageTheme("dark", false); expect(shown()).toEqual(all(pageColour("dark", cover)));
-  setNowPlayingPage(null); expect(shown()).toEqual(all("#101412"));
+  setNowPlayingPage(null); expect(shown()).toEqual(all("#0e1311"));
 });
 
 it("stays close to the base in the dark theme, and ignores the cover on a black background", () => {
   const dark = pageColour("dark", cover);
-  [1, 3, 5].forEach((i, c) => expect(Math.abs(parseInt(dark.slice(i, i + 2), 16) - [16, 20, 18][c]!)).toBeLessThan(10));
-  expect(pageColour("dark", { ...cover, ambient: false })).toBe("#101412");
-  expect(pageColour("light", { ...cover, ambient: false })).toBe("#fafbf8");
+  [1, 3, 5].forEach((i, c) => expect(Math.abs(parseInt(dark.slice(i, i + 2), 16) - [14, 19, 17][c]!)).toBeLessThan(10));
+  expect(pageColour("dark", { ...cover, ambient: false })).toBe("#0e1311");
+  expect(pageColour("light", { ...cover, ambient: false })).toBe("#f7f9f5");
 });
 
 it("drops the footer's scrim while the playback controls are hidden", () => {
@@ -55,17 +55,17 @@ it("sets a light page before the app loads only when the last theme was light", 
   vi.stubGlobal("matchMedia", matches);
   const boot = (value: string | null) => {
     document.documentElement.removeAttribute("style");
-    document.head.innerHTML = '<meta name="theme-color" content="#101412" />';
+    document.head.innerHTML = '<meta name="theme-color" content="#0e1311" />';
     if (value) localStorage.setItem(PAGE_THEME_KEY, value); else localStorage.clear();
     new Function(script)();
     return [document.documentElement.style.backgroundColor, meta()];
   };
-  expect(boot(null)).toEqual(["", "#101412"]);
-  expect(boot("dark")).toEqual(["", "#101412"]);
-  expect(boot("light")).toEqual([rgb("#f6f8f4"), "#f6f8f4"]);
-  expect(boot("system")).toEqual(["", "#101412"]);
+  expect(boot(null)).toEqual(["", "#0e1311"]);
+  expect(boot("dark")).toEqual(["", "#0e1311"]);
+  expect(boot("light")).toEqual([rgb("#f2f5ef"), "#f2f5ef"]);
+  expect(boot("system")).toEqual(["", "#0e1311"]);
   matches.mockReturnValue({ matches: true });
-  expect(boot("system")).toEqual([rgb("#f6f8f4"), "#f6f8f4"]);
+  expect(boot("system")).toEqual([rgb("#f2f5ef"), "#f2f5ef"]);
   vi.unstubAllGlobals();
 });
 
@@ -102,11 +102,11 @@ it.each(PRINT_PALETTES)("matches $label across the saved preference, before firs
   savePrintTheme({ ...DEFAULT_PRINT_THEME });
   expect(localStorage.getItem(PRINT_THEME_KEY)).toBeNull();
   setPageTheme("dark", false);
-  expect(shown()).toEqual(all("#101412"));
+  expect(shown()).toEqual(all("#0e1311"));
 });
 
 it.each([
-  { rave: "rave", choice: "dark", colour: "#ffe94d", scheme: "light", ambientTheme: "light" },
+  { rave: "rave", choice: "dark", colour: "#fbe53a", scheme: "light", ambientTheme: "light" },
   { rave: "rave-dark", choice: "light", colour: "#000000", scheme: "dark", ambientTheme: "dark" },
 ] as const)("uses $rave at first paint and after mount, regardless of the base theme", ({ rave, choice, colour, scheme, ambientTheme }) => {
   savePrintTheme({ ...DEFAULT_PRINT_THEME, preset: rave });
@@ -124,24 +124,35 @@ it.each([
   expect(shown()).toEqual(all(pageColour(ambientTheme, cover, true, rave)));
   setNowPlayingPage(null);
 
-  const radioPaper = ravePaperForView("radio");
+  const radioPaper = ravePaperFor(pageKind("radio"));
   setPageTheme(choice, choice === "light", rave, radioPaper);
-  expect(shown()).toEqual(all(rave === "rave-dark" ? colour : "#6de8e7"));
+  expect(shown()).toEqual(all(rave === "rave-dark" ? colour : "#ff9f90"));
   savePrintTheme({ ...DEFAULT_PRINT_THEME });
   setPageTheme(choice, choice === "light");
-  expect(shown()).toEqual(all(choice === "light" ? "#f6f8f4" : "#101412"));
+  expect(shown()).toEqual(all(choice === "light" ? "#f2f5ef" : "#0e1311"));
   expect(document.documentElement.style.colorScheme).toBe("");
 });
 
-it("uses the requested papers across sections and keeps each label color stable", () => {
-  const views = ["library", "downloads", "history", "favorites", "artist", "search", "collections", "radio"];
-  expect(views.map(view => ravePaperColor(ravePaperForView(view)))).toEqual(
-    ["#ffe94d", "#ffbb74", "#ffa082", "#fd94d3", "#d5a1fb", "#91c1ff", "#80f386", "#6de8e7"],
-  );
-  const titles = ["Station one", "Station two", "Station three"];
-  const labels = titles.map(raveLabelColor);
-  expect(new Set(labels).size).toBeGreaterThan(1);
-  expect([...titles].reverse().map(raveLabelColor)).toEqual([...labels].reverse());
+it("gives each kind of page its paper: by what the page is about, never by what plays", () => {
+  const paper = (...page: Parameters<typeof pageKind>) => ravePaperColor(ravePaperFor(pageKind(...page)));
+  const yellow = "#fbe53a", sky = "#86d5f7", orange = "#ffb766", green = "#a2e8a8", lime = "#d6f45f", coral = "#ff9f90";
+  expect([paper("library", "tracks"), paper("settings"), paper("history"), paper("downloads"), paper("directory-browser")]).toEqual(Array(5).fill(yellow));
+  expect([paper("library", "albums"), paper("library", "artists", "album"), paper("search", undefined, "album")]).toEqual(Array(3).fill(sky));
+  expect([paper("library", "artists"), paper("artist"), paper("works"), paper("library", "works"), paper("library", "albums", "artist")]).toEqual(Array(5).fill(orange));
+  expect([paper("collections"), paper("favorites"), paper("library", "playlists")]).toEqual(Array(3).fill(green));
+  expect([paper("search"), paper("charts"), paper("source-browser")]).toEqual(Array(3).fill(lime));
+  expect([paper("radio"), paper("concerts"), paper("places")]).toEqual(Array(3).fill(coral));
+  // the phone's Playlists and Radio sections sit over the Library's track list and have their own paper
+  expect([paper("library", "tracks", null, "playlists"), paper("library", "tracks", null, "radio"), paper("library", "tracks", null, "tracks")]).toEqual([green, coral, yellow]);
+});
+
+it("washes cover colour over the page fully in Dark and Light, weakly in Print, not at all elsewhere", () => {
+  const plain = pageColour("light", { ...cover, ambient: false }, false, "rose");
+  const strength = (palette: Parameters<typeof pageColour>[3]) => pageColour("light", cover, false, palette);
+  expect(strength("rose")).not.toBe(plain);
+  for (const flat of ["rave", "rave-dark", "okabe-ito", "monochrome", "monochrome-dark"] as const) {
+    expect(pageColour("dark", cover, true, flat), flat).toBe(pageColour("dark", { ...cover, ambient: false }, true, flat));
+  }
 });
 
 it("keeps an existing Print record ahead of an invalid or conflicting saved Rave value", () => {
@@ -165,14 +176,14 @@ it("migrates a saved Rave choice while preferring the new validated preset", () 
   localStorage.setItem(PRINT_THEME_KEY, JSON.stringify({ ...saved, preset: "okabe-ito" }));
   expect(loadPrintTheme().preset).toBe("okabe-ito");
   boot();
-  expect(meta()).toBe("#171a1f");
+  expect(meta()).toBe("#141414");
 });
 
 it.each([
-  { choice: "dark", systemLight: true, scheme: "dark", colour: "#171a1f" },
-  { choice: "light", systemLight: false, scheme: "light", colour: "#f5f7fa" },
-  { choice: "system", systemLight: true, scheme: "light", colour: "#f5f7fa" },
-  { choice: "system", systemLight: false, scheme: "dark", colour: "#171a1f" },
+  { choice: "dark", systemLight: true, scheme: "dark", colour: "#141414" },
+  { choice: "light", systemLight: false, scheme: "light", colour: "#f7f7f5" },
+  { choice: "system", systemLight: true, scheme: "light", colour: "#f7f7f5" },
+  { choice: "system", systemLight: false, scheme: "dark", colour: "#141414" },
 ] as const)("keeps Okabe–Ito aligned with $choice (system light $systemLight) from first paint", ({ choice, systemLight, scheme, colour }) => {
   vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: systemLight })));
   try {
@@ -197,8 +208,8 @@ it.each([
 });
 
 it.each([
-  { preset: "monochrome", choice: "dark", colour: "#f7f7f7", scheme: "light" },
-  { preset: "monochrome-dark", choice: "light", colour: "#171717", scheme: "dark" },
+  { preset: "monochrome", choice: "dark", colour: "#f5f5f5", scheme: "light" },
+  { preset: "monochrome-dark", choice: "light", colour: "#121212", scheme: "dark" },
 ] as const)("starts in $preset regardless of the base preference and keeps player chrome neutral", ({ preset, choice, colour, scheme }) => {
   savePrintTheme({ ...DEFAULT_PRINT_THEME, preset });
   localStorage.setItem(PAGE_THEME_KEY, choice);
@@ -248,7 +259,7 @@ it.each(PRINT_PALETTES)("keeps $label text, accent, focus and control edges read
     for (const foreground of ["text", "muted", "accent", "danger", "warning", "success"]) {
       expect(contrast(colours[foreground]!, colours[background]!)).toBeGreaterThanOrEqual(4.5);
     }
-    expect(contrast(colours.line!, colours[background]!)).toBeGreaterThanOrEqual(3);
+    expect(contrast(colours.edge!, colours[background]!)).toBeGreaterThanOrEqual(3);
   }
   expect(contrast(colours["accent-ink"]!, colours.accent!)).toBeGreaterThanOrEqual(4.5);
 });

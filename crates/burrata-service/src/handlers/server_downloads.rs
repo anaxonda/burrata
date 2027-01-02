@@ -443,6 +443,32 @@ fn resolve_track_ids(ctx: &ServiceCtx, a: &mut Value) -> Result<(), CommandError
     Ok(())
 }
 
+/// A server is sent names, not tapes, and would fetch another recording: concert songs stay
+/// here. Returns how many were left out, and refuses when nothing else was asked for.
+fn leave_out_concert_songs(a: &mut Value) -> Result<usize, CommandError> {
+    let Some(rows) = a["tracks"].as_array_mut() else {
+        return Ok(0);
+    };
+    let asked = rows.len();
+    rows.retain(|row| row["provider"] != burrata_providers::relisten::PROVIDER);
+    let left_out = asked - rows.len();
+    if left_out > 0 && rows.is_empty() {
+        return Err(CommandError::new(
+            ErrorCode::OperationFailed,
+            burrata_providers::relisten::playback::DOWNLOAD_REFUSED,
+        ));
+    }
+    Ok(left_out)
+}
+
+fn report_left_out(mut result: Value, left_out: usize) -> Value {
+    if left_out > 0 && result.is_object() {
+        result["skippedConcertSongs"] = json!(left_out);
+        result["skippedReason"] = json!(burrata_providers::relisten::playback::DOWNLOAD_REFUSED);
+    }
+    result
+}
+
 async fn linked_start(ctx: &ServiceCtx, mut a: Value) -> Result<Value, CommandError> {
     if ctx.downloads.destination() == "device" {
         if let Some(id) = optional_str_arg(&a, "playlistId", 300)? {
@@ -462,18 +488,24 @@ async fn linked_start(ctx: &ServiceCtx, mut a: Value) -> Result<Value, CommandEr
         } else {
             resolve_track_ids(ctx, &mut a)?;
         }
+        let left_out = leave_out_concert_songs(&mut a)?;
         let args = linked_metadata(&a)?;
         if dry_run_requested(&a)? {
-            return Ok(planned_change("download_on_server", args));
+            return Ok(report_left_out(
+                planned_change("download_on_server", args),
+                left_out,
+            ));
         }
         return ctx
             .release_downloads
             .as_ref()
             .ok_or_else(|| CommandError::failed("No desktop link"))?
             .linked_download("download_on_server", args)
-            .await;
+            .await
+            .map(|result| report_left_out(result, left_out));
     }
     resolve_track_ids(ctx, &mut a)?;
+    let left_out = leave_out_concert_songs(&mut a)?;
     let mut args = linked_metadata(&a)?;
     args["dryRun"] = json!(dry_run_requested(&a)?);
     let tracks = linked_tracks(&args)?;
@@ -494,13 +526,28 @@ async fn linked_start(ctx: &ServiceCtx, mut a: Value) -> Result<Value, CommandEr
         _ => "track",
     };
     let name = str_arg(&args, "name", 200)?;
-    start_operation(ctx, &args, kind, name, tracks, None).await
+    start_operation(ctx, &args, kind, name, tracks, None)
+        .await
+        .map(|result| report_left_out(result, left_out))
 }
 
 #[cfg(test)]
 mod forward_tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn concert_songs_are_left_out_of_a_server_download() {
+        let mut args = json!({"tracks": [{"provider": "relisten", "title": "A"}, {"title": "B"}]});
+        assert_eq!(leave_out_concert_songs(&mut args).unwrap(), 1);
+        assert_eq!(args["tracks"], json!([{"title": "B"}]));
+        let mut only = json!({"tracks": [{"provider": "relisten", "title": "A"}]});
+        let refused = leave_out_concert_songs(&mut only).unwrap_err();
+        assert_eq!(
+            refused.message,
+            burrata_providers::relisten::playback::DOWNLOAD_REFUSED
+        );
+    }
 
     struct Host {
         linked: bool,
@@ -737,6 +784,12 @@ pub(super) fn call<'a>(
                 }
                 let track =
                     download_ops::download_caller(crate::tracks::track_arg(&ctx.store, &a)?);
+                if track.provider == burrata_providers::relisten::PROVIDER {
+                    return Err(CommandError::new(
+                        ErrorCode::OperationFailed,
+                        burrata_providers::relisten::playback::DOWNLOAD_REFUSED,
+                    ));
+                }
                 let destination = ctx
                     .downloads
                     .check_destination(optional_str_arg(&a, "destination", 16)?.as_deref())?;

@@ -68,7 +68,7 @@ describe("BackupRestore", () => {
       expect(document.body.textContent).toContain(text);
     }
     expect(document.querySelector(".schedule-row")?.textContent).toBe("Backups");
-    expect(labels()).toEqual(["Back up now", "Save backup schedule"]);
+    expect(labels()).toEqual(["Back up now", "Daily▾", "Save backup schedule"]);
     const save = [...document.querySelectorAll("button")].find(item => item.textContent === "Save backup schedule")!;
     expect(save.disabled).toBe(false);
     save.click(); await settle();

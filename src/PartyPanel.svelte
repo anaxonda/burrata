@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SettingChoice from "./SettingChoice.svelte";
   import GuestAiPermission from "./GuestAiPermission.svelte";
   import LibraryPermissions from "./LibraryPermissions.svelte";
   import { confirmBlockGuest } from "./lib/party-confirm";
@@ -71,27 +72,18 @@
     <details class="permission-group">
       <summary><span>Host and playback<small>{settings.pauseControl === "everyone" ? "Everyone" : "Host only"}</small></span></summary>
       <label>Who can take over as host
-        <select value={settings.hostControl ?? "host"} onchange={(e) => patch.hostControl = e.currentTarget.value as PauseControl}>
-          <option value="host">Only by handover</option><option value="everyone">Everyone in the party</option>
-        </select>
+        <SettingChoice label="Who can take over as host" value={settings.hostControl ?? "host"} options={[{ value: "host", label: "Only by handover" }, { value: "everyone", label: "Everyone in the party" }]} onchange={value => patch.hostControl = value as PauseControl} />
       </label>
       {#if settings.hostControl === "everyone"}
         <label>Taking over
-          <select value={settings.takeover ?? "ask"} onchange={(e) => patch.takeover = e.currentTarget.value as PartySettings["takeover"]}>
-            <option value="ask">Ask the host first</option><option value="immediate">Hand over immediately</option>
-          </select>
+          <SettingChoice label="Taking over" value={settings.takeover ?? "ask"} options={[{ value: "ask", label: "Ask the host first" }, { value: "immediate", label: "Hand over immediately" }]} onchange={value => patch.takeover = value as PartySettings["takeover"]} />
         </label>
       {/if}
       <label>If the host leaves
-        <select value={settings.hostLeaves ?? "longest"} onchange={(e) => patch.hostLeaves = e.currentTarget.value as PartySettings["hostLeaves"]}>
-          <option value="longest">Longest joined guest</option><option value="anyone">Anyone can take over</option><option value="end">End the party</option>
-        </select>
+        <SettingChoice label="If the host leaves" value={settings.hostLeaves ?? "longest"} options={[{ value: "longest", label: "Longest joined guest" }, { value: "anyone", label: "Anyone can take over" }, { value: "end", label: "End the party" }]} onchange={value => patch.hostLeaves = value as PartySettings["hostLeaves"]} />
       </label>
       <label>Who can pause
-        <select data-testid="party-pause-control" value={settings.pauseControl ?? "host"} onchange={(e) => (patch.pauseControl = e.currentTarget.value as PauseControl)}>
-          <option value="host">Only the host</option>
-          <option value="everyone">Everyone in the party</option>
-        </select>
+        <span data-testid="party-pause-control"><SettingChoice label="Who can pause" value={settings.pauseControl ?? "host"} options={[{ value: "host", label: "Only the host" }, { value: "everyone", label: "Everyone in the party" }]} onchange={value => (patch.pauseControl = value as PauseControl)} /></span>
       </label>
       <p class="party-hint">Guests can pause or resume at most every few seconds, and the party screen shows who paused.</p>
     </details>
@@ -103,11 +95,7 @@
     <details class="permission-group">
       <summary><span>Skipping<small>{settings.skipMode === "vote" ? "Vote · " + (settings.voteThreshold ?? "Majority") : settings.skipMode === "direct" ? "Skip without voting" : "Host only"}</small></span></summary>
       <label>Skip songs
-        <select value={settings.skipMode} onchange={(e) => (patch.skipMode = e.currentTarget.value as SkipMode)}>
-          <option value="off">Guests can’t skip</option>
-          <option value="vote">Vote to skip</option>
-          <option value="direct">Skip without voting</option>
-        </select>
+        <SettingChoice label="Skip songs" value={settings.skipMode} options={[{ value: "off", label: "Guests can’t skip" }, { value: "vote", label: "Vote to skip" }, { value: "direct", label: "Skip without voting" }]} onchange={value => (patch.skipMode = value as SkipMode)} />
       </label>
       {#if settings.skipMode === "vote"}
         <label>A single guest can skip<input type="checkbox" data-testid="party-single-skip" checked={settings.singleGuestSkip ?? true} onchange={(e) => patch.singleGuestSkip = e.currentTarget.checked} /></label>
@@ -166,7 +154,7 @@
   button { min-height: 44px; }
   li small { margin-left: auto; opacity: 0.65; }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: #666; }
-  .connected .dot { background: #e879f9; }
+  .connected .dot { background: var(--party); }
   .none { opacity: 0.6; }
   .party-votes { margin: 0.3rem 0 0; opacity: 0.7; }
   .party-error { color: var(--danger, #b1232d); margin: 0; }

@@ -215,7 +215,7 @@
         <label><span>From</span><input type="text" class="fp-input" autocomplete="off" placeholder="1985" aria-label="Released from"
           aria-invalid={releaseProblem.from} aria-describedby={`${uid}-released-help${releaseProblem.message ? ` ${uid}-released-error` : ""}`}
           bind:value={releaseFromDraft} onkeydown={releaseKey} /></label>
-        <label><span>Through</span><input type="text" class="fp-input" autocomplete="off" placeholder="2014-01-20" aria-label="Released through"
+        <label><span>To</span><input type="text" class="fp-input" autocomplete="off" placeholder="2014-01-20" aria-label="Released to"
           aria-invalid={releaseProblem.to} aria-describedby={`${uid}-released-help${releaseProblem.message ? ` ${uid}-released-error` : ""}`}
           bind:value={releaseToDraft} onkeydown={releaseKey} /></label>
       </div>
@@ -277,7 +277,7 @@
   h3 { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
   .fp-sub { color: var(--muted); font-size: 12px; }
   .fp-sort { display: grid; }
-  .fp-sort-row { display: flex; align-items: center; justify-content: space-between; min-height: 40px; margin: 0; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--text); font: inherit; text-align: left; }
+  .fp-sort-row { display: flex; align-items: center; justify-content: space-between; min-height: 40px; margin: 0; padding: 0 8px; border: 0; border-radius: var(--preset-corner, 8px); background: transparent; color: var(--text); font: inherit; text-align: left; }
   .fp-sort-row[aria-disabled="true"] { opacity: .5; }
   .fp-sort-row[aria-checked="true"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
   .fp-dir { justify-self: start; min-height: 36px; margin: 0; }
@@ -295,7 +295,7 @@
   .fp-apply { min-height: 44px; margin: 0; }
   .fp-range { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
   .fp-range label { display: grid !important; gap: 4px; justify-items: stretch !important; margin: 0; color: var(--muted); font-size: 12px; }
-  .fp-input { box-sizing: border-box; width: 100%; min-width: 0; min-height: 36px; margin: 0; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--base, transparent); color: var(--text); font: inherit; }
+  .fp-input { box-sizing: border-box; width: 100%; min-width: 0; min-height: 36px; margin: 0; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--preset-corner, 8px); background: var(--base, transparent); color: var(--text); font: inherit; }
   /* Inside the sheet and popover an outside focus ring is clipped at the edge. */
   .fp-input:focus-visible { outline-offset: -2px; }
   .fp-input[aria-invalid="true"] { border-color: var(--danger, #e79a93); }

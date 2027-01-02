@@ -64,6 +64,7 @@ const word = (text: string) => [...document.querySelectorAll<HTMLElement>("[data
 const popup = () => document.querySelector<HTMLElement>("dialog[aria-label='Dictionary'], dialog[aria-label='Translation']");
 const button = (label: RegExp) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(node => label.test(node.textContent ?? ""))!;
 const click = async (node: HTMLElement) => { node.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 })); await settle(); };
+const toggleTranslation = () => click(document.querySelector<HTMLElement>("[aria-label='Show translation']")!);
 const pointer = (node: EventTarget, type: string, init: PointerEventInit = {}) => node.dispatchEvent(new PointerEvent(`pointer${type}`, { bubbles: true, cancelable: true, isPrimary: true, pointerId: 1, pointerType: "mouse", ...init }));
 const rest = (ms: number) => new Promise(done => setTimeout(done, ms));
 /** A press of this long, with the click a browser adds at its end. */
@@ -280,7 +281,7 @@ describe("looking up words in lyrics", () => {
     await click(word("rien"));
     expect(popup()!.querySelector(".this-line")).toBeNull();
     await click(popup()!.querySelector<HTMLElement>("[aria-label='Close']")!);
-    window.dispatchEvent(new Event("burrata:toggle-lyrics-translation")); await settle();
+    await toggleTranslation();
     await click(word("rien"));
     expect(popup()!.querySelector(".this-line")!.textContent).toBe("This line: line 2");
     expect(translateLyrics).toHaveBeenCalledTimes(1);
@@ -593,7 +594,7 @@ describe("looking up words in lyrics", () => {
     expect(translateLyrics).not.toHaveBeenCalled(); expect(phrases()).toEqual([]);
     expect(target.querySelector(".translated-line")!.textContent).toBe("The morning shines");
     // Switched on by hand (first off, because the lyrics' own translation is shown).
-    for (let i = 0; i < 2; i++) { window.dispatchEvent(new Event("burrata:toggle-lyrics-translation")); await settle(); }
+    for (let i = 0; i < 2; i++) { await toggleTranslation(); }
     expect(translateLyrics).toHaveBeenCalledTimes(1);
   });
 
@@ -634,7 +635,7 @@ describe("looking up words in lyrics", () => {
       await click(second()); await click(button(/^Explain with AI$/));
       expect(call).toHaveBeenCalledWith("explain_lyrics_word", expect.objectContaining({ line: "Oh ma vie", before: ["Je suis là pour toi", "Oh ma vie", "Tu es dans la nuit"], after: ["Et le vent est froid"] }));
       await click(popup()!.querySelector<HTMLElement>("[aria-label='Close']")!);
-      window.dispatchEvent(new Event("burrata:toggle-lyrics-translation")); await settle();
+      await toggleTranslation();
       await click(second());
       expect(popup()!.querySelector(".this-line")!.textContent).toContain("translated 3");
       destroy!(); destroy = undefined; document.body.innerHTML = ""; lyricsTranslationChoice.set(false);
@@ -778,7 +779,7 @@ describe("looking up words in lyrics", () => {
     const translateLyrics = vi.fn(async (sourceHash: string, lines: { id: string }[], _progress: unknown, _signal: unknown, options?: { targetLanguage?: string }) => ({ sourceHash, targetLanguage: options?.targetLanguage ?? "en", provider: "googleFree", fallbackUsed: false, lines: lines.map((line, index) => ({ id: line.id, text: `rad ${index + 1}` })) }));
     const changeTranslationLanguage = vi.fn(async () => {});
     const { target } = await show({ translateLyrics, changeTranslationLanguage }, ENGLISH);
-    window.dispatchEvent(new Event("burrata:toggle-lyrics-translation")); await settle();
+    await toggleTranslation();
     expect(translateLyrics).not.toHaveBeenCalled();
     expect(target.querySelector(".translation-ask span")!.textContent).toBe("These lyrics are already in English.");
     await click(target.querySelector<HTMLElement>("[aria-label='Translate into']")!);
@@ -985,26 +986,29 @@ describe("the setting", () => {
     await click(target.querySelector<HTMLElement>("[aria-label='Remove the French dictionary']")!);
     expect(call).toHaveBeenCalledWith("remove_dictionary", { language: "fr" });
     expect(target.textContent).not.toContain("French dictionary");
-    const select = target.querySelector<HTMLSelectElement>("[aria-label='Dictionary to download']")!;
-    select.value = "fr"; select.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    await click(target.querySelector<HTMLElement>("[aria-label^='Dictionary to download']")!);
+    await click(button(/French/));
     await click(button(/^Download$/));
     expect(call).toHaveBeenCalledWith("download_dictionary", { language: "fr" });
     expect(target.textContent).toContain("French dictionary");
   });
   it("chooses what a click does, and says what holding does", async () => {
     lyricsLookup.set(true); lyricsLookup.setClick("jump");
-    const target = await open(false), select = target.querySelector<HTMLSelectElement>("#lyrics-click-setting")!;
-    expect(select.value).toBe("jump");
+    const target = await open(false), choice = target.querySelector<HTMLButtonElement>("#lyrics-click-setting")!;
+    expect(choice.getAttribute("aria-label")).toBe("Click or tap in lyrics: Jump to that position");
     expect(target.textContent).toContain("Press and hold a word to look it up.");
-    select.value = "word"; select.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    await click(choice);
+    await click(button(/Look up the word/));
     expect(localStorage.getItem("burrata.lyrics-click.v1")).toBe("word");
     expect(target.textContent).toContain("Press and hold a word to jump to its line.");
   });
   it("has no dictionaries to manage for a guest", async () => {
-    lyricsLookup.set(true);
+    lyricsLookup.set(true); lyricsLookup.setClick("jump");
     const target = await open(false);
     expect(target.textContent).toContain("the server sends the word to Wiktionary");
-    expect(target.querySelector("[aria-label='Dictionary to download'], button:not(details button)")).toBeNull();
+    // The one control beside the switch is the guest's own click setting: nothing of the host's dictionaries.
+    expect(target.querySelector("[aria-label^='Dictionary to download'], select")).toBeNull();
+    expect([...target.querySelectorAll("button:not(details button)")].map(item => item.getAttribute("aria-label"))).toEqual(["Click or tap in lyrics: Jump to that position"]);
     expect(call).not.toHaveBeenCalled();
   });
 });

@@ -4,7 +4,7 @@
   import SettingRow from "./SettingRow.svelte";
   import SettingsDisclosure from "./SettingsDisclosure.svelte";
   import type { Snippet } from "svelte";
-  import { INTERFACE_FONTS, type InterfaceFont } from "./lib/interface-font";
+  import { INTERFACE_FONTS, interfaceFontChoices, type InterfaceFont } from "./lib/interface-font";
   import { readName, saveName } from "./lib/device-name";
   import { APPEARANCE_PRESETS, DEFAULT_PRINT_THEME, PRINT_CORNERS, PRINT_PALETTES, type PrintTheme } from "./lib/print-theme";
 
@@ -57,20 +57,10 @@
   </SettingRow>
   {#if printTheme.enabled}
     <SettingRow label="Print palette" indent>
-      <select aria-label="Print palette" value={printTheme.palette} onchange={event => {
-        const choice = PRINT_PALETTES.find(option => option.value === event.currentTarget.value);
-        if (choice) onPrintTheme({ ...printTheme, palette: choice.value });
-      }}>
-        {#each PRINT_PALETTES as { value, label } (value)}<option {value}>{label}</option>{/each}
-      </select>
+      <SettingChoice label="Print palette" value={printTheme.palette} options={PRINT_PALETTES} onchange={value => { const choice = PRINT_PALETTES.find(option => option.value === value); if (choice) onPrintTheme({ ...printTheme, palette: choice.value }); }} />
     </SettingRow>
     <SettingRow label="Button corners" indent>
-      <select aria-label="Button corners" value={printTheme.corners} onchange={event => {
-        const choice = PRINT_CORNERS.find(option => option.value === event.currentTarget.value);
-        if (choice) onPrintTheme({ ...printTheme, corners: choice.value });
-      }}>
-        {#each PRINT_CORNERS as { value, label } (value)}<option {value}>{label}</option>{/each}
-      </select>
+      <SettingChoice label="Button corners" value={printTheme.corners} options={PRINT_CORNERS} onchange={value => { const choice = PRINT_CORNERS.find(option => option.value === value); if (choice) onPrintTheme({ ...printTheme, corners: choice.value }); }} />
     </SettingRow>
     <SettingRow label="Print theme defaults" indent wrap={false}>
       <button type="button" aria-label="Reset print theme" onclick={resetPrintTheme}>Reset</button>
@@ -78,7 +68,7 @@
   {/if}
   {#if onInterfaceFont}
     <SettingRow label="Interface font" wrap={false}>
-      <SettingChoice id="appearance-font" label="Interface font" wrapValue value={interfaceFont} options={INTERFACE_FONTS}
+      <SettingChoice id="appearance-font" label="Interface font" wrapValue value={interfaceFont} options={interfaceFontChoices(interfaceFont)}
         onchange={value => {
           const choice = INTERFACE_FONTS.find(option => option.value === value);
           if (choice) onInterfaceFont?.(choice.value);

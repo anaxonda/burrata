@@ -1,6 +1,6 @@
 <script lang="ts">
+  import { sheetDialog } from "./lib/sheet-dialog";
   import Tabs from "./Tabs.svelte";
-  import { modalDialog } from "./lib/modal-dialog";
   import { onDestroy } from "svelte";
   import { call } from "./lib/api";
   import type { RadioStation } from "./RadioView.svelte";
@@ -12,7 +12,7 @@
   onDestroy(() => { disposed = true; });
   function stationTags(station: RadioStation, max = 3) { return (station.tags ?? "").split(/[;,]/).map(tag => tag.trim()).filter(Boolean).slice(0,max); }
   function activate(node: HTMLDialogElement) {
-    const modal = modalDialog(node, onClose);
+    const modal = sheetDialog(node, onClose);
     node.querySelector<HTMLInputElement>("input")?.focus();
     return modal;
   }
@@ -44,6 +44,6 @@
 </dialog>
 
 <style>
-  .add-radio-dialog{box-sizing:border-box;width:min(620px,calc(100vw - 32px));max-width:calc(100vw - 32px);max-height:calc(100svh - 32px - var(--sai-top));overflow:auto;padding:22px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--text)}
-  .add-radio-dialog::backdrop{background:#0009}header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:18px}h2{margin:0;font-size:20px}:global(.add-tabs){margin-bottom:16px}.station-search label{display:grid;gap:6px;min-width:0;color:var(--muted);font-size:12px}.station-search input{box-sizing:border-box;min-width:0;width:100%;padding:9px;border:1px solid var(--line);border-radius:7px;background:var(--raised);color:var(--text);font:inherit}.custom-station{display:grid;gap:14px}.custom-station>button{justify-self:start}.custom-station small{color:var(--muted);font-size:12px;line-height:1.5}.search-results{list-style:none;padding:0;margin:16px 0 0}.search-results li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--line)}.search-results li div{display:grid;gap:4px;min-width:0;overflow-wrap:anywhere}.search-results small{color:var(--muted);font-size:12px}.error{padding:12px;border:1px solid var(--danger);border-radius:8px;color:var(--danger)}@media(max-width:420px){.add-radio-dialog{padding:16px}}
+  .add-radio-dialog{box-sizing:border-box;width:min(620px,calc(100vw - 32px));max-width:calc(100vw - 32px);max-height:calc(100svh - 32px - var(--sai-top));overflow:auto;padding:22px;border:1px solid var(--line);border-radius:var(--preset-corner, 12px);background:var(--surface);color:var(--text)}
+  .add-radio-dialog::backdrop{background:#0009}header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:18px}h2{margin:0;font-size:20px}:global(.add-tabs){margin-bottom:16px}.station-search label{display:grid;gap:6px;min-width:0;color:var(--muted);font-size:12px}.station-search input{box-sizing:border-box;min-width:0;width:100%;padding:9px;border:1px solid var(--line);border-radius:var(--preset-corner, 7px);background:var(--raised);color:var(--text);font:inherit}.custom-station{display:grid;gap:14px}.custom-station>button{justify-self:start}.custom-station small{color:var(--muted);font-size:12px;line-height:1.5}.search-results{list-style:none;padding:0;margin:16px 0 0}.search-results li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--line)}.search-results li div{display:grid;gap:4px;min-width:0;overflow-wrap:anywhere}.search-results small{color:var(--muted);font-size:12px}.error{padding:12px;border:1px solid var(--danger);border-radius:var(--preset-corner, 8px);color:var(--danger)}@media(max-width:420px){.add-radio-dialog{padding:16px}}
 </style>

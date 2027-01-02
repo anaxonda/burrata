@@ -8,5 +8,5 @@
 
 <style>
   svg { display:inline-block; flex:none; vertical-align:middle; }
-  .filled { color: color-mix(in srgb, var(--danger) 60%, #f1768d); }
+  .filled { color: var(--heart); }
 </style>

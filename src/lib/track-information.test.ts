@@ -249,3 +249,52 @@ describe("the artist of a song many artists share a name with", () => {
     await expect(loader.load(radio)).rejects.toThrow("busy");
   });
 });
+
+describe("artist card with busy catalogs", () => {
+  const song = { id: "radio:1", provider: "catalog", artist: "Example Duo", title: "Example Song", provenance: {} } as never;
+  const mb = (n: number) => ({ provider: "musicbrainz" as const, id: `00000000-0000-4000-8000-00000000000${n}` });
+  const discogs = { provider: "discogs" as const, id: "7" };
+  const page = (results: unknown[], warnings: string[] = []) => ({ results, warnings }) as never;
+  const profile = (biography: string | null) => ({ biography }) as never;
+  const busy = "MusicBrainz artist search failed: MusicBrainz is busy. Try again in a moment.";
+
+  it("takes the quick answer and only then the full search", async () => {
+    const searchArtists = vi.fn(async () => page([{ name: "Example Duo", artist: mb(2) }]));
+    const quickSearchArtists = vi.fn(async () => page([{ name: "Example Duo", artist: mb(1) }]));
+    const getArtistProfile = vi.fn(async () => profile("Text."));
+    const loader = createTrackArtistInformationLoader({ searchArtists, quickSearchArtists, getArtistProfile });
+    expect((await loader.load(song))?.primaryArtist.artist).toEqual(mb(1));
+    expect(searchArtists).not.toHaveBeenCalled();
+    quickSearchArtists.mockResolvedValueOnce(page([]));
+    loader.clear();
+    expect((await loader.load(song))?.primaryArtist.artist).toEqual(mb(2));
+  });
+
+  it("shows the Discogs artist when MusicBrainz cannot answer", async () => {
+    const loader = createTrackArtistInformationLoader({
+      searchArtists: async () => page([{ name: "Example Duo", artist: discogs }], [busy]),
+      getArtistProfile: async () => profile("Discogs text."),
+    });
+    expect((await loader.load(song))?.profile.biography).toBe("Discogs text.");
+    const failingProfile = createTrackArtistInformationLoader({
+      searchArtists: async () => page([{ name: "Example Duo", artist: mb(1) }, { name: "Example Duo", artist: discogs }]),
+      getArtistProfile: async artist => { if (artist.provider === "musicbrainz") throw new Error("busy"); return profile("Discogs text."); },
+    });
+    expect((await failingProfile.load(song))?.profile.biography).toBe("Discogs text.");
+  });
+
+  it("never takes a namesake, and reports an unanswered search", async () => {
+    const getArtistProfile = vi.fn(async () => profile("A stranger."));
+    const namesakes = createTrackArtistInformationLoader({
+      searchArtists: async () => page([{ name: "Example Duo", artist: discogs }, { name: "Example Duo (2)", artist: { provider: "discogs", id: "8" } }], [busy]),
+      getArtistProfile,
+    });
+    await expect(namesakes.load(song)).rejects.toThrow();
+    const two = createTrackArtistInformationLoader({
+      searchArtists: async () => page([{ name: "Example Duo", artist: mb(1) }, { name: "Example Duo", artist: mb(2) }]),
+      getArtistProfile,
+    });
+    expect(await two.load(song)).toBeNull();
+    expect(getArtistProfile).not.toHaveBeenCalled();
+  });
+});

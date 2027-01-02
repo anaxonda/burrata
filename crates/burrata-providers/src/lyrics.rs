@@ -468,6 +468,15 @@ async fn public_lyrics_at(
     .unwrap_or_else(|_| response("providerUnavailable"))
 }
 
+/// The LRCLIB search address, replaced by a local one in tests.
+pub(crate) fn search_endpoint() -> Url {
+    #[cfg(test)]
+    if let Ok((_, search)) = TEST_ENDPOINTS.try_with(Clone::clone) {
+        return search;
+    }
+    Url::parse(SEARCH_ENDPOINT).expect("static LRCLIB search endpoint")
+}
+
 pub async fn get_current_track_lyrics(request: LyricsRequest) -> LyricsResponse {
     cached_track_lyrics(request, None, LOOKUP_BUDGET).await
 }
@@ -1283,10 +1292,12 @@ async fn lookup_with_search(
             return search_fallback(&client, search_url, request).await;
         }
     };
-    if http_response.status() == reqwest::StatusCode::NOT_FOUND
-        || http_response.status().is_server_error()
-    {
+    // A busy service gets the plain search alone.
+    if http_response.status().is_server_error() {
         return search_fallback(&client, search_url, request).await;
+    }
+    if http_response.status() == reqwest::StatusCode::NOT_FOUND {
+        return search_all_spellings(&client, search_url, request).await;
     }
     if http_response.status() != reqwest::StatusCode::OK
         || http_response
@@ -1317,7 +1328,7 @@ async fn lookup_with_search(
     };
     let classified = classify_record(request, record);
     if classified.status == "unmatched" {
-        search_fallback(&client, search_url, request).await
+        search_all_spellings(&client, search_url, request).await
     } else if classified.status == "unsynced" {
         // Leave time to return the exact text before the caller's deadline.
         let remaining = deadline
@@ -1337,6 +1348,52 @@ async fn lookup_with_search(
         }
     } else {
         classified
+    }
+}
+
+/// Most songs that have words are found by now, and need no other spelling.
+const SPELLINGS_AFTER: Duration = Duration::from_millis(300);
+
+/// The names as written, and beside them their other spellings when that has not found the song.
+async fn search_all_spellings(
+    client: &reqwest::Client,
+    endpoint: &Url,
+    request: &LyricsRequest,
+) -> LyricsResponse {
+    let primary = search_fallback(client, endpoint, request);
+    tokio::pin!(primary);
+    let early = tokio::select! {
+        found = &mut primary => Some(found),
+        () = tokio::time::sleep(SPELLINGS_AFTER) => None,
+    };
+    // A service that did not answer, or asked to be left alone, is not asked more.
+    if early
+        .as_ref()
+        .is_some_and(|found| !missing(found) || found.status == "providerUnavailable")
+    {
+        return early.unwrap_or_else(|| response("notFound"));
+    }
+    let (primary, (other, seen)) = tokio::join!(
+        async {
+            match early {
+                Some(found) => found,
+                None => primary.await,
+            }
+        },
+        crate::lyrics_forms::search(client, endpoint, request)
+    );
+    match other {
+        Some(other)
+            if missing(&primary) || (primary.status == "unsynced" && other.status == "synced") =>
+        {
+            other
+        }
+        None if missing(&primary) && primary.status != "providerUnavailable" => {
+            crate::lyrics_forms::search_tolerant(client, endpoint, request, &seen)
+                .await
+                .unwrap_or(primary)
+        }
+        _ => primary,
     }
 }
 
@@ -1492,7 +1549,7 @@ async fn read_bounded_body(response: &mut reqwest::Response) -> Option<Vec<u8>> 
     read_bounded_body_limit(response, MAX_RESPONSE_BYTES).await
 }
 
-async fn read_bounded_body_limit(
+pub(crate) async fn read_bounded_body_limit(
     response: &mut reqwest::Response,
     limit: usize,
 ) -> Option<Vec<u8>> {

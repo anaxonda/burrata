@@ -6,6 +6,8 @@ export interface DiscoveryTarget {
   song?: string;
   country?: string;
   genre?: string;
+  /** Concerts, starting on the venues view. */
+  venues?: boolean;
 }
 
 type Shortcut = {
@@ -32,9 +34,9 @@ export function discoveryShortcut(text: string, available: readonly DiscoveryDes
     const concerts = /^(?:concerts|live shows) (?:by|for) (.+)$/i.exec(query)?.[1];
     if (concerts && valid(concerts)) return { destination: "concerts", draft: concerts, label: `Browse concerts by ${concerts}` };
   }
-  if (available.includes("venues")) {
+  if (available.includes("concerts")) {
     const venues = /^venues (?:for|played by) (.+)$/i.exec(query)?.[1];
-    if (venues && valid(venues)) return { destination: "venues", draft: venues, label: `Find venues played by ${venues}` };
+    if (venues && valid(venues)) return { destination: "concerts", draft: venues, target: { venues: true }, label: `Find venues played by ${venues}` };
   }
   if (available.includes("works")) {
     const composer = /^(?:works|compositions) by (.+)$/i.exec(query)?.[1];

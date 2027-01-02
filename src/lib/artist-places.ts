@@ -37,6 +37,8 @@ export type PlaceSort = "name" | "popular";
 export interface PlacePage<T> {
   items: T[];
   nextOffset: number | null;
+  /** When MusicBrainz refused and this is an earlier answer. */
+  savedAt?: string | null;
 }
 export interface CatalogArtistPlacePage extends PlacePage<ArtistPlace> {
   area: ArtistArea;
@@ -53,6 +55,8 @@ export interface LoadedPlaces<T> {
   items: T[];
   nextOffset?: number | null;
   failed?: boolean;
+  busy?: boolean;
+  savedAt?: string;
 }
 export interface ArtistPlacesEntry {
   draft?: string;
@@ -134,11 +138,26 @@ export function placePage<T>(previous: LoadedPlaces<T>, page: PlacePage<T>, id: 
     if (items.size === PLACE_ROWS) break;
     items.set(id(item), item);
   }
+  const savedAt = page.savedAt ?? previous.savedAt;
   return {
+    ...(savedAt ? { savedAt } : {}),
     items: [...items.values()],
     nextOffset: items.size < PLACE_ROWS && Number.isSafeInteger(page.nextOffset)
       && page.nextOffset! > offset && page.nextOffset! <= 1000 ? page.nextOffset : null,
   };
+}
+
+export const MUSICBRAINZ_BUSY = "MusicBrainz is busy. Try again in a moment.";
+
+export function isBusyError(error: unknown): boolean {
+  return String((error as { message?: unknown } | null)?.message ?? error).includes(MUSICBRAINZ_BUSY);
+}
+
+export function savedAgo(savedAt: string, now = Date.now()): string {
+  const minutes = Math.max(0, Math.floor((now - Date.parse(savedAt)) / 60_000));
+  const [count, unit] = minutes < 60 ? [minutes, "minute"]
+    : minutes < 1440 ? [Math.floor(minutes / 60), "hour"] : [Math.floor(minutes / 1440), "day"];
+  return count ? `Saved ${count} ${unit}${count === 1 ? "" : "s"} ago` : "Saved just now";
 }
 
 export function areaQualifier(area: ArtistArea): string {

@@ -18,6 +18,7 @@ beforeEach(()=>{
   vi.stubGlobal("localStorage",{getItem:(key:string)=>storage.get(key)??null,setItem:(key:string,value:string)=>storage.set(key,value)});
   mocks.call.mockReset();
 });
+import { commitRemoval } from "./lib/undo-removal.svelte";
 afterEach(async()=>{if(instance)await unmount(instance);instance=null;document.body.innerHTML="";vi.unstubAllGlobals();});
 it("saves only an explicit subscription, offers review, pause and remove",async()=>{
   const review=vi.fn();instance=mount(SoulseekWishlist,{target:document.body,props:{visible:true,query:"Artist Track",onReview:review}});await tick();
@@ -28,6 +29,9 @@ it("saves only an explicit subscription, offers review, pause and remove",async(
   const checkbox=document.querySelector<HTMLInputElement>('input[type=checkbox]')!;checkbox.checked=false;checkbox.dispatchEvent(new Event('change',{bubbles:true}));await tick();
   expect(JSON.parse(localStorage.getItem(WISHLIST_KEY)!).entries[0].enabled).toBe(false);
   document.querySelector<HTMLButtonElement>('[aria-label="Remove wishlist search Artist Track"]')!.click();await tick();
+  expect(document.querySelector(".entry")).toBeNull();
+  expect(JSON.parse(localStorage.getItem(WISHLIST_KEY)!).entries).toHaveLength(1);
+  await commitRemoval();
   expect(JSON.parse(localStorage.getItem(WISHLIST_KEY)!).entries).toEqual([]);
   expect(mocks.call).not.toHaveBeenCalled();
 });

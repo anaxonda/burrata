@@ -1084,6 +1084,7 @@ const SEEDED: &[(&str, &str)] = &[
     ("discogsToken", "SEEDSECRET-discogs-77be20"),
     ("lastfmApiKey", "SEEDSECRET-lastfm-5d41aa"),
     ("acoustidApiKey", "SEEDSECRET-acoustid-c0ffee"),
+    ("setlistfmApiKey", "SEEDSECRET-setlistfm-1c0de5"),
     ("lyricsTranslationApiKey", "SEEDSECRET-lyrics-b16b00"),
 ];
 const SEEDED_COOKIE: &str = "SEEDSECRET-session-cookie-4e77";
