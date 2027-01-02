@@ -79,11 +79,19 @@ pub struct ProfileLock {
     dir: PathBuf,
     owner: Owner,
     files: [File; 2],
+    /// The server that took it has stopped; only its workers still hold it.
+    retired: AtomicBool,
 }
 
 impl ProfileLock {
     pub fn owner(&self) -> Owner {
         self.owner
+    }
+
+    /// A server stopped. What still holds the lock keeps other programs out, but a server
+    /// started later in this process may take it over.
+    pub fn retire(&self) {
+        self.retired.store(true, Ordering::Release);
     }
 }
 
@@ -101,9 +109,13 @@ impl Drop for ProfileLock {
 /// The app's lock in this process, so that its own sharing can join it.
 static APP_HELD: Mutex<Vec<Weak<ProfileLock>>> = Mutex::new(Vec::new());
 
-fn app_held() -> std::sync::MutexGuard<'static, Vec<Weak<ProfileLock>>> {
-    APP_HELD
-        .lock()
+/// Server locks of this process, for [`ProfileLock::retire`].
+static SERVER_HELD: Mutex<Vec<Weak<ProfileLock>>> = Mutex::new(Vec::new());
+
+fn held(
+    list: &'static Mutex<Vec<Weak<ProfileLock>>>,
+) -> std::sync::MutexGuard<'static, Vec<Weak<ProfileLock>>> {
+    list.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
@@ -120,7 +132,7 @@ pub fn acquire(dir: &Path, owner: Owner) -> Result<Arc<ProfileLock>, LockError> 
 /// process holds it for `dir`, else a server's.
 pub fn join(dir: &Path) -> Result<Arc<ProfileLock>, LockError> {
     let canonical = canonical(dir)?;
-    let held = app_held()
+    let held = held(&APP_HELD)
         .iter()
         .filter_map(Weak::upgrade)
         .find(|lock| lock.dir == canonical);
@@ -137,6 +149,21 @@ pub fn acquire_within(
     wait: Duration,
 ) -> Result<Arc<ProfileLock>, LockError> {
     let dir = canonical(dir)?;
+    if owner == Owner::Server {
+        let stopped = held(&SERVER_HELD)
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|lock| {
+                lock.dir == dir
+                    && lock
+                        .retired
+                        .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+            });
+        if let Some(lock) = stopped {
+            return Ok(lock);
+        }
+    }
     let open = |name: &str| {
         OpenOptions::new()
             .read(true)
@@ -178,11 +205,15 @@ pub fn acquire_within(
         dir,
         owner,
         files: [app, server],
+        retired: AtomicBool::new(false),
     });
-    if owner == Owner::App {
-        let mut held = app_held();
-        held.retain(|lock| lock.strong_count() > 0);
-        held.push(Arc::downgrade(&lock));
+    {
+        let mut locks = held(match owner {
+            Owner::App => &APP_HELD,
+            Owner::Server => &SERVER_HELD,
+        });
+        locks.retain(|lock| lock.strong_count() > 0);
+        locks.push(Arc::downgrade(&lock));
     }
     Ok(lock)
 }
@@ -318,6 +349,37 @@ fn release(version: &str) -> Option<(u64, u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A worker that outlives its host still holds the store, so the lock must stay.
+    #[test]
+    fn the_lock_lasts_as_long_as_a_database_is_open_and_a_stopped_server_can_be_taken_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = burrata_store::storage::Store::open(
+            &dir.path().join(LIBRARY_FILE),
+            Arc::new(burrata_store::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        let lock = now(dir.path(), Owner::Server).unwrap();
+        store.hold(lock.clone());
+        drop(lock);
+        assert!(now(dir.path(), Owner::Server).is_err());
+        assert!(now(dir.path(), Owner::App).is_err());
+        let first = held(&SERVER_HELD)
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|lock| lock.dir == canonical(dir.path()).unwrap())
+            .unwrap();
+        first.retire();
+        drop(first);
+        assert!(
+            now(dir.path(), Owner::App).is_err(),
+            "only a server takes over"
+        );
+        let next = now(dir.path(), Owner::Server).unwrap();
+        assert!(now(dir.path(), Owner::Server).is_err(), "only once");
+        drop((next, store));
+        now(dir.path(), Owner::App).unwrap();
+    }
 
     fn now(dir: &Path, owner: Owner) -> Result<Arc<ProfileLock>, LockError> {
         acquire_within(dir, owner, Duration::ZERO)

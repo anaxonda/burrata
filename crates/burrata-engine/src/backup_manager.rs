@@ -375,6 +375,10 @@ pub struct BackupManager {
     settings_previews: Mutex<HashMap<String, SettingsImportRecord>>,
     schedule_job_running: AtomicBool,
     active_job: Mutex<Option<String>>,
+    /// Set under the `active_job` lock: no job starts after it.
+    closed: AtomicBool,
+    /// One clone per worker thread that has not ended.
+    workers: Arc<()>,
     restore_freeze: Mutex<Option<RestoreFreeze>>,
     hooks: BackupHooks,
 }
@@ -438,6 +442,8 @@ impl BackupManager {
             settings_previews: Mutex::new(HashMap::new()),
             schedule_job_running: AtomicBool::new(false),
             active_job: Mutex::new(None),
+            closed: AtomicBool::new(false),
+            workers: Arc::new(()),
             restore_freeze: Mutex::new(None),
             hooks: BackupHooks::default(),
         }
@@ -1402,7 +1408,9 @@ impl BackupManager {
         self.trim_finished_jobs();
         let manager = self.clone();
         let task_id = job_id.clone();
+        let running = self.workers.clone();
         burrata_core::rt::spawn_blocking(move || {
+            let _running = running;
             manager.run_create(
                 app.as_ref(),
                 &task_id,
@@ -1814,6 +1822,23 @@ impl BackupManager {
         Ok(schedule)
     }
 
+    /// Start no further job, and wait for the backup or restore that runs. A stopping host
+    /// calls this before it gives up the profile.
+    pub async fn shutdown(&self) {
+        {
+            let _active = self
+                .active_job
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.closed.store(true, Ordering::Release);
+        }
+        while self.active_job.lock().is_ok_and(|active| active.is_some())
+            || Arc::strong_count(&self.workers) > 1
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
     pub fn start_scheduler(self: &Arc<Self>, app: Arc<dyn EventSink>) {
         let scheduler = Arc::downgrade(self);
         burrata_core::rt::spawn(async move {
@@ -1921,6 +1946,9 @@ impl BackupManager {
             .active_job
             .lock()
             .map_err(|_| "Backup active-job lock was poisoned")?;
+        if self.closed.load(Ordering::Acquire) {
+            return Err("Burrata is stopping".into());
+        }
         if active.is_some() {
             return Err("Another backup or restore is already running".into());
         }
@@ -3343,7 +3371,9 @@ impl BackupManager {
         self.trim_finished_jobs();
         let manager = self.clone();
         let task_id = job_id.clone();
+        let running = self.workers.clone();
         burrata_core::rt::spawn_blocking(move || {
+            let _running = running;
             let restart = manager.run_restore(app.as_ref(), &task_id, job, &preview_id, request);
             // The restart observer may open the same profile immediately.
             // Release this worker's store and history references first.
@@ -4014,6 +4044,35 @@ mod tests {
     use super::*;
     use crate::backup_archive::{inspect_archive, ArchiveInput};
     use rusqlite::Connection;
+
+    #[tokio::test]
+    async fn a_stopping_host_waits_for_the_running_backup_and_admits_no_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(
+            Store::open(
+                &dir.path().join("burrata.sqlite"),
+                Arc::new(burrata_store::hooks::NoopStoreHooks),
+            )
+            .unwrap(),
+        );
+        let history =
+            Arc::new(PlaybackHistory::open(&dir.path().join("playback-history.sqlite")).unwrap());
+        let manager = Arc::new(BackupManager::new(dir.path().into(), store, history));
+        manager.reserve_job("job").unwrap();
+        let worker = manager.workers.clone();
+        let stopping = tokio::spawn({
+            let manager = manager.clone();
+            async move { manager.shutdown().await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert!(!stopping.is_finished(), "the job is not released");
+        manager.release_job("job");
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert!(!stopping.is_finished(), "the worker has not ended");
+        drop(worker);
+        stopping.await.unwrap();
+        assert!(manager.reserve_job("next").is_err());
+    }
 
     fn media_restore_record(root: &Path, media_bytes: &[u8]) -> PreviewRecord {
         media_restore_record_mode(root, media_bytes, true)

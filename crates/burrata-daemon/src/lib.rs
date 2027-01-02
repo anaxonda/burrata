@@ -435,6 +435,9 @@ impl RunningDaemon {
         // still moves staged files or rewrites job rows.
         self.service.ctx.shutdown_workers().await;
         self.service.writers.closed().await;
+        if let Some(backups) = &self.service.ctx.backups {
+            backups.manager.shutdown().await;
+        }
         // Persist the queue and position (writes are otherwise coalesced).
         if let Some(playback) = &self.service.ctx.playback {
             let playback = playback.clone();
@@ -445,6 +448,7 @@ impl RunningDaemon {
         if !self.desktop_library {
             discovery::remove(&self.data_dir, &self.tokens);
         }
+        self._lock.retire();
     }
 
     /// Whether anything still wants this daemon: sound, a download, or a request within `quiet`.
@@ -473,6 +477,22 @@ impl RunningDaemon {
     /// [`RunningDaemon::request_shutdown`] or a listener failure).
     pub fn request_shutdown(&self) {
         let _ = self.shutdown.send(true);
+    }
+}
+
+struct Retire(Option<Arc<ProfileLock>>);
+
+impl Retire {
+    fn disarm(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Retire {
+    fn drop(&mut self) {
+        if let Some(lock) = &self.0 {
+            lock.retire();
+        }
     }
 }
 
@@ -540,6 +560,8 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     }
     let lock = profile_lock::acquire(&data_dir, profile_lock::Owner::Server)
         .map_err(|error| error.to_string())?;
+    // A failed start may leave workers behind: a later start in this process takes over.
+    let failed_start = Retire(Some(lock.clone()));
     if desktop {
         profile_lock::check_desktop_library(&data_dir, &app_version)?;
     }
@@ -563,6 +585,8 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         Store::open(&data_dir.join("burrata.sqlite"), hooks::store_hooks())
             .map_err(|error| error.to_string())?,
     );
+    // The lock outlives every worker that can still write.
+    store.hold(lock.clone());
     store.spawn_background_maintenance(std::time::Duration::from_secs(60));
     let history = Arc::new(PlaybackHistory::open_with_barrier(
         &data_dir.join("playback-history.sqlite"),
@@ -573,6 +597,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             "open the Burrata app once and let it finish starting, close it, then try again".into(),
         );
     }
+    history.hold(lock.clone());
     store.set_play_stats_source(history.clone());
     history.spawn_stats_backfill();
     if let Err(error) = burrata_engine::backup_manager::finalize_pending_restore(&data_dir) {
@@ -1500,6 +1525,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         })
     };
     let announce = network_addr.and_then(|addr| web.announce_pairing(addr.port()));
+    failed_start.disarm();
     Ok(RunningDaemon {
         youtube_support,
         addr,

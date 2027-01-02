@@ -362,6 +362,8 @@ pub struct PlaybackHistory {
     wal_path: Option<std::path::PathBuf>,
     connection: Mutex<Connection>,
     library_barrier: burrata_store::storage::LibraryWriteBarrier,
+    /// Dropped after the connection (see [`PlaybackHistory::hold`]).
+    keep_alive: std::sync::OnceLock<Box<dyn std::any::Any + Send + Sync>>,
 }
 
 pub struct HistoryRestoreFreeze {
@@ -384,6 +386,11 @@ impl Drop for HistoryRestoreFreeze {
 }
 
 impl PlaybackHistory {
+    /// Like `Store::hold`.
+    pub fn hold(&self, guard: impl std::any::Any + Send + Sync) {
+        let _ = self.keep_alive.set(Box::new(guard));
+    }
+
     pub fn open(path: &Path) -> Result<Self, String> {
         Self::open_with_barrier(path, Arc::new(tokio::sync::RwLock::new(())))
     }
@@ -418,6 +425,7 @@ impl PlaybackHistory {
             wal_path: Some(std::path::PathBuf::from(format!("{}-wal", path.display()))),
             connection: Mutex::new(connection),
             library_barrier,
+            keep_alive: Default::default(),
         })
     }
 
