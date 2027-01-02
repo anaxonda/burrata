@@ -337,6 +337,10 @@ pub(super) fn call<'a>(
                     )
                 })
                 .await?;
+                // The window works with paths, as the desktop app's own command does.
+                if ctx.caller.shows_host_paths() {
+                    return encode(ctx, &scan);
+                }
                 Ok(json!({
                     "files": scan.files.iter().map(|file| json!({
                         "id": playlist_file_id(&file.path),

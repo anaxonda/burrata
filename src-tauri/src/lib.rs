@@ -7594,6 +7594,9 @@ async fn pick_import_audio_sources(
         .collect())
 }
 pub(crate) use burrata_core::file_identity::is_supported_import_audio;
+#[cfg(test)]
+use burrata_service::local_files::asset_presence_for_paths as registered_asset_presence_for_paths;
+use burrata_service::local_files::{asset_presence_for_paths, TrackInfoFile};
 use burrata_service::local_import::{
     collect_audio_files as collect_import_audio_files, file_seal as local_audio_file_seal,
     LocalAudioFileSeal,
@@ -8977,24 +8980,6 @@ async fn list_track_files(
     )
     .await
 }
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct TrackInfoFile {
-    #[serde(flatten)]
-    asset: LocalAsset,
-    presence: &'static str,
-}
-
-fn track_info_file(asset: LocalAsset) -> TrackInfoFile {
-    let presence = match std::fs::metadata(&asset.path) {
-        Ok(metadata) if metadata.is_file() => "present",
-        Ok(_) => "missing",
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "missing",
-        Err(_) => "unverified",
-    };
-    TrackInfoFile { asset, presence }
-}
-
 #[tauri::command]
 async fn list_track_info_files(
     state: State<'_, AppState>,
@@ -9455,28 +9440,13 @@ async fn list_assets_for_paths(
         .await
         .map_err(|error| error.to_string())?
 }
-fn registered_asset_presence_for_paths(
-    store: &storage::Store,
-    paths: &[String],
-) -> Result<Vec<TrackInfoFile>> {
-    let mut seen = std::collections::HashSet::new();
-    // The Store accepts at most 200 paths and returns newest registrations first.
-    store.list_assets_for_paths(paths).map(|files| {
-        files
-            .into_iter()
-            .filter(|asset| seen.insert(asset.path.clone()))
-            .map(track_info_file)
-            .collect()
-    })
-}
-
 #[tauri::command]
 async fn list_asset_presence_for_paths(
     state: State<'_, AppState>,
     paths: Vec<String>,
 ) -> Result<Vec<TrackInfoFile>> {
     let store = state.store.clone();
-    tokio::task::spawn_blocking(move || registered_asset_presence_for_paths(&store, &paths))
+    tokio::task::spawn_blocking(move || asset_presence_for_paths(&store, &paths))
         .await
         .map_err(|error| error.to_string())?
 }

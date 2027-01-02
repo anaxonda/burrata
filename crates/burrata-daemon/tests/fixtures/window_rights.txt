@@ -125,6 +125,7 @@ xxxxxxxxxxx.. find_server_candidates
 xxxxxxxxxxx.. find_soulseek_album_candidates
 xxxxxxxxxxx.. get_acquisition_preferences
 xxxxxxxxxxx.. get_album_loudness
+............. get_analysis_status_for_assets
 xxxxxxxxxxx.. get_app_status
 xxxxxxxxxxxx. get_artist_ai_text
 xxxxxxxxxxxxx get_artist_artwork
@@ -155,6 +156,7 @@ xxxxxxxxxxxx. get_chart_memberships
 xxxxxxxxxxx.. get_connections
 xxxxxxxxxxx.. get_device_name
 x.....xxxxx.. get_device_sync_status
+............. get_diagnostics
 xxxxxxxxxxx.. get_directory_scan
 xxxxxxxxxxx.. get_directory_sort_availability
 xxxxxxxxxxxx. get_discogs_master_versions
@@ -257,8 +259,10 @@ xxxxxxxxxxx.. lidarr_album_status
 x.....xxxxx.. link_server
 xxxxxxxxxxx.. list_artist_local_assets_page
 xxxxxxxxxxxx. list_artists_by_area
+............. list_asset_presence_for_paths
 xxxxxxxxxxxx. list_assets
 xxxxxxxxxxxx. list_assets_by_ids
+............. list_assets_for_paths
 xxxxxxxxxxx.. list_backups
 xxxxxxxxxxx.. list_browser_imports
 xxxxxxxxxxxxx list_collections
@@ -272,6 +276,7 @@ xxxxxxxxxxx.. list_download_watches
 xxxxxxxxxxxx. list_enrichment_suggestions
 xxxxxxxxxxxx. list_favorite_track_ids
 xxxxxxxxxxxx. list_genres
+............. list_jobs
 xxxxxxxxxxxx. list_library_albums_for_track
 xxxxxxxxxxxx. list_library_entities
 xxxxxxxxxxxxx list_library_entity_tracks

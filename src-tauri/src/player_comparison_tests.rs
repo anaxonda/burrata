@@ -96,6 +96,7 @@ fn seed(daemon: &RunningDaemon, root: &Path) {
     let mut settings = store.settings().unwrap();
     settings.music_directory = music.to_string_lossy().into_owned();
     store.save_settings(&settings).unwrap();
+    std::fs::write(music.join("made-up.m3u8"), "#EXTM3U\none.wav\ntwo.wav\n").unwrap();
     for (id, title) in [("one", "First Song"), ("two", "Second Song")] {
         let path = music.join(format!("{id}.wav"));
         std::fs::write(&path, b"made up").unwrap();
@@ -113,6 +114,23 @@ fn seed(daemon: &RunningDaemon, root: &Path) {
                 ..Default::default()
             })
             .unwrap();
+    }
+}
+
+/// `$LIB` in a case's arguments names a file of the side that is asked.
+fn in_profile(value: &Value, root: &Path) -> Value {
+    match value {
+        Value::Object(object) => object
+            .iter()
+            .map(|(key, child)| (key.clone(), in_profile(child, root)))
+            .collect::<serde_json::Map<_, _>>()
+            .into(),
+        Value::Array(items) => items.iter().map(|child| in_profile(child, root)).collect(),
+        Value::String(text) => match text.strip_prefix("$LIB/") {
+            Some(rest) => root.join(rest).to_string_lossy().into_owned().into(),
+            None => value.clone(),
+        },
+        _ => value.clone(),
     }
 }
 
@@ -214,7 +232,7 @@ async fn the_window_gets_the_answers_the_app_gets() {
 
     // Nine reads and writes in order, then the write that is checked for its event. A write is
     // followed by the read that shows its effect.
-    let cases: [(&str, Value); 10] = [
+    let cases = [
         ("count_assets", json!({})),
         ("list_assets", json!({})),
         ("get_settings", json!({})),
@@ -231,17 +249,32 @@ async fn the_window_gets_the_answers_the_app_gets() {
             "set_favorite",
             json!({"trackId": "local:two", "value": true}),
         ),
+        // Window-only tools, group A.
+        ("list_jobs", json!({})),
+        ("get_diagnostics", json!({})),
+        ("scan_local_playlists", json!({})),
+        (
+            "list_assets_for_paths",
+            json!({"paths": ["$LIB/music/one.wav"]}),
+        ),
+        (
+            "get_analysis_status_for_assets",
+            json!({"assetIds": ["made-up-asset"]}),
+        ),
     ];
     let mut differences = Vec::new();
     for (tool, arguments) in cases {
-        let mut app_answer =
-            burrata_service::handlers::call(&app.service_ctx_local(), tool, arguments.clone())
-                .await
-                .unwrap_or_else(|error| json!({"error": error.code.as_str()}));
+        let mut app_answer = burrata_service::handlers::call(
+            &app.service_ctx_local(),
+            tool,
+            in_profile(&arguments, &app_root),
+        )
+        .await
+        .unwrap_or_else(|error| json!({"error": error.code.as_str()}));
         let reply: Value = http
             .post(format!("{url}/v1/window/call"))
             .bearer_auth(&token)
-            .json(&json!({"name": tool, "arguments": arguments}))
+            .json(&json!({"name": tool, "arguments": in_profile(&arguments, &player_root)}))
             .send()
             .await
             .unwrap()

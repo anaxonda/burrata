@@ -28,6 +28,7 @@ pub mod hooks;
 pub mod hosts;
 pub mod http;
 mod lan;
+mod local_files_host;
 pub mod net_policy;
 mod own_networks;
 pub mod party;
@@ -1084,6 +1085,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             }
         });
     }
+    let local_files = Arc::new(local_files_host::DaemonLocalFiles::default());
     let ctx = ServiceCtx {
         caller: Default::default(),
         store,
@@ -1132,7 +1134,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             None => slice_host.clone(),
         }),
         device_sync: Some(device_sync.clone()),
-        local_files: None,
+        local_files: Some(local_files.clone()),
         restored: None,
         companion: None,
         window_bridge: None,
@@ -1567,6 +1569,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             Ok(issues) => {
                 for issue in issues {
                     eprintln!("burrata-daemon: {issue}");
+                    local_files.note(&issue);
                 }
             }
             Err(error) => eprintln!("burrata-daemon: file recovery stopped: {error}"),
