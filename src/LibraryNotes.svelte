@@ -78,8 +78,8 @@
 {#if menu}
   {@const current = menu}
   <ActionMenu role="menu" label={`Actions for the note on ${titleOf(current.note)}`} anchor={current} onClose={() => { menu = null; }}>
-    <button role="menuitem" onclick={() => { menu = null; edit(current.note); }}>Edit</button>
-    <button role="menuitem" class="danger" onclick={() => { menu = null; remove(current.note); }}>Delete</button>
+    <button role="menuitem" onclick={() => { edit(current.note); menu = null; }}>Edit</button>
+    <button role="menuitem" class="danger" onclick={() => { remove(current.note); menu = null; }}>Delete</button>
   </ActionMenu>
 {/if}
 
@@ -97,9 +97,10 @@
   <ul>
     {#each shown as note (note.id)}
       <li>
-        <ListRow title={titleOf(note)} subtitle={LEVEL_LABEL[note.targetKind]} label={`Open the note on ${titleOf(note)}`} onclick={() => edit(note)}
+        <ListRow title={titleOf(note)} label={`Open the note on ${titleOf(note)}`} onclick={() => edit(note)}
           onmenu={point => { menu = { note, x: point.x, y: point.y }; }} menuLabel={`Actions for the note on ${titleOf(note)}`}>
           {#snippet art()}<MenuIcon name="note" />{/snippet}
+          {#snippet subtitleEnd()}<span class={`kind kind-${note.targetKind}`}>{LEVEL_LABEL[note.targetKind]}</span>{/snippet}
         </ListRow>
         <div class="note-text"><NoteBody body={note.body} /></div>
       </li>
@@ -113,6 +114,12 @@
   .controls{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
   .controls :global(.list-filter input){min-width:160px;flex:0 1 360px}
   .controls :global(.list-count){padding-block:0}
+  .kind{color:var(--muted)}
+  .kind-track { color: var(--warning); }
+  .kind-playlist_entry { color: var(--cat-4); }
+  .kind-album { color: var(--cat-1); }
+  .kind-artist { color: var(--cat-5); }
+  .kind-work,.kind-work_recording { color: var(--cat-6); }
   ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
   li{border-bottom:1px solid var(--line)}
   /* The note's whole text, with its links, sits under the shared row, level with the row's title. */

@@ -23,7 +23,7 @@ it("lists notes with their level, filters through the backend, edits and deletes
   await settle();
   expect(callMock).toHaveBeenCalledWith("notes_list", { args: { query: "drop", limit: 50 } });
   expect([...document.querySelectorAll(".library-notes .phone-row-title")].map(node => node.textContent)).toEqual(["Marea — Fred again..", "Night drive"]);
-  expect([...document.querySelectorAll(".library-notes .phone-row-subtext")].map(node => node.textContent)).toEqual(["This track", "Playlist"]);
+  expect([...document.querySelectorAll(".library-notes .kind")].map(node => node.textContent)).toEqual(["This track", "Playlist"]);
   expect(document.querySelector("li .note-body strong")?.textContent).toBe("great");
 
   [...document.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Note type"] button')].find(b => b.textContent === "Albums")!.click();
