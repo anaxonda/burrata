@@ -285,8 +285,9 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
 .app-shell.phone > footer.player .player-track-copy .player-source,
 .app-shell.phone > footer.player .player-track-copy .player-status,
 .app-shell.phone > footer.player .player-track-copy .playback-quality,
-.app-shell.phone > footer.player .player-track-copy .alternative-source-notice,
 .app-shell.phone > footer.player > .now-playing > .station-info { display: none; }
+/* The small player has no third line; Now Playing says which version it is. */
+.app-shell.phone:not(.phone-np) > footer.player .player-track-copy .alternative-source { display: none; }
 .app-shell.phone > footer.player > .player-center { grid-column: 2; grid-row: 1; display: flex; align-items: center; min-width: 0; padding: 0; }
 .app-shell.phone > footer.player .player-scrubber,
 .app-shell.phone > footer.player .player-live-pill,

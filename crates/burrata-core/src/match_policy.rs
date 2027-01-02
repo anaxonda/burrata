@@ -36,6 +36,19 @@ impl Default for FlexibleMatchingOptions {
     }
 }
 
+/// What playback does when only another performance of the song by the same
+/// artist is found. Playback only: downloads and libraries keep to the
+/// requested recording.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum IfExactNotFound {
+    /// Play it and say so.
+    #[default]
+    Play,
+    /// Show the failure with "Play anyway".
+    Offer,
+}
+
 /// Recording match policy. Users choose between two modes: Strict
 /// (`Balanced`, serialized "balanced" and also accepted as "strict") and
 /// Flexible. `Exact` is internal: callers that must prove the exact

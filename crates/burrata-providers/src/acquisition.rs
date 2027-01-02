@@ -3055,7 +3055,13 @@ pub async fn search_provider_candidates(
                 {
                     return (vec![], vec![error])
                 }
-                Err(error) => errors.push(error),
+                // A source that is gone says so once, not once per spelling:
+                // the failure is recognized by its whole text.
+                Err(error) => {
+                    if !errors.contains(&error) {
+                        errors.push(error);
+                    }
+                }
             }
         }
         let mut by_id = HashMap::<String, usize>::new();
@@ -3113,10 +3119,30 @@ pub async fn search_provider_candidates(
             }
         }
     }
+    // A classical recording only its release can pick out gets one more
+    // search, naming that release, when the first finds no upload from it.
+    let release_query = (provider == "youtube" && !canonical_only)
+        .then(|| {
+            burrata_core::classical_work_title::release_search_queries(track)
+                .into_iter()
+                .next()
+        })
+        .flatten();
+    if let Some(query) = &release_query {
+        queries.truncate(query_budget.max(2));
+        if !queries.contains(query) {
+            queries.push(query.clone());
+        }
+        query_budget = queries.len();
+    }
+    let mut release_wanted = false;
     let deadline = Instant::now() + per_provider_timeout;
     let mut candidates = Vec::new();
     let mut errors = Vec::new();
     for query in queries.iter().take(query_budget) {
+        if release_wanted && release_query.as_ref() != Some(query) {
+            continue;
+        }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             errors.push(format!("{provider}: search timed out"));
@@ -3277,7 +3303,16 @@ pub async fn search_provider_candidates(
                     | crate::recording_match::MatchAction::Accept
             )
         }) {
-            break;
+            if release_query
+                .as_ref()
+                .is_none_or(|release| release == query)
+                || candidates.iter().any(|candidate| {
+                    crate::recording_match::classical_release_confirmed(track, candidate)
+                })
+            {
+                break;
+            }
+            release_wanted = true;
         }
     }
     (candidates, errors)
@@ -8201,7 +8236,13 @@ pub fn playback_music_catalog_candidate_for_search(
     (movement
         || std::iter::once(&track.title)
             .chain(alternate_titles)
-            .any(|title| crate::recording_match::same_retrieval_title(title, &candidate.title)))
+            .any(|title| crate::recording_match::same_retrieval_title(title, &candidate.title))
+        || burrata_core::classical_work_title::work_titles_equivalent(
+            &track.title,
+            &candidate.title,
+            std::slice::from_ref(&track.artist),
+            &[],
+        ))
     .then_some(candidate)
 }
 
@@ -11427,8 +11468,10 @@ impl AcquisitionManager {
                             }
                             let classical_album =
                                 crate::spotify_catalog_identity::numbered_movement_album_request(search_track);
+                            let release_queries =
+                                burrata_core::classical_work_title::release_search_queries(search_track);
                             let mut queries = queries.into_iter();
-                            let first_pass = if classical_album.is_some() {
+                            let first_pass = if classical_album.is_some() || !release_queries.is_empty() {
                                 queries.by_ref().take(1).collect()
                             } else {
                                 queries.by_ref().collect()
@@ -11452,6 +11495,17 @@ impl AcquisitionManager {
                                 catalog_research_deadline,
                                 &mut search,
                             ).await?;
+                            if classical_album.is_none() && !release_queries.is_empty() {
+                                if !result.candidates.iter().any(|candidate| {
+                                    crate::recording_match::classical_release_confirmed(search_track, candidate)
+                                }) {
+                                    let named = collect_optional_playback_catalog_candidates(
+                                        release_queries, cancel.clone(), catalog_research_deadline, &mut search,
+                                    ).await?;
+                                    result.complete &= named.complete;
+                                    result.candidates = merge_playback_candidate_rows(result.candidates, named.candidates);
+                                }
+                            }
                             if let Some((album, fingerprint)) = classical_album {
                                 if !result.candidates.iter().any(|candidate| {
                                     crate::youtube_recording_metadata::preferred_album_locator(search_track, candidate)

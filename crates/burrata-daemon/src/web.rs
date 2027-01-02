@@ -2500,7 +2500,10 @@ fn add_stream_source_details(
     linked_album_allowed: bool,
 ) {
     if let Some(mut upload) = upload.filter(|upload| {
-        source_tag.is_some() || (guest && upload["sourceMetadata"]["aiMatched"] == true)
+        source_tag.is_some()
+            || (guest
+                && (upload["sourceMetadata"]["aiMatched"] == true
+                    || upload["sourceMetadata"]["matching"]["otherVersion"].is_object()))
     }) {
         if !linked_album_allowed
             && upload["sourceMetadata"][burrata_providers::album_fallback::METADATA]["linked"]

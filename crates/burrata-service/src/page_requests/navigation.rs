@@ -75,6 +75,7 @@ pub const UI_SETTINGS_SEARCH_TARGETS: &[(&str, &str)] = &[
     ("audio-quality-settings-title", "playback"),
     ("streaming-quality-setting", "playback"),
     ("recording-matching", "playback"),
+    ("other-version", "playback"),
     ("ai-matching-setting", "playback"),
     ("crossfade-settings", "playback"),
     ("soft-next-setting", "playback"),

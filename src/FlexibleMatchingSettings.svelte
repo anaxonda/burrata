@@ -5,11 +5,10 @@
     value?: FlexibleMatching; noticePending?: boolean;
     onchange: (value: FlexibleMatching) => void; onNoticeDismiss?: () => void;
   } = $props();
-  type ToggleKey = "allowOtherReleases" | "allowOtherPerformances" | "allowOtherMixes" | "allowOtherArtists" | "allowDifferentLengths" | "allowUnknownLength";
+  type ToggleKey = "allowOtherReleases" | "allowOtherMixes" | "allowOtherArtists" | "allowDifferentLengths" | "allowUnknownLength";
   type DurationKey = "maxShorterBySeconds" | "maxLongerBySeconds";
   const options: { key: ToggleKey; label: string; help: string }[] = [
     { key: "allowOtherReleases", label: "Different releases of the same recording", help: "For example, the same recording on a compilation or reissue." },
-    { key: "allowOtherPerformances", label: "Other performances by the same artist", help: "For example, a live performance instead of the studio recording." },
     { key: "allowOtherMixes", label: "Other remixes or edits", help: "For example, a radio edit or another remix." },
     { key: "allowOtherArtists", label: "The same song performed by other artists", help: "For example, a cover by another artist." },
     { key: "allowDifferentLengths", label: "Allow different durations for identified recordings", help: "Allow identified recordings whose known duration differs by up to these limits. They extend Flexible matching's usual duration tolerance and never narrow it." },
