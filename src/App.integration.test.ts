@@ -15064,7 +15064,7 @@ describe("native playback frontend", () => {
     const liveReads = () => mocks.call.mock.calls.filter(([command]) =>
       command === "search_live_artists" || command === "list_live_venues").length;
     expect(liveReads()).toBe(0);
-    document.querySelector<HTMLButtonElement>(".search-panel .intent")!.click();
+    document.querySelector<HTMLButtonElement>(".search-panel .intent button")!.click();
     await waitFor(() => expect(document.querySelector(".concert-view input")?.getAttribute("type")).toBe("search"));
     expect(document.querySelector(".concert-view h1")?.textContent?.trim()).toBe("Concerts");
     expect(document.querySelector<HTMLInputElement>(".concert-view input")?.value).toBe(artist.name);
@@ -15093,7 +15093,7 @@ describe("native playback frontend", () => {
     input.value = draft;
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
-    const shortcut = document.querySelector<HTMLButtonElement>(".search-panel .intent")!;
+    const shortcut = document.querySelector<HTMLButtonElement>(".search-panel .intent button")!;
     expect(shortcut.textContent).toContain("Browse radio stations in Canada");
     shortcut.click();
     await waitFor(() => expect(document.querySelector<HTMLSelectElement>('[aria-label="Station country filter"]')?.value).toBe("CA"));
@@ -15203,7 +15203,7 @@ describe("native playback frontend", () => {
     search()!.value = draft;
     search()!.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
-    document.querySelector<HTMLButtonElement>(".search-panel .intent")!.click();
+    document.querySelector<HTMLButtonElement>(".search-panel .intent button")!.click();
     const place = () => document.querySelector<HTMLInputElement>('section.places .place-query input');
     await waitFor(() => expect(place()?.value).toBe("Chile"));
     const genre = () => document.querySelector<HTMLButtonElement>('section.places [aria-label="Remove genre folk"]');

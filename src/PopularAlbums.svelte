@@ -134,7 +134,7 @@
   .looking { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin: .4rem 0; }
   .note { margin: .3rem 0; color: var(--muted); font-size: 12px; }
   ol { margin: .3rem 0; padding: 0; list-style: none; }
-  .rank { flex: none; width: 2.2rem; text-align: end; color: var(--muted); font-variant-numeric: tabular-nums; font-size: .85rem; }
+  .rank { flex: none; margin-inline-end: 8px; width: 2.2rem; text-align: end; color: var(--muted); font-variant-numeric: tabular-nums; font-size: .85rem; }
   .about { flex: none; }
   .more { display: block; margin: .5rem auto; min-height: 44px; }
   :global(.app-shell.phone) .rank { width: 1.5rem; }

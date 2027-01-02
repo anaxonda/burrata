@@ -26,7 +26,7 @@
   import RegionalSongChart from "./RegionalSongChart.svelte";
   import PopularAlbums, { type AlbumRows } from "./PopularAlbums.svelte";
   import InfoPopover from "./InfoPopover.svelte";
-  import { defaultPopularFilters, periodId, periodLabel, periodYears, popularKey, FIRST_YEAR, POPULAR_DECADES, POPULAR_TYPES, type PopularFilters, type PopularState, type PopularType } from "./lib/popular-albums";
+  import { defaultPopularFilters, periodId, periodLabel, periodYears, popularKey, FIRST_YEAR, thisYear, POPULAR_DECADES, POPULAR_TYPES, type PopularFilters, type PopularState, type PopularType } from "./lib/popular-albums";
   import SortMenu from "./SortMenu.svelte";
   import PhoneSearchHeader, { type PhoneSearchNav } from "./PhoneSearchHeader.svelte";
   import { initialRegionalChart, type RegionalChartEntry } from "./lib/regional-song-chart-types";
@@ -106,13 +106,13 @@
   let genreDraft = $state(""), fromDraft = $state(""), toDraft = $state("");
   $effect(() => {
     const { fromYear, toYear, genre } = popularFilters;
-    untrack(() => { fromDraft = String(fromYear); toDraft = String(toYear); genreDraft = genre; });
+    untrack(() => { fromDraft = String(fromYear); toDraft = String(Math.min(toYear, thisYear())); genreDraft = genre; });
   });
   function setPopular(patch: Partial<PopularFilters>) {
     const filters = { ...popularFilters, ...patch };
     if (popularKey(filters) !== popularKey(popularFilters)) browser = { ...browser, popular: { ...popular, filters } };
   }
-  const validYears = $derived(/^\d{4}$/.test(fromDraft) && /^\d{4}$/.test(toDraft) && Number(fromDraft) >= FIRST_YEAR && Number(toDraft) >= Number(fromDraft) && Number(toDraft) <= new Date().getFullYear() + 10);
+  const validYears = $derived(/^\d{4}$/.test(fromDraft) && /^\d{4}$/.test(toDraft) && Number(fromDraft) >= FIRST_YEAR && Number(toDraft) >= Number(fromDraft) && Number(toDraft) <= thisYear());
   const popularSpec: ListFilterSpec = $derived({ id: "popular-albums", extras: [
     { id: "period", label: "Period", section: "type", none: "", chips: true, choices: [...POPULAR_DECADES.map(year => ({ id: String(year), label: `${year}s` })), { id: "earlier", label: "Earlier" }] },
     { id: "genre", label: "Genre", section: "type", none: "", chips: true, choices: [{ id: "", label: "Any" }, ...GENRES.map(name => ({ id: name.toLowerCase(), label: name })),
@@ -745,7 +745,7 @@
   :global(.app-shell.phone) .places { padding-block-start: .25rem; }
   .popular-chips { display: flex; align-items: center; gap: 4px; min-width: 0; }
   .popular-chip { flex: none; white-space: nowrap; }
-  span.popular-chip { padding: .3rem .65rem; border: 1px solid var(--line); border-radius: var(--preset-corner, 999px); }
+  span.popular-chip { font-size: 12px; font-weight: 600; padding: .3rem .65rem; border: 1px solid var(--line); border-radius: var(--preset-corner, 999px); }
   .popular-window { align-items: start; }
   .popular-panel { flex: 1 1 100%; min-width: 0; }
   .popular-panel :global(:is(h3, .fp-footer)) { display: none; }

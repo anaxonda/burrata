@@ -134,6 +134,8 @@ describe("SearchPanel on a phone", () => {
     await settle();
     expect(target.querySelector('[aria-label="Browse music"]')).toBeNull();
     const shortcut = [...target.querySelectorAll("button")].find(node => node.textContent?.includes("Browse radio stations in Canada"));
+    // One ordinary result row among the results, not a block above them.
+    expect(shortcut!.closest(".source-results .phone-row.intent")).not.toBeNull();
     shortcut!.click();
     expect(onOpenDiscovery).toHaveBeenCalledWith("radio", "", { country: "CA" });
     expect(input.value).toBe("Radio stations in Canada");

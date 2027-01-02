@@ -4,6 +4,7 @@
   import { getScrollTop, setScrollTop } from "./lib/page-scroll";
   import EmptyState from "./EmptyState.svelte";
   import DiscoveryShortcuts from "./DiscoveryShortcuts.svelte";
+  import { discoveryShortcut } from "./lib/discovery-shortcuts";
   import type { DiscoveryTarget } from "./lib/discovery-shortcuts";
   import FilterWindow from "./FilterWindow.svelte";
   import PhoneSearchHeader from "./PhoneSearchHeader.svelte";
@@ -1903,6 +1904,7 @@
     return [row.subtitle, names].filter(Boolean).join(" · ");
   }
   // Concert collections whose name holds the searched letters: ordinary rows at the end of the artists.
+  const shortcut = $derived(onOpenDiscovery && kind === "all" && searchMode === "online" && !filtersOpen ? discoveryShortcut(text.trim(), availableDestinations) : null);
   const concertCollections = $derived(matchingCollections && onOpenConcertCollection && searchMode === "online" && (kind === "all" || kind === "artists")
     && submitted.trim().length >= 3 ? matchingCollections(submitted.trim()) : []);
   function holdRows() {
@@ -2752,7 +2754,7 @@
       {#if onOpenDiscovery && availableDestinations.length}
         <section aria-label="Discover">
           <h2>Discover</h2>
-          <DiscoveryShortcuts destinations={availableDestinations} draft={text} idle onOpen={onOpenDiscovery} />
+          <DiscoveryShortcuts destinations={availableDestinations} onOpen={onOpenDiscovery} />
         </section>
       {:else if !searchHistory.length && startTypes.length < 2}
         <p class="phone-recent-empty">Search tracks, artists, albums, videos and sets.</p>
@@ -2877,10 +2879,6 @@
   {:else if selectedSourceUnsupportedKinds.length}
     <p id="unsupported-result-kinds" hidden>{@render unsupportedKindsNote()}</p>
   {/if}
-  {#if onOpenDiscovery && availableDestinations.length && kind === "all" && searchMode === "online" && !filtersOpen && text.trim()}
-    <!-- The type row (a phone's start page) already lists the places; this only offers one for what was typed. -->
-    <DiscoveryShortcuts destinations={availableDestinations} draft={text} idle={false} onOpen={onOpenDiscovery} />
-  {/if}
   {#if submitted && !phone}
     {#if filtersLoadedReleases}<p class="scope-hint">Release range applies to loaded songs.</p>{/if}
     {#if trackControlsApplicable && searchSelectionMode && onPlaylistTracks && loadedSearchTrackRows.length}
@@ -2996,13 +2994,21 @@
     </VirtualResults>
   {/snippet}
   {#if !phone || coverageNeedsAttention}{@render sourceCoverage(false)}{/if}
-  {#snippet collectionRows()}
+  {#snippet extraRows()}
+    <!-- The start page lists the places; this only offers one for what was typed, as one ordinary row. -->
+    {#if shortcut}
+      <ListRow class="intent" title={shortcut.label} onclick={() => onOpenDiscovery?.(shortcut.destination, shortcut.draft, shortcut.target)}>
+        {#snippet art()}<MenuIcon name={shortcut.destination === "radio" ? "radio" : shortcut.destination === "places" ? "place" : shortcut.destination === "concerts" ? "music" : "list"} />{/snippet}
+      </ListRow>
+    {/if}
     {#each concertCollections as collection (collection.id)}
-      <ListRow class="collection-row" title={collection.name} subtitle={`Collection · ${collection.recordings.toLocaleString("en-US")} ${collection.recordings === 1 ? "recording" : "recordings"}`} icon="♪"
-        onclick={() => onOpenConcertCollection?.(collection.id, collection.name)} />
+      <ListRow class="collection-row" title={collection.name} subtitle={`Collection · ${collection.recordings.toLocaleString("en-US")} ${collection.recordings === 1 ? "recording" : "recordings"}`}
+        onclick={() => onOpenConcertCollection?.(collection.id, collection.name)}>
+        {#snippet art()}<MenuIcon name="list" />{/snippet}
+      </ListRow>
     {/each}
   {/snippet}
-  {#if !sections.some(section => section.id === "artists")}{@render collectionRows()}{/if}
+  {#if !sections.some(section => section.id === "artists")}{@render extraRows()}{/if}
   {#if submitted && !sections.length && !concertCollections.length && !searching && displayedSources.some(provider => statuses[provider.id] === "Complete")}
     <EmptyState class="search-empty" icon="search" title={displayedSources.length === 1 ? `No results from ${displayedSources[0]!.name}.` : "No results from the selected sources."} />
   {/if}
@@ -3035,7 +3041,7 @@
         {:else}
           {@render resultRows(rows, previewed(section) ? rows.slice(0, PREVIEW_ROWS) : rows, section.id)}
         {/if}
-        {#if section.id === "artists"}{@render collectionRows()}{/if}
+        {#if section.id === "artists"}{@render extraRows()}{/if}
       </div>
     </section>
   {/each}

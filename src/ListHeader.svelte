@@ -282,6 +282,7 @@
       <button type="button" class="icon-button list-header-options" class:active={shownActive > 0} aria-label={compact && !fieldInPanel ? shownAria ?? panelName : panelName} aria-describedby={shownActive > 0 ? countDescriptionId : undefined} aria-haspopup="dialog" aria-expanded={open} bind:this={trigger} onclick={() => { open = !open; if (open) onOptionsOpen?.(); }}>
         <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4" /></svg>
       </button>
+      {#if compact && shownActive > 0}<span class="list-header-badge" aria-hidden="true">{shownActive}</span>{/if}
       {#if shownActive > 0}<span class="sr-only" id={countDescriptionId}>{shownActive} active {shownActive === 1 ? "filter" : "filters"}</span>{/if}
       {#if !phone}
         <div class="list-header-popover" class:floating bind:this={popover} popover="manual" role="dialog" aria-label={panelName} hidden={!open}
@@ -325,6 +326,7 @@
   .list-header-options { --btn-height: 44px; position: relative; height: 44px; }
   .list-header-options[aria-expanded="true"] { background: var(--button-down); }
   .list-header-options.active { color: var(--accent); border-color: var(--accent); }
+  .list-header-badge { position: absolute; top: -5px; right: -5px; display: grid; place-items: center; min-width: 18px; height: 18px; border-radius: 9px; background: var(--accent); color: var(--accent-ink); font-size: 11px; font-weight: 700; pointer-events: none; }
   .list-header-popover[hidden] { display: none; }
   .list-header-popover { position: absolute; z-index: 30; top: 100%; right: 0; display: flex; flex-direction: column; gap: 8px; width: min(22rem, calc(100vw - 16px)); max-height: min(32rem, calc(100dvh - 16px)); padding: 10px; box-sizing: border-box; background: var(--panel, #1b1d20); color: var(--text); border: 1px solid var(--border, #383d43); border-radius: var(--preset-corner, 8px); }
   .list-header-popover.floating { position: fixed; inset: auto; margin: 0; overflow: hidden; }
