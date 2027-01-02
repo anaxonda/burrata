@@ -1,8 +1,9 @@
-//! Public concert metadata. This handler does not consult the service context.
+//! Public concert metadata and the ordinary tracks of a tape. Nothing is added to the library:
+//! an opened concert's songs are only cached, so they can be used by ID.
 use crate::{BoxFuture, CommandError, ErrorCode, ServiceCtx};
 use burrata_providers::relisten::{
-    self, calendar_date, LiveError, Relisten, ShowFilter, ShowRef, MAX_CURSOR, MAX_OFFSET,
-    MAX_PAGE, MAX_QUERY, MAX_SONGS, MAX_VIEWED_SHOWS, PROVIDER,
+    self, calendar_date, playback, LiveError, Relisten, ShowDetails, ShowFilter, ShowRef,
+    MAX_CURSOR, MAX_OFFSET, MAX_PAGE, MAX_QUERY, MAX_SONGS, MAX_VIEWED_SHOWS, PROVIDER,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -166,18 +167,56 @@ fn parse(name: &str, args: Value) -> Result<Request, CommandError> {
 }
 
 pub(super) fn call<'a>(
-    _ctx: &'a ServiceCtx,
+    ctx: &'a ServiceCtx,
     name: &'a str,
     args: Value,
 ) -> BoxFuture<'a, Result<Value, CommandError>> {
     Box::pin(async move {
         let request = parse(name, args)?;
         let relisten = Relisten::shared().map_err(error)?;
-        tokio::time::timeout(Duration::from_secs(12), execute(relisten, request))
+        let deadline = Duration::from_secs(12);
+        if let Request::Show(args) = &request {
+            let detail = tokio::time::timeout(deadline, async {
+                let date = calendar_date(&args.date).ok_or(LiveError::Invalid)?;
+                relisten
+                    .show_details(&args.artist_id, &args.show_id, date)
+                    .await
+            })
+            .await
+            .map_err(|_| error(LiveError::Timeout))?
+            .map_err(error)?;
+            return show(ctx, &detail).await;
+        }
+        tokio::time::timeout(deadline, execute(relisten, request))
             .await
             .map_err(|_| error(LiveError::Timeout))?
             .map_err(error)
     })
+}
+
+/// A concert with each playable song as the ordinary track the page queues, likes and saves.
+async fn show(ctx: &ServiceCtx, detail: &ShowDetails) -> Result<Value, CommandError> {
+    let mut tracks = Vec::new();
+    let mut sources = serde_json::to_value(&detail.sources)
+        .map_err(|error| CommandError::failed(error.to_string()))?;
+    for (position, source) in detail.sources.iter().enumerate() {
+        for (index, song) in source.tracks.iter().enumerate() {
+            let row = &mut sources[position]["tracks"][index];
+            if let Some(url) = &song.title_source {
+                row["titleSource"] = json!({"name": "setlist.fm", "url": url});
+            }
+            if let Some(track) = playback::library_track(&detail, source, index) {
+                row["track"] = json!(track);
+                tracks.push(track);
+            }
+        }
+    }
+    let store = ctx.store.clone();
+    tokio::task::spawn_blocking(move || store.cache_missing_tracks(&tracks))
+        .await
+        .map_err(|error| CommandError::failed(error.to_string()))?
+        .map_err(|error| CommandError::failed(error.to_string()))?;
+    Ok(json!({"provider": PROVIDER, "show": detail.show, "sources": sources, "truncated": detail.truncated}))
 }
 
 async fn execute(relisten: &Relisten, request: Request) -> Result<Value, LiveError> {
@@ -213,13 +252,8 @@ async fn execute(relisten: &Relisten, request: Request) -> Result<Value, LiveErr
                 .await?;
             json!({"provider": PROVIDER, "venues": venues, "truncated": next_offset.is_some(), "nextOffset": next_offset})
         }
-        Request::Show(args) => {
-            let date = calendar_date(&args.date).ok_or(LiveError::Invalid)?;
-            let detail = relisten
-                .show_details(&args.artist_id, &args.show_id, date)
-                .await?;
-            json!({"provider": PROVIDER, "show": detail.show, "sources": detail.sources, "truncated": detail.truncated})
-        }
+        // Answered with the service context by `show`.
+        Request::Show(_) => return Err(LiveError::Invalid),
         Request::Songs(args) => {
             let (coverage, songs, truncated) = relisten
                 .search_songs(

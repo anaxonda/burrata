@@ -41,7 +41,8 @@ impl View {
                 ],
             ),
             Self::Venues => ("venues", &["id", "name", "location", "showCount"]),
-            Self::Show => ("tracks", &["id", "title", "durationSeconds"]),
+            // `track.id` is what `play` and the queue take.
+            Self::Show => ("tracks", &["track.id", "title", "durationSeconds"]),
             Self::Songs => (
                 "songs",
                 &[

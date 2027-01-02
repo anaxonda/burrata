@@ -2387,7 +2387,14 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_collecting(
     let result = tokio::select! {
         biased;
         _ = wait_for_cancellation(cancel.clone()) => Err("Cancelled".into()),
-        result = Box::pin(resolve_with_album(store, acquisition, track, selected, cancel.clone(), &trace, failed, deadline, attempt_limit, bypass_local)) => result,
+        result = async {
+            // A concert song plays from its own tape: no copy, search or other recording.
+            if track.provider == crate::relisten::PROVIDER {
+                within_shared_deadline(deadline, Box::pin(resolve_concert(store, track, selected))).await
+            } else {
+                Box::pin(resolve_with_album(store, acquisition, track, selected, cancel.clone(), &trace, failed, deadline, attempt_limit, bypass_local)).await
+            }
+        } => result,
     };
     if let Some(evidence) = trace
         .startup_evidence
@@ -2440,6 +2447,36 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_collecting(
     record_play_anyway_offer(track, &result, &trace);
     completion.finish(&result);
     result
+}
+
+async fn resolve_concert(
+    store: &Store,
+    track: &Track,
+    selected: Option<Candidate>,
+) -> Result<ResolvedSource, String> {
+    use crate::relisten::{playback, Relisten};
+    if selected.is_some() {
+        return Err(playback::NOT_A_SOURCE.into());
+    }
+    let settings = store_settings_blocking(store)?;
+    let relisten = Relisten::shared().map_err(|_| playback::UNREACHABLE)?;
+    let quality = burrata_core::audio_quality::QualityTarget::from_settings(&settings);
+    let audio = playback::audio(relisten, &track.provider_id, quality).await?;
+    Ok(ResolvedSource {
+        origin: ResolvedSourceOrigin::Existing,
+        source: AudioSource {
+            input: audio.url.into(),
+            ffmpeg: crate::tools::executable(&settings.ffmpeg_path, "ffmpeg"),
+            headers: vec![],
+            decoder_hint: None,
+            cenc: None,
+        },
+        candidate: None,
+        // The format actually played, for track info.
+        quality: json!({"codec": audio.codec, "lossless": audio.codec == "flac", "source": "relisten"}),
+        station: None,
+        duration: audio.duration_seconds.or(track.duration_seconds),
+    })
 }
 
 /// A foreground request for a MusicBrainz search result whose verified source
@@ -7579,7 +7616,7 @@ fn catalog_source_replaceable(track: &Track) -> bool {
     track.playback_range.is_none()
         && !matches!(
             track.provider.as_str(),
-            "radio" | "local" | "upload" | "slsk" | "slskd"
+            "radio" | "local" | "upload" | "slsk" | "slskd" | "relisten"
         )
         && !matches!(
             track.provenance["sourceKind"].as_str(),
