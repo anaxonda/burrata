@@ -5086,6 +5086,23 @@ describe("saved recording navigation", () => {
     }
   });
 
+  it("plays and shuffles the whole history, not only the loaded plays", async () => {
+    historyEntries = Array.from({ length: 250 }, (_, n) => ({ id: `h${n}`, track: { ...savedTrack, id: `played-${n}`, title: `Played ${n}` }, provider: "youtube", sessionId: `s${n}`, playedAt: new Date(Date.UTC(2026, 0, 1) + n * 60_000).toISOString() }));
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    eventHandlers.get("automation-ui-navigation")?.({ event: "automation-ui-navigation", id: 1, payload: { requestId: "open-history", target: { kind: "view", view: "history" } } });
+    await settle(); await settle();
+    const plays = () => mocks.call.mock.calls.filter(([command, args]) => command === "playback_command" && (args?.command as { action?: string })?.action === "play").map(([, args]) => (args as { command: { fromView?: Record<string, unknown> } }).command);
+    for (const name of ["Shuffle", "Play"]) {
+      [...document.querySelectorAll<HTMLButtonElement>(".history-page button")].find(button => (button.getAttribute("aria-label") ?? button.textContent ?? "").trim().startsWith(name))!.click();
+      await settle(); await settle();
+    }
+    expect(plays()[plays().length - 2]?.fromView).toMatchObject({ view: "history", shuffle: true });
+    expect(plays()[plays().length - 2]?.fromView?.startItemId).toBeUndefined();
+    expect(plays()[plays().length - 1]?.fromView).toMatchObject({ view: "history", startItemId: expect.any(String) });
+  });
+
   it("shows plays from another device in the open history without closing older pages", async () => {
     const play = (n: number) => ({ id: `h${n}`, track: { ...savedTrack, id: `played-${n}`, title: `Played ${n}` }, provider: "youtube", sessionId: `s${n}`, playedAt: new Date(Date.UTC(2026, 0, 1) + n * 60_000).toISOString() });
     historyEntries = Array.from({ length: 250 }, (_, n) => play(n));

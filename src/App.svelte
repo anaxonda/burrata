@@ -8316,7 +8316,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         const occurrence = nativeQueueSelectIdentity(globalIndex, list);
         if (!occurrence) { error = "The queue changed. Try again."; return; }
         await nativeCommand({action:"select",index:globalIndex,...occurrence,loudnessAlbumResource,trackSelection: !automaticContinuation && !automationRequestId,...trace});
-      } else await nativeCommand({action:"play",tracks:fromViewPlay ? [t] : list.length ? list : [t],index:fromViewPlay ? 0 : index >= 0 ? index : 0,...(fromViewPlay ? {fromView:playView!} : {}),candidate:playView?.view === "artistLibrary" ? undefined : candidate,position:0,loudnessAlbumResource,trackSelection: !automaticContinuation && !automationRequestId,contextName:automationRequestId ? sharedTrackContextName(list) : playbackContextNameFor(displayedTracks ?? list),...(automationRequestId || fromQueue ? {} : playlistQueueSource(list)),...trace});
+      } else await nativeCommand({action:"play",tracks:fromViewPlay ? [t] : list.length ? list : [t],index:fromViewPlay ? 0 : index >= 0 ? index : 0,...(fromViewPlay ? {fromView:playView!} : {}),candidate:playView?.view === "artistLibrary" || playView?.shuffle ? undefined : candidate,position:0,loudnessAlbumResource,trackSelection: !automaticContinuation && !automationRequestId,contextName:automationRequestId ? sharedTrackContextName(list) : playbackContextNameFor(displayedTracks ?? list),...(automationRequestId || fromQueue ? {} : playlistQueueSource(list)),...trace});
       return;
 
   }
@@ -8463,6 +8463,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     void playTrackList(list, shuffle);
   }
   function playHistoryList(shuffle: boolean) {
+    const start = displayedHistoryItems[0];
+    // The host reads the whole filtered history, not only the plays loaded here, and shuffles it there.
+    if (start && !remoteParty && !capabilities().browserAudio) {
+      playViewOverride = { view: "history", options: historySearchOptions(), ...(shuffle ? { shuffle: true } : { startItemId: start.sessionId }) };
+      void startPreview(start.track, false, false, [start.track], 0);
+      return;
+    }
     void playTrackList(displayedHistoryItems.map(item => item.track), shuffle);
   }
   async function playTrackList(tracks: Track[], shuffle: boolean) {
