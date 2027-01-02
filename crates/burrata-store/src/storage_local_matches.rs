@@ -99,6 +99,20 @@ pub(super) fn install(conn: &Connection) -> Result<()> {
             BEGIN DELETE FROM local_asset_match_keys WHERE asset_id IN (SELECT id FROM local_assets WHERE recording_id=NEW.id); END;")
         .map_err(err)?;
     // Backfill once for an existing library: later opens find nothing stale.
+    // Each open still looks once through every file, reading only: keys can be
+    // lost where no trigger sees it, and the state row must not hide that.
+    let lost: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM local_assets a JOIN recordings r ON r.id=a.recording_id
+             WHERE NOT EXISTS(SELECT 1 FROM local_asset_match_keys k WHERE k.asset_id=a.id AND k.revision=?1))",
+            [KEY_REVISION],
+            |row| row.get(0),
+        )
+        .map_err(err)?;
+    if lost {
+        conn.execute("DELETE FROM local_asset_match_keys_state", [])
+            .map_err(err)?;
+    }
     ensure_asset_keys(conn)
 }
 
@@ -339,10 +353,15 @@ const KEY_REVISION: i64 = 1;
 pub(super) fn ensure_asset_keys(conn: &Connection) -> Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     history_counts::checked_keys();
+    // A note whose recording is not there yet cannot be settled and does not
+    // count: writing on every read for it kept the database locked.
     let (whole, waiting): (bool, bool) = conn
         .query_row(
             "SELECT NOT EXISTS(SELECT 1 FROM local_asset_match_keys_state WHERE revision=?1),
-                EXISTS(SELECT 1 FROM local_asset_match_keys_pending)",
+                EXISTS(SELECT 1 FROM local_asset_match_keys_pending p WHERE
+                    NOT EXISTS(SELECT 1 FROM local_assets a WHERE a.id=p.asset_id)
+                    OR EXISTS(SELECT 1 FROM local_assets a JOIN recordings r ON r.id=a.recording_id
+                        WHERE a.id=p.asset_id))",
             [KEY_REVISION],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -350,32 +369,68 @@ pub(super) fn ensure_asset_keys(conn: &Connection) -> Result<()> {
     if !whole && !waiting {
         return Ok(());
     }
+    if whole {
+        // A batch at a time, so that other writers get their turn. A file saved
+        // meanwhile is noted by its trigger, and the state row comes last.
+        while fill_keys(
+            conn,
+            "SELECT * FROM local_assets",
+            "NOT EXISTS(SELECT 1 FROM local_asset_match_keys k WHERE k.asset_id=a.id AND k.revision=?1)",
+            KEY_BATCH,
+        )? == KEY_BATCH as usize
+        {}
+    }
     // One transaction: a file saved in between must not be counted as keyed.
     conn.execute_batch("SAVEPOINT match_keys").map_err(err)?;
-    let filled = fill_asset_keys(conn, whole);
-    conn.execute_batch(if filled.is_ok() {
+    let settled = settle_noted(conn, whole);
+    conn.execute_batch(if settled.is_ok() {
         "RELEASE match_keys"
     } else {
         "ROLLBACK TO match_keys; RELEASE match_keys"
     })
     .map_err(err)?;
-    filled
+    settled
 }
 
-/// Keys the noted files, or on `whole` every file without a current key.
-fn fill_asset_keys(conn: &Connection, whole: bool) -> Result<()> {
-    let which = if whole {
-        "NOT EXISTS(SELECT 1 FROM local_asset_match_keys k WHERE k.asset_id=a.id AND k.revision=?1)
-            OR a.id IN (SELECT asset_id FROM local_asset_match_keys_pending)"
-    } else {
-        "a.id IN (SELECT asset_id FROM local_asset_match_keys_pending)"
-    };
-    // The noted files are looked up by id; only a whole pass reads them all.
-    let files = if whole {
-        "SELECT * FROM local_assets"
-    } else {
-        "SELECT * FROM local_assets WHERE id IN (SELECT asset_id FROM local_asset_match_keys_pending)"
-    };
+/// Keys the noted files and drops the notes that are done with.
+fn settle_noted(conn: &Connection, whole: bool) -> Result<()> {
+    // Noted files are keyed again even where a key is there: a row replaced in
+    // place fires no delete. They are looked up by id, not by reading them all.
+    fill_keys(
+        conn,
+        "SELECT * FROM local_assets WHERE id IN (SELECT asset_id FROM local_asset_match_keys_pending)",
+        "a.id IN (SELECT asset_id FROM local_asset_match_keys_pending)",
+        -1,
+    )?;
+    conn.execute(
+        "DELETE FROM local_asset_match_keys_pending WHERE
+            NOT EXISTS(SELECT 1 FROM local_assets a WHERE a.id=local_asset_match_keys_pending.asset_id)
+            OR EXISTS(SELECT 1 FROM local_asset_match_keys k WHERE k.asset_id=local_asset_match_keys_pending.asset_id AND k.revision=?1)",
+        [KEY_REVISION],
+    )
+    .map_err(err)?;
+    if whole {
+        // Files whose recording is missing are noted, to be keyed when it appears.
+        conn.execute_batch(
+            "INSERT INTO local_asset_match_keys_pending(asset_id) SELECT a.id FROM local_assets a
+             WHERE NOT EXISTS(SELECT 1 FROM recordings r WHERE r.id=a.recording_id)
+                AND NOT EXISTS(SELECT 1 FROM local_asset_match_keys_pending p WHERE p.asset_id=a.id)",
+        )
+        .map_err(err)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO local_asset_match_keys_state(id,revision) VALUES(1,?1)",
+            [KEY_REVISION],
+        )
+        .map_err(err)?;
+    }
+    Ok(())
+}
+
+const KEY_BATCH: i64 = 1000;
+
+/// Writes keys for one batch of `files` that meet `which`; returns how many.
+/// A negative `limit` means all of them.
+fn fill_keys(conn: &Connection, files: &str, which: &str, limit: i64) -> Result<usize> {
     conn.execute(
         &format!("INSERT OR REPLACE INTO local_asset_match_keys(asset_id,artist_key,title_key,duration,revision)
          SELECT a.id,
@@ -387,24 +442,10 @@ fn fill_asset_keys(conn: &Connection, whole: bool) -> Result<()> {
             ?1
          FROM (SELECT f.*, (json_valid(f.payload) AND length(f.payload)<=262144) AS eligible FROM ({files}) f) a
          JOIN recordings r ON r.id=a.recording_id
-         WHERE {which}"),
+         WHERE {which} LIMIT {limit}"),
         [KEY_REVISION],
     )
-    .map_err(err)?;
-    // A file whose recording is not there yet stays noted.
-    conn.execute(
-        "DELETE FROM local_asset_match_keys_pending WHERE
-            NOT EXISTS(SELECT 1 FROM local_assets a WHERE a.id=local_asset_match_keys_pending.asset_id)
-            OR EXISTS(SELECT 1 FROM local_asset_match_keys k WHERE k.asset_id=local_asset_match_keys_pending.asset_id AND k.revision=?1)",
-        [KEY_REVISION],
-    )
-    .map_err(err)?;
-    conn.execute(
-        "INSERT OR REPLACE INTO local_asset_match_keys_state(id,revision) VALUES(1,?1)",
-        [KEY_REVISION],
-    )
-    .map_err(err)?;
-    Ok(())
+    .map_err(err)
 }
 
 pub(super) fn find_with_keys(

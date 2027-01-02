@@ -163,3 +163,77 @@ fn no_write_can_leave_a_file_without_a_key_unnoticed() {
     let conn = restored.lock_connection().unwrap();
     assert_eq!(hidden(&conn), 0);
 }
+
+#[test]
+fn a_file_without_its_recording_costs_reads_nothing_and_is_keyed_when_it_appears() {
+    let (directory, store) = library(2_000);
+    title_key_of(&store, "asset-00000");
+    let path = directory.path().join("library.sqlite");
+    let other = Connection::open(&path).unwrap();
+    other.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+    let recording: String = other
+        .query_row(
+            "SELECT recording_id FROM local_assets WHERE id='asset-00001'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    other
+        .execute(
+            "UPDATE local_assets SET recording_id='late' WHERE id='asset-00001'",
+            [],
+        )
+        .unwrap();
+
+    // Another writer holds the lock: a read that tried to write would fail.
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let cost = steps(&store, || {
+        let conn = store.lock_connection().unwrap();
+        for _ in 0..100 {
+            local_matches::ensure_asset_keys(&conn).unwrap();
+        }
+    });
+    assert!(cost < 100, "{cost} hundred steps for 100 reads");
+    other.execute_batch("ROLLBACK").unwrap();
+
+    other
+        .execute("UPDATE recordings SET id='late' WHERE id=?1", [&recording])
+        .unwrap();
+    assert!(!title_key_of(&store, "asset-00001").is_empty());
+    assert_eq!(waiting(&store.lock_connection().unwrap()), 0);
+}
+
+#[test]
+fn a_read_only_connection_with_files_to_key_fails_as_before_and_changes_nothing() {
+    let (directory, store) = library(20);
+    title_key_of(&store, "asset-00000");
+    let path = directory.path().join("library.sqlite");
+    let other = Connection::open(&path).unwrap();
+    other
+        .execute(
+            "UPDATE local_assets SET payload=payload||' ' WHERE id='asset-00000'",
+            [],
+        )
+        .unwrap();
+    let conn = store.lock_connection().unwrap();
+    conn.execute_batch("PRAGMA query_only=ON").unwrap();
+    // Callers take the error to mean "scan the payloads instead".
+    assert!(local_matches::ensure_asset_keys(&conn).is_err());
+    assert!(conn.is_autocommit());
+    assert_eq!(waiting(&conn), 1);
+    conn.execute_batch("PRAGMA query_only=OFF").unwrap();
+    local_matches::ensure_asset_keys(&conn).unwrap();
+    assert_eq!((hidden(&conn), waiting(&conn)), (0, 0));
+}
+
+#[test]
+fn a_whole_pass_over_many_files_keys_every_one() {
+    let (_directory, store) = library(2_500);
+    let conn = store.lock_connection().unwrap();
+    conn.execute_batch(
+        "DELETE FROM local_asset_match_keys; DELETE FROM local_asset_match_keys_state; DELETE FROM local_asset_match_keys_pending",
+    )
+    .unwrap();
+    local_matches::ensure_asset_keys(&conn).unwrap();
+    assert_eq!((hidden(&conn), waiting(&conn)), (0, 0));
+}
