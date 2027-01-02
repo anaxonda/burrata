@@ -475,6 +475,13 @@ impl burrata_service::PlaylistEnrichmentHost for ServiceHost {
     }
 }
 
+/// Whether songs are being worked through right now.
+static PASS_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn pass_active() -> bool {
+    PASS_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Set by `wake`: songs refused before may be wanted again.
 static CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -552,6 +559,7 @@ pub(crate) fn start(acquisition: Arc<AcquisitionManager>) {
                 pass = songs;
                 next
             };
+            PASS_ACTIVE.store(next.is_some(), std::sync::atomic::Ordering::Relaxed);
             let Some(track) = next else {
                 let _ = tokio::time::timeout(RESCAN_INTERVAL, notify().notified()).await;
                 continue;

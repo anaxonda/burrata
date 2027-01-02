@@ -2,6 +2,7 @@
 //! dedicated thread because CPAL streams are intentionally not `Send` on all hosts.
 
 pub use crate::native_storage_fault as storage_fault;
+use crate::output_stream::OutputStream;
 use crate::{
     audible_clock, decoder_worker, native_crossfade, native_http,
     native_resample as continuous_resample,
@@ -672,6 +673,39 @@ impl ProgressCadence {
             return false;
         }
         now.duration_since(*self.empty_since.get_or_insert(now)) < Duration::from_millis(1500)
+    }
+}
+
+/// A paused song keeps its decoder and place, but after this long the device
+/// stream stops too: nothing to render, and the sound device may sleep.
+const PAUSED_RELEASE: Duration = Duration::from_secs(10);
+
+#[derive(Default)]
+struct DeviceRest {
+    paused_since: Option<Instant>,
+    released: bool,
+}
+
+impl DeviceRest {
+    /// True once, when the stream has been idle long enough to stop.
+    fn due(&mut self, now: Instant, idle: bool) -> bool {
+        if !idle {
+            self.paused_since = None;
+            return false;
+        }
+        if self.released
+            || now.duration_since(*self.paused_since.get_or_insert(now)) < PAUSED_RELEASE
+        {
+            return false;
+        }
+        self.released = true;
+        true
+    }
+
+    /// A command that may need the device: true when it must be started again.
+    fn wake(&mut self) -> bool {
+        self.paused_since = None;
+        std::mem::take(&mut self.released)
     }
 }
 
@@ -1483,7 +1517,7 @@ fn run_worker(
 ) {
     let mut calibration: Option<Calibration> = None;
     let mut player: Option<Playback> = None;
-    let mut sink: Option<rodio::MixerDeviceSink> = None;
+    let mut sink: Option<OutputStream> = None;
     let device_lost = Arc::new(AtomicBool::new(false));
     let device_error = Arc::new(std::sync::Mutex::new(None::<String>));
     let mut reconnect: Option<Reconnect> = None;
@@ -1492,12 +1526,17 @@ fn run_worker(
     let mut progress_watch = OutputProgressWatch::default();
     let mut pending = None;
     let mut idle_sink_since = None;
+    let mut rest = DeviceRest::default();
     loop {
         // Keep the device warm between tracks, but don't render silence indefinitely after
         // the last voice is retired. A paused voice still owns its decoder and sink.
         let wait = if player.is_some() || reconnect.is_some() {
             idle_sink_since = None;
-            Some(cadence.wait())
+            Some(if rest.released {
+                Duration::from_millis(500)
+            } else {
+                cadence.wait()
+            })
         } else if sink.is_some() {
             let since = idle_sink_since.get_or_insert_with(Instant::now);
             let remaining = Duration::from_secs(2).saturating_sub(since.elapsed());
@@ -1524,6 +1563,18 @@ fn run_worker(
                 .map_err(|_| std_mpsc::RecvTimeoutError::Disconnected),
         });
         let command = coalesce_seeks(command, &rx, &mut pending);
+        // Start a rested stream before the command runs: a seek or a new voice
+        // waits for the device to take samples.
+        if command
+            .as_ref()
+            .is_ok_and(|command| !matches!(command, OutputCommand::Pause))
+            && rest.wake()
+        {
+            if let Some(Err(error)) = sink.as_ref().map(|device| device.play()) {
+                *device_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(error.to_string());
+                device_lost.store(true, Ordering::Relaxed);
+            }
+        }
         // Preserve the unity-gain legacy commands while allowing the resolver
         // to provide a resource-specific value before first output.
         let mut initial_gain_db = 0.0_f32;
@@ -1654,7 +1705,7 @@ fn run_worker(
                         calibration = Some(Calibration::begin(
                             &current.player,
                             device.mixer(),
-                            device.config().sample_rate(),
+                            device.sample_rate(),
                             lifetime,
                             onset,
                             level,
@@ -1702,18 +1753,8 @@ fn run_worker(
                         }
                     }
                 }
-                let output_rate = sink
-                    .as_ref()
-                    .expect("sink opened")
-                    .config()
-                    .sample_rate()
-                    .get();
-                let output_channels = sink
-                    .as_ref()
-                    .expect("sink opened")
-                    .config()
-                    .channel_count()
-                    .get();
+                let output_rate = sink.as_ref().expect("sink opened").sample_rate().get();
+                let output_channels = sink.as_ref().expect("sink opened").channel_count().get();
                 if let Some(plan) = normalization_plan.as_ref() {
                     let selected = plan.select(output_channels);
                     initial_gain_db = selected.applied_gain_db as f32;
@@ -2001,7 +2042,7 @@ fn run_worker(
                 } else if let Some(reconnect) = reconnect.as_mut() {
                     let _ = update_reconnect_normalization_plan(reconnect, generation, plan);
                 } else if let Some(device) = sink.as_ref() {
-                    let output_channels = device.config().channel_count().get();
+                    let output_channels = device.channel_count().get();
                     let selected = plan.select(output_channels);
                     let _ = events.send(OutputEvent::NormalizationSelected {
                         generation,
@@ -2054,16 +2095,8 @@ fn run_worker(
                         seconds.max(0.0),
                         current.end,
                         seconds.max(0.0),
-                        sink.as_ref()
-                            .expect("checked sink")
-                            .config()
-                            .sample_rate()
-                            .get(),
-                        sink.as_ref()
-                            .expect("checked sink")
-                            .config()
-                            .channel_count()
-                            .get(),
+                        sink.as_ref().expect("checked sink").sample_rate().get(),
+                        sink.as_ref().expect("checked sink").channel_count().get(),
                         events.clone(),
                         tap.clone(),
                         current.decoder_session.clone(),
@@ -2130,8 +2163,8 @@ fn run_worker(
             let pending = reconnect.as_mut().expect("reconnect checked");
             match open_device_sink(device_lost.clone(), device_error.clone()) {
                 Ok(device) => {
-                    let output_rate = device.config().sample_rate().get();
-                    let output_channels = device.config().channel_count().get();
+                    let output_rate = device.sample_rate().get();
+                    let output_channels = device.channel_count().get();
                     let selected = pending
                         .normalization_plan
                         .as_ref()
@@ -2198,6 +2231,22 @@ fn run_worker(
                 let current = player.as_mut().expect("playback exists");
                 apply_activation(current, activation);
             }
+        }
+        // Only a voice that has sounded and is not still filling: its start and
+        // buffering reports come from the device pulling samples.
+        let idle = calibration.is_none()
+            && player.as_ref().is_some_and(|current| {
+                current.paused
+                    && current.samples.load(Ordering::Relaxed) > 0
+                    && !current.buffering.load(Ordering::Relaxed)
+                    && !current.crossfade_in_progress.load(Ordering::Acquire)
+            });
+        if let Some(device) = sink.as_ref() {
+            if rest.due(Instant::now(), idle) && device.pause().is_err() {
+                rest.wake();
+            }
+        } else {
+            rest.wake();
         }
         if player.is_none() && cadence.state.is_some() {
             cadence = ProgressCadence::default();
@@ -2435,7 +2484,7 @@ fn should_reconnect_for_stream_error(error: &rodio::cpal::StreamError) -> bool {
 fn open_device_sink(
     device_lost: Arc<AtomicBool>,
     device_error: Arc<std::sync::Mutex<Option<String>>>,
-) -> Result<rodio::MixerDeviceSink, String> {
+) -> Result<OutputStream, String> {
     use crate::output_buffer;
     let mode = output_buffer::mode();
     // Only probe the sink when the mode could use the answer.
@@ -2448,24 +2497,17 @@ fn open_device_sink(
     let open = |frames: Option<u32>| {
         let device_lost = device_lost.clone();
         let device_error = device_error.clone();
-        let mut builder = DeviceSinkBuilder::from_default_device().map_err(|e| e.to_string())?;
-        if let Some(frames) = frames {
-            builder = builder.with_buffer_size(rodio::cpal::BufferSize::Fixed(frames));
-        }
-        builder
-            .with_error_callback(move |error| {
-                if matches!(error, rodio::cpal::StreamError::BufferUnderrun) {
-                    output_buffer::record_underrun();
-                }
-                if should_reconnect_for_stream_error(&error) {
-                    *device_error
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.to_string());
-                    device_lost.store(true, Ordering::Relaxed);
-                }
-            })
-            .open_stream()
-            .map_err(|error| error.to_string())
+        OutputStream::open(frames, move |error| {
+            if matches!(error, rodio::cpal::StreamError::BufferUnderrun) {
+                output_buffer::record_underrun();
+            }
+            if should_reconnect_for_stream_error(&error) {
+                *device_error
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.to_string());
+                device_lost.store(true, Ordering::Relaxed);
+            }
+        })
     };
     let (device, used) = match frames {
         // A backend that rejects the large buffer must not cost the output.
@@ -2476,7 +2518,7 @@ fn open_device_sink(
         None => (open(None)?, None),
     };
     audible_clock::install(&device, used);
-    output_buffer::record_open(used, device.config().sample_rate().get(), sink);
+    output_buffer::record_open(used, device.sample_rate().get(), sink);
     Ok(device)
 }
 
@@ -5650,6 +5692,107 @@ pub(crate) mod tests {
     use std::io::Cursor;
     use std::io::Write;
     use std::net::TcpListener;
+
+    /// The whole path on a real sound server, so only on a private one with a
+    /// null sink: `BURRATA_DEVICE_LOSS` names a command that restarts it.
+    /// Without that variable the test does nothing, never the host's device.
+    #[test]
+    #[ignore = "set BURRATA_DEVICE_LOSS inside a sandbox with its own sound server"]
+    fn a_device_lost_while_rested_is_reopened_where_the_song_paused() {
+        let Ok(lose) = std::env::var("BURRATA_DEVICE_LOSS") else {
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tone.wav");
+        std::fs::write(&path, silent_wav(60)).unwrap();
+        let (events_tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let output = NativeOutput::new(events_tx).unwrap();
+        output
+            .send(OutputCommand::Load {
+                generation: 1,
+                startup_deadline: Instant::now() + Duration::from_secs(10),
+                allow_startup_reserve: false,
+                source: AudioSource {
+                    input: path.to_string_lossy().into_owned(),
+                    ffmpeg: "ffmpeg".into(),
+                    headers: Vec::new(),
+                    decoder_hint: None,
+                    cenc: None,
+                },
+                position: 0.0,
+                end: None,
+            })
+            .unwrap();
+        let position = || output.current_position(1).unwrap_or(0.0);
+        thread::sleep(Duration::from_secs(4));
+        output.send(OutputCommand::Pause).unwrap();
+        thread::sleep(Duration::from_secs(1));
+        let paused = position();
+        assert!(paused > 1.0, "nothing played: {paused}");
+        thread::sleep(PAUSED_RELEASE + Duration::from_secs(2));
+        assert!(std::process::Command::new("sh")
+            .args(["-c", &lose])
+            .status()
+            .unwrap()
+            .success());
+        output.send(OutputCommand::Resume).unwrap();
+        thread::sleep(Duration::from_secs(10));
+        let resumed = position();
+        while let Ok(event) = events.try_recv() {
+            println!(
+                "event: {}",
+                match event {
+                    OutputEvent::DeviceLost {
+                        position, reason, ..
+                    } => format!("device lost at {position:.2}: {reason}"),
+                    OutputEvent::Failed { message, .. } => format!("failed: {message}"),
+                    _ => continue,
+                }
+            );
+        }
+        println!("paused at {paused:.2}, after loss and resume {resumed:.2}");
+        assert!(
+            resumed > paused + 2.0 && resumed < paused + 11.0,
+            "paused at {paused}, then {resumed}"
+        );
+    }
+
+    fn silent_wav(seconds: u32) -> Vec<u8> {
+        let (rate, data) = (48_000u32, 48_000 * 4 * seconds);
+        let mut wav = Vec::with_capacity(44 + data as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&rate.to_le_bytes());
+        wav.extend_from_slice(&(rate * 4).to_le_bytes());
+        wav.extend_from_slice(&4u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data.to_le_bytes());
+        wav.resize(44 + data as usize, 0);
+        wav
+    }
+
+    #[test]
+    fn a_long_pause_rests_the_device_once_and_any_command_wakes_it() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut rest = DeviceRest::default();
+        assert!(!rest.due(at(0), true));
+        assert!(!rest.due(at(9), true));
+        assert!(rest.due(at(10), true));
+        assert!(!rest.due(at(11), true), "released only once");
+        assert!(rest.wake());
+        assert!(!rest.wake(), "nothing to start a second time");
+        // Playing resets the count.
+        assert!(!rest.due(at(20), true));
+        assert!(!rest.due(at(25), false));
+        assert!(!rest.due(at(31), true));
+        assert!(rest.due(at(41), true));
+    }
 
     #[test]
     fn audible_clock_delivery_resamples_and_polling_preserves_pending_notification() {
