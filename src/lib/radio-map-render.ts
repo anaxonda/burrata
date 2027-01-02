@@ -31,16 +31,52 @@ function mapColours(canvas: HTMLCanvasElement): { land: Rgb; coast: Rgb; water: 
 }
 const css = (colour: Rgb) => `rgb(${colour.map(Math.round).join(", ")})`;
 
-export function drawRadioMap(context: CanvasRenderingContext2D, view: MapView) {
-  const { width, height } = context.canvas;
-  context.clearRect(0, 0, width, height);
-  const colours = mapColours(context.canvas);
+/** The land around a view, kept while a finger or wheel moves the flat map: moving then only
+ * copies this picture. Removing the map releases it. */
+const pictures = new WeakMap<CanvasRenderingContext2D, { canvas: HTMLCanvasElement; view: MapView; key: string }>();
+const margin = 0.25;
+
+function paintLand(context: CanvasRenderingContext2D, view: MapView, width: number, height: number, colours: ReturnType<typeof mapColours>) {
   context.fillStyle = css(colours.land);
   context.strokeStyle = css(colours.coast);
   context.lineWidth = 0.75;
   landPath(context, view, width, height);
   context.fill("evenodd");
   context.stroke();
+}
+
+export function drawRadioMap(context: CanvasRenderingContext2D, view: MapView, moving = false) {
+  const { width, height } = context.canvas;
+  const colours = mapColours(context.canvas);
+  context.clearRect(0, 0, width, height);
+  if (!moving || typeof document === "undefined") {
+    pictures.delete(context);
+    paintLand(context, view, width, height, colours);
+    return;
+  }
+  const key = `${width}x${height}/${css(colours.land)}/${css(colours.coast)}`;
+  let picture = pictures.get(context);
+  // Where the kept picture's corner belongs in the new view, and how large it is there.
+  const place = (kept: MapView) => {
+    const scale = view.zoom / kept.zoom;
+    const corner = (from: number, to: number) => ((-margin - 0.5) / kept.zoom + from - to) * view.zoom + 0.5;
+    return { x: corner(kept.x, view.x), y: corner(kept.y, view.y), size: scale * (1 + 2 * margin), scale };
+  };
+  let at = picture?.key === key ? place(picture.view) : undefined;
+  if (!at || at.scale > 1.6 || at.scale < 0.7 || at.x > 0 || at.y > 0 || at.x + at.size < 1 || at.y + at.size < 1) {
+    const canvas = picture?.canvas ?? surface(1, 1);
+    canvas.width = Math.round(width * (1 + 2 * margin));
+    canvas.height = Math.round(height * (1 + 2 * margin));
+    const output = canvas.getContext("2d");
+    if (!output) { paintLand(context, view, width, height, colours); return; }
+    // The same view drawn one margin further out on every side.
+    output.setTransform(1, 0, 0, 1, width * margin, height * margin);
+    paintLand(output, view, width, height, colours);
+    picture = { canvas, view, key };
+    pictures.set(context, picture);
+    at = place(view);
+  }
+  context.drawImage(picture!.canvas, at.x * width, at.y * height, at.size * width, at.size * height);
 }
 
 const textureWidth = 640, textureHeight = 320;

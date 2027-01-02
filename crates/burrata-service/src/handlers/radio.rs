@@ -78,6 +78,36 @@ pub(super) fn call<'a>(
                     .map_err(CommandError::failed)?;
                 json!({"stations":stations})
             }
+            "search_radio_stations" if a.get("world").is_some() => {
+                only_with_empty_query(&a, "world", |value| value == &json!(true))?;
+                // Asked before and after: a guest's permission can end during a long download.
+                let allowed = || {
+                    burrata_store::storage::radio_directory_allowed()
+                        .then_some(())
+                        .ok_or_else(|| {
+                            CommandError::failed("Online search is not allowed for guests")
+                        })
+                };
+                allowed()?;
+                let directory = ctx
+                    .store
+                    .data_directory()
+                    .ok_or_else(|| CommandError::failed("The station map is unavailable"))?
+                    .to_path_buf();
+                let world = burrata_providers::radio_world::stations(directory)
+                    .await
+                    .map_err(CommandError::failed)?;
+                allowed()?;
+                json!({"stations":&*world})
+            }
+            "search_radio_stations" if a.get("stationId").is_some() => {
+                only_with_empty_query(&a, "stationId", Value::is_string)?;
+                let id = a["stationId"].as_str().unwrap_or_default();
+                let station = burrata_providers::radio::picked_station(id)
+                    .await
+                    .map_err(CommandError::failed)?;
+                json!({"stations":station.into_iter().collect::<Vec<_>>()})
+            }
             "search_radio_stations" => {
                 let stations = if worldwide_browse(&a)? {
                     burrata_providers::radio::browse_radio_stations().await
@@ -253,9 +283,38 @@ fn worldwide_browse(args: &Value) -> Result<bool, CommandError> {
     }
 }
 
+fn only_with_empty_query(
+    args: &Value,
+    name: &str,
+    accepts: impl Fn(&Value) -> bool,
+) -> Result<(), CommandError> {
+    if args["query"] == "" && accepts(&args[name]) && args.as_object().is_some_and(|a| a.len() == 2)
+    {
+        Ok(())
+    } else {
+        Err(CommandError::invalid_argument(format!(
+            "{name} takes exactly an empty query beside it"
+        )))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn map_requests_take_nothing_else() {
+        let yes = |value: &Value| value == &json!(true);
+        assert!(only_with_empty_query(&json!({"query":"","world":true}), "world", yes).is_ok());
+        for bad in [
+            json!({"query":"jazz","world":true}),
+            json!({"query":"","world":false}),
+            json!({"query":"","world":true,"tag":"jazz"}),
+            json!({"world":true}),
+        ] {
+            assert!(only_with_empty_query(&bad, "world", yes).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn worldwide_browse_requires_the_exact_opt_in() {

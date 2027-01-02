@@ -13,6 +13,8 @@ interface Options {
   onView: (view: MapView) => void;
   onMoving: (moving: boolean) => void;
   onTapPin: (id: string) => void;
+  /** A single tap beside the pins, as a fraction of the picture. */
+  onTap?: (at: MapPoint) => void;
 }
 
 interface Drag {
@@ -43,7 +45,7 @@ function pinchBetween(first: MapPoint, second: MapPoint) {
 }
 
 export function installMapGestures(viewport: HTMLElement, canvas: HTMLCanvasElement, options: Options) {
-  const { projection, expanded, getView, onView, onMoving, onTapPin } = options;
+  const { projection, expanded, getView, onView, onMoving, onTapPin, onTap } = options;
   const touches = new Map<number, Contact>();
   let rect: DOMRect;
   let drag: Drag | undefined;
@@ -103,9 +105,10 @@ export function installMapGestures(viewport: HTMLElement, canvas: HTMLCanvasElem
   }
 
   function finishTap() {
-    const pin = pendingTap?.pin;
+    const pending = pendingTap;
     clearTap();
-    if (pin) onTapPin(pin);
+    if (pending?.pin) onTapPin(pending.pin);
+    else if (pending) onTap?.(normalized(pending.point));
   }
 
   function tap(point: MapPoint, time: number, pin?: string) {
@@ -129,7 +132,8 @@ export function installMapGestures(viewport: HTMLElement, canvas: HTMLCanvasElem
     if (event.button !== 0) return;
     const point = position(event);
     if (event.pointerType !== "touch") {
-      if (drag || touches.size || (projection === "map" && getView().zoom <= 1) || event.target !== canvas || !begin()) return;
+      if (drag || touches.size || (projection === "map" && getView().zoom <= 1) ||
+          !(event.target === canvas || event.target instanceof Element && event.target.classList.contains("map-points")) || !begin()) return;
       clearTap();
       drag = { id: event.pointerId, origin: point, view: getView() };
       capture(event);
