@@ -3844,6 +3844,7 @@ mod tests {
                 "youtube-music",
                 "deezer",
                 "itunes",
+                "archive78",
                 "discogs",
                 "youtube",
                 "soundcloud",
