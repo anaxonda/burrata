@@ -379,6 +379,7 @@ pub struct BackupManager {
     closed: AtomicBool,
     /// One clone per worker thread that has not ended.
     workers: Arc<()>,
+    scheduling: AtomicBool,
     restore_freeze: Mutex<Option<RestoreFreeze>>,
     hooks: BackupHooks,
 }
@@ -444,6 +445,7 @@ impl BackupManager {
             active_job: Mutex::new(None),
             closed: AtomicBool::new(false),
             workers: Arc::new(()),
+            scheduling: AtomicBool::new(false),
             restore_freeze: Mutex::new(None),
             hooks: BackupHooks::default(),
         }
@@ -1839,7 +1841,13 @@ impl BackupManager {
         }
     }
 
+    /// Whether automatic backups run in this host.
+    pub fn scheduling(&self) -> bool {
+        self.scheduling.load(Ordering::Acquire)
+    }
+
     pub fn start_scheduler(self: &Arc<Self>, app: Arc<dyn EventSink>) {
+        self.scheduling.store(true, Ordering::Release);
         let scheduler = Arc::downgrade(self);
         burrata_core::rt::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));

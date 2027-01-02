@@ -851,7 +851,11 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         )
         .with_hooks(backups::hooks()),
     );
-    backup_manager.start_scheduler(events.clone());
+    // Not on the app's library: a backup made here lacks the window's preferences, and
+    // keeping only the newest few would delete the complete ones.
+    if !desktop {
+        backup_manager.start_scheduler(events.clone());
+    }
     let backup_service = Arc::new(burrata_service::backups::BackupService {
         manager: backup_manager,
         host: Arc::new(backups::DaemonRestoreHost {

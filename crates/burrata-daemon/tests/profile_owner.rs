@@ -434,3 +434,32 @@ fn the_desktop_library_is_opened_only_after_an_app_as_new_has_opened_it() {
     drop(running);
     assert!(!token.is_empty());
 }
+
+/// An automatic backup made without the app lacks the window's preferences, and keeping only the
+/// newest few would in time delete every complete one.
+#[tokio::test]
+async fn no_automatic_backups_run_on_the_apps_library() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, app) in [("apps", true), ("servers", false)] {
+        let data = dir.path().join(name);
+        fs::create_dir_all(&data).unwrap();
+        let store = burrata_engine::storage_open::open_store(&data.join("burrata.sqlite")).unwrap();
+        store
+            .save_playback_checkpoint_and_engine(None, None, Some(&serde_json::json!("native")))
+            .unwrap();
+        if app {
+            let version = burrata_daemon::version::server_info().app_version;
+            profile_lock::record_app(&store, &version).unwrap();
+        }
+        drop(store);
+        let mut config = burrata_daemon::DaemonConfig::new(data);
+        config.listen = "127.0.0.1:0".parse().unwrap();
+        config.start_playback = false;
+        // Never this computer's keyring.
+        config.secrets_file = Some(dir.path().join(format!("{name}.enc")));
+        let running = burrata_daemon::start(config).await.unwrap();
+        let backups = running.service.ctx.backups.as_ref().unwrap();
+        assert_eq!(backups.manager.scheduling(), !app, "{name}");
+        running.shutdown().await;
+    }
+}
