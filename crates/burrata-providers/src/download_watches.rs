@@ -127,6 +127,9 @@ impl AcquisitionManager {
         subscriber: &str,
         deferred: Option<&mut DownloadJob>,
     ) -> Result<DownloadWatch, String> {
+        if request.track.provider == crate::archive78::PROVIDER {
+            return Err(crate::archive78::DOWNLOAD_REFUSED.into());
+        }
         if request.track.provider == crate::relisten::PROVIDER {
             return Err(crate::relisten::playback::DOWNLOAD_REFUSED.into());
         }

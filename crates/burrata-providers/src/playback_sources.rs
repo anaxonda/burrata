@@ -2590,7 +2590,10 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_collecting(
     }
     // Another version stands in only for a search the caller did not pin.
     let play_other_versions = selected.is_none()
-        && track.provider != crate::relisten::PROVIDER
+        && !matches!(
+            track.provider.as_str(),
+            crate::relisten::PROVIDER | crate::archive78::PROVIDER
+        )
         && track.local_path.is_none()
         && !bypass_local
         && user_chosen_candidate(store, track).is_none()
@@ -2629,6 +2632,8 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_collecting(
             // A concert song plays from its own tape: no copy, search or other recording.
             if track.provider == crate::relisten::PROVIDER {
                 within_shared_deadline(deadline, Box::pin(resolve_concert(store, track, selected))).await
+            } else if track.provider == crate::archive78::PROVIDER {
+                within_shared_deadline(deadline, Box::pin(resolve_record(store, track, selected))).await
             } else {
                 Box::pin(resolve_with_album(store, acquisition, track, selected, cancel.clone(), &trace, failed, deadline, attempt_limit, bypass_local)).await
             }
@@ -2744,6 +2749,41 @@ async fn resolve_concert(
         candidate: None,
         // The format actually played, for track info.
         quality: json!({"codec": audio.codec, "lossless": audio.codec == "flac", "source": "relisten"}),
+        station: None,
+        duration: audio.duration_seconds.or(track.duration_seconds),
+    })
+}
+
+async fn resolve_record(
+    store: &Store,
+    track: &Track,
+    selected: Option<Candidate>,
+) -> Result<ResolvedSource, String> {
+    use crate::archive78;
+    if selected.is_some() {
+        return Err(archive78::NOT_A_SOURCE.into());
+    }
+    let settings = store_settings_blocking(store)?;
+    let quality = burrata_core::audio_quality::QualityTarget::from_settings(&settings);
+    let audio = archive78::audio(
+        &archive78::default_fetch(),
+        &crate::relisten::playback::default_hop(),
+        &track.provider_id,
+        quality.wants_lossless(),
+    )
+    .await?;
+    Ok(ResolvedSource {
+        origin: ResolvedSourceOrigin::Existing,
+        source: AudioSource {
+            input: audio.url.into(),
+            ffmpeg: crate::tools::executable(&settings.ffmpeg_path, "ffmpeg"),
+            headers: vec![],
+            decoder_hint: None,
+            cenc: None,
+        },
+        candidate: None,
+        // The format actually played, for track info.
+        quality: json!({"codec": audio.codec, "lossless": audio.codec == "flac", "source": archive78::PROVIDER}),
         station: None,
         duration: audio.duration_seconds.or(track.duration_seconds),
     })
@@ -8121,7 +8161,7 @@ fn catalog_source_replaceable(track: &Track) -> bool {
     track.playback_range.is_none()
         && !matches!(
             track.provider.as_str(),
-            "radio" | "local" | "upload" | "slsk" | "slskd" | "relisten"
+            "radio" | "local" | "upload" | "slsk" | "slskd" | "relisten" | "archive78"
         )
         && !matches!(
             track.provenance["sourceKind"].as_str(),

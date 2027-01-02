@@ -85,10 +85,12 @@
 
   const DEFAULT_SOURCES: Source[] = [
     { id: "library", name: "My library" }, { id: "musicbrainz", name: "MusicBrainz" }, { id: "discogs", name: "Discogs" }, { id: "monochrome", name: "Monochrome", kinds: ["track", "artist", "album"] },
-    { id: "deezer", name: "Deezer", kinds: ["track"] }, { id: "itunes", name: "iTunes Search", kinds: ["track"] },
+    { id: "deezer", name: "Deezer", kinds: ["track"] }, { id: "itunes", name: "iTunes Search", kinds: ["track"] }, { id: "archive78", name: "78 rpm records", kinds: ["track"] },
     { id: "youtube", name: "YouTube" }, { id: "youtube-music", name: "YouTube Music", kinds: ["track", "artist", "album"] }, { id: "soundcloud", name: "SoundCloud" }, { id: "soulseek", name: "Soulseek" }, { id: "bandcamp", name: "Bandcamp", kinds: ["track", "artist", "album"] },
   ];
-  const ONLINE_SOURCE_IDS = ["spotify", "musicbrainz", "discogs", "deezer", "itunes", "youtube", "youtube-music", "soundcloud", "soulseek", "monochrome", "bandcamp"];
+  const ONLINE_SOURCE_IDS = ["spotify", "musicbrainz", "discogs", "deezer", "itunes", "youtube", "youtube-music", "soundcloud", "soulseek", "monochrome", "bandcamp", "archive78"];
+  /** Old records would crowd a search for anything else: only when chosen. */
+  const NOT_IN_ALL = new Set(["archive78"]);
   const PREF_KEY = "burrata.discovery.search-scope.v2";
   const OLD_PREF_KEY = "burrata.discovery.sources.v1";
   const CONTINUE_PREF_KEY = "burrata.discovery.continue-search.v1";
@@ -718,12 +720,12 @@
   const displayedSources = $derived.by(() => {
     const available = searchMode === "library"
       ? sources.filter(source => source.id === "library" && sourceEnabled(source.id))
-      : (sourceChoice === "all" ? enabledOnlineSources : enabledOnlineSources.filter(source => configuredSourceMode(sourceChoice) ? customSourceIds.includes(source.id) : source.id === sourceChoice)).filter(source => sourceSupports(source.id));
+      : (sourceChoice === "all" ? enabledOnlineSources.filter(source => !NOT_IN_ALL.has(source.id)) : enabledOnlineSources.filter(source => configuredSourceMode(sourceChoice) ? customSourceIds.includes(source.id) : source.id === sourceChoice)).filter(source => sourceSupports(source.id));
     return [...available].sort((left, right) => Number(left.id === "musicbrainz") - Number(right.id === "musicbrainz"));
   });
   function activeSourceIds() {
     if (searchMode === "library") return sourceEnabled("library") ? ["library"] : [];
-    return (sourceChoice === "all" ? enabledOnlineSources.map(source => source.id) : configuredSourceMode(sourceChoice) ? customSourceIds : [sourceChoice]).filter(id => sourceEnabled(id));
+    return (sourceChoice === "all" ? enabledOnlineSources.map(source => source.id).filter(id => !NOT_IN_ALL.has(id)) : configuredSourceMode(sourceChoice) ? customSourceIds : [sourceChoice]).filter(id => sourceEnabled(id));
   }
   const automationSourceIds = new Set<AutomationSearchSourceId>(["all", "merged", "library", ...ONLINE_SOURCE_IDS as AutomationSearchSourceId[]]);
   const automationKinds = new Set<AutomationSearchKind>(["all", "tracks", "artists", "albums", "videos", "playlists", "profiles", "channels"]);

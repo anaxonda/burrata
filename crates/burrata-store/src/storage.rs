@@ -3976,6 +3976,7 @@ impl Store {
                     | "deezer"
                     | "musicbrainz"
                     | "relisten"
+                    | "archive78"
             )
         {
             return Ok(None);
@@ -4017,6 +4018,13 @@ impl Store {
                     u.to_string()
                 })
                 .unwrap_or_default(),
+            "archive78"
+                if item
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.')) =>
+            {
+                format!("https://archive.org/details/{item}")
+            }
             // The public concert page and the tape chosen on it.
             "relisten" => url::Url::parse(&url)
                 .ok()

@@ -1057,6 +1057,9 @@ impl DownloadService {
                             burrata_providers::relisten::playback::DOWNLOAD_REFUSED.into(),
                         ))
                     }
+                    _ if track.provider == burrata_providers::archive78::PROVIDER => Err(
+                        Outcome::Skipped(burrata_providers::archive78::DOWNLOAD_REFUSED.into()),
+                    ),
                     Some(candidate) => Ok((candidate, true)),
                     None if !op.params.auto => Err(Outcome::Skipped(
                         "A source choice is required for this track".into(),
@@ -2626,6 +2629,9 @@ pub async fn enqueue_job(
     explicit: bool,
     options: EnqueueOptions<'_>,
 ) -> Result<DownloadJob, String> {
+    if track.provider == burrata_providers::archive78::PROVIDER {
+        return Err(burrata_providers::archive78::DOWNLOAD_REFUSED.into());
+    }
     // Any other file would be a different recording from the tape.
     if track.provider == burrata_providers::relisten::PROVIDER {
         return Err(burrata_providers::relisten::playback::DOWNLOAD_REFUSED.into());

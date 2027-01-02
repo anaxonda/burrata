@@ -413,6 +413,12 @@ pub fn source_registry(connections: &ConnectionManager) -> Result<Vec<SourceCapa
         cap("deezer", &["track"], true, None),
         cap("itunes", &["track"], true, None),
         cap(
+            crate::archive78::PROVIDER,
+            &["track"],
+            true,
+            Some("Old 78 rpm records from the Great 78 Project on archive.org"),
+        ),
+        cap(
             "discogs",
             &["artist", "album"],
             c.discogs_enabled
@@ -486,6 +492,7 @@ fn cap(id: &str, kinds: &[&str], enabled: bool, detail: Option<&str>) -> SourceC
             "musicbrainz" => "MusicBrainz",
             "deezer" => "Deezer",
             "itunes" => "iTunes Search",
+            crate::archive78::PROVIDER => crate::archive78::NAME,
             "discogs" => "Discogs",
             "beatport" => "Beatport",
             "traxsource" => "Traxsource",
@@ -1433,6 +1440,21 @@ impl DiscoveryService {
                 out.next_cursor = next_cursor;
             }
             "deezer" | "itunes" => {}
+            crate::archive78::PROVIDER if kind_ok(&request, "track") => {
+                let (tracks, next_cursor) = crate::archive78::search(
+                    &crate::archive78::default_fetch(),
+                    q,
+                    request.cursor.as_deref(),
+                    limit,
+                )
+                .await?;
+                out.results = tracks
+                    .into_iter()
+                    .map(|track| track_result(source_id, track))
+                    .collect();
+                out.next_cursor = next_cursor;
+            }
+            crate::archive78::PROVIDER => {}
             "spotify" => {
                 let service = remote.ok_or_else(|| {
                     "Connect Spotify in Browser Connections before searching it".to_owned()

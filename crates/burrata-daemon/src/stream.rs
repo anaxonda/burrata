@@ -2669,8 +2669,13 @@ async fn plan_uncached(
                 .filter(|s| s.stream_url == source.input);
             let policy = match station {
                 Some(station) => station_policy(&service.stream.policy, station),
-                // A concert tape is a public archive: never anything on this network.
-                None if track.provider == burrata_providers::relisten::PROVIDER => {
+                // A concert tape or old record is a public archive: never anything on
+                // this network.
+                None if matches!(
+                    track.provider.as_str(),
+                    burrata_providers::relisten::PROVIDER | burrata_providers::archive78::PROVIDER
+                ) =>
+                {
                     service.stream.policy.clone().public_only()
                 }
                 None => service.stream.policy.clone(),
