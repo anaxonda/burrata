@@ -74,6 +74,7 @@
   // Narrows what is loaded; it never asks the catalogs again.
   let loadedFilter = $state("");
   const shownRows = $derived(rows.filter(row => matchesListFilter(loadedFilter, row.item.name, ...(row.item.genres ?? []))));
+  const filterable = $derived(activeMode === "artists" && Boolean(allowLibrary || browser.places.length || browser.genre));
   const activeFilters = $derived([loadedFilter.trim(), browser.source !== "all", browser.relationship !== "any", Boolean(browser.genre), browser.sort === "popular"].filter(Boolean).length);
   function resetFilters() {
     loadedFilter = "";
@@ -443,7 +444,7 @@
   {/if}
 {/snippet}
 
-{#snippet phoneChoices()}
+{#snippet filterChoices()}
   {#if activeMode === "artists"}
     {#if browser.places.length}{@render narrowLoaded()}{@render placeFilters()}{@render coverage()}{:else}{@render draftControls()}{/if}
   {/if}
@@ -454,31 +455,36 @@
     {#if phoneNav}
       <PhoneSearchHeader {...phoneNav} field={phoneField} bind:filtersOpen onReset={activeMode === "artists" && activeFilters ? resetFilters : undefined}
         pages={allowChart ? { title: "By place", value: activeMode, items: [{ id: "artists", label: "Artists" }, { id: "charts", label: "Chart songs" }], onPage: chooseMode } : undefined}
-        filters={activeMode === "artists" && (allowLibrary || browser.places.length || browser.genre) ? phoneChoices : undefined}
+        filters={filterable ? filterChoices : undefined}
         badge={activeMode === "artists" ? activeFilters : 0} />
     {/if}
     <div class="heading"><h1 tabindex="-1" bind:this={heading}>{activeMode === "charts" ? "Chart songs by place" : "Artists by place"}</h1></div>
+    <!-- Wide layouts: one row with the page choice, the place and the filter window. -->
+    <div class="place-row" class:phone={Boolean(phoneNav)}>
     {#if allowChart && !phoneNav}{@render modeTabs()}{/if}
+    {#if activeMode === "artists" && !phoneNav}
+      {#if browser.places.length}
+        {#if countries}<span class="row-label" aria-hidden="true">Countries</span>{@render countryButtons()}
+        {:else}<button type="button" onclick={() => void removePlace(browser.places[0]!.area)}>Change place</button>{/if}
+      {/if}
+      {#if !browser.places.length || browser.choosing}{@render placeForm()}{/if}
+      {#if filterable}<ListHeader compact ariaLabel="Filters" listName="artists" options={filterChoices} activeCount={activeFilters} onClear={activeFilters ? resetFilters : undefined} />{/if}
+    {/if}
+    </div>
     {#if activeMode === "charts"}
       <RegionalSongChart {call} selectedCountries={countryCodes} bind:state={regionalChart} onOpenSong={song => onOpenChartSong?.(song)} />
     {:else}
 
-    {#if !browser.places.length && !phoneNav}{@render draftControls()}{/if}
     {#if browser.places.length}
-      <div class="selection" class:sr-only={Boolean(phoneNav)}>
+      <div class="selection sr-only">
         <h2 class:country-heading={countries} tabindex="-1" bind:this={selectedHeading}>{countries ? "Countries" : browser.places[0]!.area.name}
           {#if !countries && areaQualifier(browser.places[0]!.area)}<small>{areaQualifier(browser.places[0]!.area)}</small>{/if}
         </h2>
-        {#if !phoneNav}
-          {#if countries}{@render countryButtons()}
-          {:else}<button type="button" onclick={() => void removePlace(browser.places[0]!.area)}>Change place</button>{/if}
-        {/if}
       </div>
       {#if countries && browser.places.length === MAX_COUNTRIES}<p>Up to {MAX_COUNTRIES} countries can be selected.</p>{/if}
     {/if}
 
     {#if !browser.places.length || browser.choosing}
-      {#if !phoneNav}{@render placeForm()}{/if}
       {#if directCountry}
         {@const country = directCountry}
         <button type="button" class="country-shortcut" disabled={Boolean(progress) || !slots} onclick={() => void selectArea(country)}>
@@ -513,7 +519,6 @@
     {/if}
 
     {#if browser.places.length}
-      {#if !phoneNav}{@render placeFilters()}{@render coverage()}{/if}
       {#if progress?.kind === "popularity"}<p role="status">Looking up listener counts…</p>{/if}
       {#if browser.popularityFailed && browser.sort === "popular"}
         <PageError message="Some listener counts are unavailable." onRetry={() => void loadPopularity()} />
@@ -548,7 +553,6 @@
       {#if !slots}<p>The {PLACE_ROWS}-match loading limit was reached. Remove a place or narrow the filters to load other matches.</p>{/if}
 
       {#if rows.length}
-        {#if !phoneNav}{@render narrowLoaded()}{/if}
         {#if rows.length && !shownRows.length}<p class="loaded-only">No loaded artists match.</p>{/if}
         <ul class="artists" aria-label="Artists matching the selected place">
           {#each shownRows as row (row.item.artist.id)}
@@ -592,6 +596,9 @@
   </div>
 </section>
 <style>
+  .place-row:not(.phone) { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-bottom: .5rem; }
+  .place-row :global(.country-chips) { margin: 0; }
+  .row-label { font-weight: 700; }
   .genre { display: grid; gap: 6px; min-width: 0; flex: 1 1 100%; }
   /* One extra in the shared panel: its section heading and footer have nothing to add. */
   .genre :global(:is(h3, .fp-footer)) { display: none; }
@@ -610,7 +617,8 @@
   .heading, .selection, form, .controls { display: flex; flex-wrap: wrap; gap: .5rem; align-items: end; }
   .heading { justify-content: space-between; align-items: center; margin-bottom: .3rem; }
   /* On a phone the top bar already names the page and holds Back. */
-  :global(.app-shell.phone) .heading { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .heading { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .place-row.phone { display: contents; }
   .selection { align-items: center; margin-block: .55rem; }
   h1, h2, p { margin: .3rem 0; }
   h1 { font-size: 1.25rem; }

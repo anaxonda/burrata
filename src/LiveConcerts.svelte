@@ -4,9 +4,10 @@
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { getScrollTop, onPageScroll, setScrollTop } from "./lib/page-scroll";
   import ListHeader from "./ListHeader.svelte";
+  import InfoPopover from "./InfoPopover.svelte";
+  import PhoneSheet from "./PhoneSheet.svelte";
   import { matchesListFilter } from "./lib/list-filter";
   import PhoneSearchHeader, { type PhoneSearchNav } from "./PhoneSearchHeader.svelte";
-  import { isPhone } from "./lib/phone.svelte";
   import {
     initialLiveConcertsState, liveConcertCall, liveDuration, liveQueryFits, MAX_LIVE_QUERY_LENGTH, relistenLink,
     rememberViewedShow, verifiedLiveArtist, viewedShowsForArtist, withoutConcertYoutube,
@@ -121,6 +122,9 @@
   }
 
   /** `step` is a page Back returns from. Switching a tab or a filter replaces the page instead. */
+  const filterable = $derived(Boolean(loaded.total) || navigation.current.page.kind === "shows" && navigation.current.page.years.length > 0 && !navigation.current.page.venue);
+  const activeFilters = $derived(Number(Boolean(loadedFilter.trim())) + Number(navigation.current.page.kind === "shows" && Boolean(navigation.current.page.year || navigation.current.page.venue)));
+  let rowMenu = $state<{ title: string; url: string } | null>(null);
   const resettable = $derived(Boolean(loadedFilter.trim()) || navigation.current.page.kind === "shows" && Boolean(navigation.current.page.year || navigation.current.page.venue));
   function resetFilters() {
     loadedFilter = "";
@@ -318,12 +322,13 @@
 {#snippet showRows(artist: LiveArtist, shows: LiveShow[], song?: string)}
   <ul class="results">
     {#each shows as show (`${show.id}:${show.date}`)}
-      <li>
+      {@const url = phoneNav ? relistenLink(show.url, artist.slug, show.date) : ""}
+      <li class:listing={Boolean(url)}>
         <button class="result" type="button" onclick={() => openShow(artist, show, song)}>
           <span class="result-title"><time datetime={show.date}>{show.date}</time><strong>{show.venue?.name ?? "Venue unknown"}</strong></span>
-          {#if show.venue?.location}<span class="detail">{show.venue.location}</span>{/if}
-          {#if show.sourceCount !== null}<span class="detail">{show.sourceCount} {show.sourceCount === 1 ? "recording source" : "recording sources"}</span>{/if}
+          {#if show.venue?.location || show.sourceCount !== null}<span class="detail">{[show.venue?.location, show.sourceCount === null ? "" : `${show.sourceCount} ${show.sourceCount === 1 ? "recording" : "recordings"}`].filter(Boolean).join(" · ")}</span>{/if}
         </button>
+        {#if url}{@render rowMore(`${show.date} · ${show.venue?.name ?? "Venue unknown"}`, url)}{/if}
       </li>
     {/each}
   </ul>
@@ -373,10 +378,24 @@
   {/if}
 {/snippet}
 
-<!-- Directly above the rows it narrows; on a phone the field is in the filter window instead. -->
+<!-- Directly above the rows it narrows; the field itself is in the filter window. -->
 {#snippet aboveRows()}
-  {#if !phoneNav}{@render narrowLoaded()}{/if}
   {#if loaded.total && !loaded.shown}<p class="hint" role="status">No loaded {loaded.noun}s match.</p>{/if}
+{/snippet}
+
+{#snippet rowMore(title: string, url: string)}
+  <button type="button" class="row-more" aria-label={`More actions for ${title}`} aria-haspopup="dialog" onclick={() => rowMenu = { title, url }}>⋯</button>
+{/snippet}
+
+<!-- Wide layouts: the same filter window, behind one button beside the field or the section choice. -->
+{#snippet filterButton()}
+  {#if !phoneNav && filterable}
+    <ListHeader compact ariaLabel="Filters" listName="concerts" options={choices} activeCount={activeFilters} onClear={resettable ? resetFilters : undefined} />
+  {/if}
+{/snippet}
+
+{#snippet sourceInfo()}
+  {#if !phoneNav}<InfoPopover label="About concert listings"><p>Concert listings from Relisten.</p></InfoPopover>{/if}
 {/snippet}
 
 <!-- The window's order: text filter, then filters. -->
@@ -389,11 +408,10 @@
   {#if allowed}
     {#if phoneNav}
       <PhoneSearchHeader {...phoneNav} field={phoneField} pages={concertPages} bind:filtersOpen onReset={resettable ? resetFilters : undefined}
-        filters={loaded.total || page.kind === "shows" && page.years.length && !page.venue ? choices : undefined}
-        badge={Number(Boolean(loadedFilter.trim())) + Number(page.kind === "shows" && Boolean(page.year || page.venue))} />
+        filters={filterable ? choices : undefined} badge={activeFilters} />
     {/if}
-    <header class="page-heading" class:repeats-title={page.kind === "artists" || Boolean(phoneNav)}>
-      <div>
+    <header class="page-heading" class:repeats-title={page.kind === "artists" || Boolean(phoneNav)} class:empty={page.kind === "artists" && !navigation.history.length && !navigation.future.length}>
+      <div class="heading-text">
         <h1 id="live-concerts-heading" tabindex="-1" bind:this={heading}>
           {#if page.kind === "artists"}Concerts
           {:else if page.kind === "show"}{page.artist.name} · {page.show.date}
@@ -401,8 +419,9 @@
         </h1>
         {#if page.kind === "show" && page.show.venue}
           <p>{page.show.venue.name}{page.show.venue.location ? ` · ${page.show.venue.location}` : ""}</p>
-        {:else}<p class="source-note">Concert listings from Relisten</p>{/if}
+        {/if}
       </div>
+      {#if page.kind !== "artists" && page.kind !== "show"}{@render sourceInfo()}{/if}
       {#if navigation.history.length || navigation.future.length}
         <div class="actions">
           {#if navigation.history.length}<button type="button" onclick={() => back()}>Back</button>{/if}
@@ -411,7 +430,9 @@
       {/if}
     </header>
 
-    {#if page.kind !== "artists" && !phoneNav}{@render sections(page.artist)}{/if}
+    {#if page.kind !== "artists" && !phoneNav}
+      <div class="choice-row">{@render sections(page.artist)}{#if page.kind === "shows"}{@render filterButton()}{/if}</div>
+    {/if}
 
     {#if loading}<div class="feedback"><p role="status">Loading {loading.toLowerCase()}…</p><button type="button" onclick={stop}>Cancel</button></div>{/if}
     {#if error}<div class="feedback"><p role="alert">{error}</p>{#if retry}<button type="button" onclick={() => retry?.()}>Retry</button>{/if}</div>{/if}
@@ -419,10 +440,13 @@
     {#if page.kind === "artists"}
       {@const current = page}
       {#if !phoneNav}
+      <div class="search-row">
       <form class="search-form" onsubmit={(event) => { event.preventDefault(); searchArtists(current); }}>
-        <label><span class="field-label">Artist name</span><input type="search" placeholder={isPhone() ? "Artist name" : undefined} maxlength={MAX_LIVE_QUERY_LENGTH} value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} /></label>
+        <input type="search" aria-label="Artist name" placeholder="Artist name" maxlength={MAX_LIVE_QUERY_LENGTH} value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} />
         <button type="submit" class="primary" disabled={!current.query.trim() || !liveQueryFits(current.query) || Boolean(loading)}>Find artists</button>
       </form>
+      {@render filterButton()}{@render sourceInfo()}
+      </div>
       {/if}
       {#if !liveQueryFits(current.query)}<p class="hint" role="status">Enter up to {MAX_LIVE_QUERY_LENGTH} characters.</p>{/if}
       {#if current.results}
@@ -434,7 +458,8 @@
               {@const namesake = current.results.artists.some(other => other.id !== artist.id && other.name === artist.name)}
               <li class="listing">
                 <button class="result" type="button" onclick={() => selectArtist(artist)}><strong>{artist.name}</strong>{#if namesake}<span class="detail">relisten.net/{artist.slug}</span>{/if}</button>
-                {#if url}<a href={url} target="_blank" rel="noopener noreferrer" aria-label={`Open ${artist.name} on Relisten`}>Relisten ↗</a>{/if}
+                {#if url && phoneNav}{@render rowMore(artist.name, url)}
+                {:else if url}<a href={url} target="_blank" rel="noopener noreferrer" aria-label={`Open ${artist.name} on Relisten`}>Relisten ↗</a>{/if}
               </li>
             {/each}
           </ul>
@@ -444,7 +469,6 @@
     {:else if page.kind === "shows"}
       {@const current = page}
       {#if current.venue}<p class="filter-label">Venue <strong>{current.venue.name}</strong><button type="button" onclick={() => openShows(current.artist, undefined, false)}>Clear venue</button></p>{/if}
-      {#if !phoneNav}{@render yearFilter()}{/if}
       {#if current.results?.shows.length}
         {@render aboveRows()}
         {@render showRows(current.artist, current.results.shows.filter(matchesShow))}
@@ -459,10 +483,13 @@
     {:else if page.kind === "venues"}
       {@const current = page}
       {#if !phoneNav}
+      <div class="search-row">
       <form class="search-form" onsubmit={(event) => { event.preventDefault(); searchVenues(current); }}>
-        <label><span class="field-label">Venue or location</span><input type="search" placeholder={isPhone() ? "Venue or location" : undefined} maxlength={MAX_LIVE_QUERY_LENGTH} value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} /></label>
+        <input type="search" aria-label="Venue or location" placeholder="Venue or location" maxlength={MAX_LIVE_QUERY_LENGTH} value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} />
         <button type="submit" class="primary" disabled={!liveQueryFits(current.query) || Boolean(loading)}>Find venues</button>
       </form>
+      {@render filterButton()}
+      </div>
       {/if}
       {#if !liveQueryFits(current.query)}<p class="hint" role="status">Enter up to {MAX_LIVE_QUERY_LENGTH} characters.</p>{/if}
       {#if current.results}
@@ -490,10 +517,13 @@
     {:else if page.kind === "songs"}
       {@const current = page}
       {#if !phoneNav}
+      <div class="search-row">
       <form class="search-form" onsubmit={(event) => { event.preventDefault(); searchSongs(current); }}>
-        <label><span class="field-label">Song title</span><input type="search" placeholder={isPhone() ? "Song title" : undefined} maxlength={MAX_LIVE_QUERY_LENGTH} value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} /></label>
+        <input type="search" aria-label="Song title" placeholder="Song title" maxlength={MAX_LIVE_QUERY_LENGTH} value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} />
         <button type="submit" class="primary" disabled={!current.query.trim() || !liveQueryFits(current.query) || Boolean(loading)}>Find live songs</button>
       </form>
+      {@render filterButton()}
+      </div>
       {/if}
       {#if !liveQueryFits(current.query)}<p class="hint" role="status">Enter up to {MAX_LIVE_QUERY_LENGTH} characters.</p>{/if}
       {#if current.results}
@@ -563,6 +593,12 @@
   {/if}
 </section>
 
+{#if rowMenu}
+  <PhoneSheet label="Show actions" title={rowMenu.title} closeX onClose={() => rowMenu = null}>
+    <a class="sheet-row" href={rowMenu.url} target="_blank" rel="noopener noreferrer" onclick={() => rowMenu = null}>Open on Relisten ↗</a>
+  </PhoneSheet>
+{/if}
+
 <style>
   .loaded-only { margin: 0; color: var(--muted); font-size: 12px; }
   .phone-field { display: flex; flex: 1; min-width: 0; }
@@ -588,11 +624,17 @@
   }
   .page-heading, .actions, .feedback, .filter-label, .listing { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
   .page-heading { justify-content: space-between; padding: 0; }
+  :global(.app-shell:not(.phone)) .page-heading { justify-content: flex-start; gap: 8px; }
   .page-heading h1, .page-heading p, h2, h3, .hint, .detail, .feedback p, .filter-label { margin: 0; }
   .page-heading h1 { font-size: clamp(1.35rem, 4vw, 2rem); }
   /* On a phone the top bar already names the page and holds Back. */
   :global(.app-shell.phone) .page-heading.repeats-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  :global(.app-shell.phone) .source-note { display: none; }
+  /* A wide page's header names it beside Back and Forward; this title stays for screen readers and focus. */
+  .page-heading.repeats-title .heading-text, .page-heading.empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .search-row, .choice-row { display: flex; align-items: center; gap: 8px; width: min(100%, 40rem); min-width: 0; }
+  .search-row .search-form { flex: 1 1 auto; flex-wrap: nowrap; }
+  .search-row .search-form input { flex: 1 1 auto; }
+  .row-more { flex: none; min-width: 44px; border: 0; background: transparent; box-shadow: none; color: var(--muted); }
   h2 { font-size: 1rem; }
   h3 { font-size: .9rem; }
   .page-heading p, .detail, .hint { font-size: .85rem; color: var(--muted); }
@@ -600,7 +642,6 @@
   .section-switcher button[aria-pressed="true"] { border-color: var(--accent); }
   .search-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; width: min(100%, 35rem); }
   label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin: 0; color: var(--muted); font-size: .85rem; min-width: 0; }
-  .search-form label { flex: 1 1 12rem; }
   .source-select, .year-filter { width: fit-content; max-width: 100%; }
   input, select { width: 100%; min-width: 0; box-sizing: border-box; border: 1px solid var(--line); border-radius: var(--preset-corner, 6px); background: var(--raised); color: var(--text); padding: 7px 10px; font: inherit; font-size: var(--concert-field-size, inherit); }
   select { text-overflow: ellipsis; }
@@ -635,6 +676,4 @@
     mask-image: none;
   }
   :global(.app-shell.phone) .section-switcher > button { white-space: normal; }
-  /* On a phone the placeholder names the field; the label stays for screen readers. */
-  :global(.app-shell.phone) .field-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 </style>

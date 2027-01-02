@@ -2,6 +2,7 @@
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import MusicBrainzWorks from "./MusicBrainzWorks.svelte";
   import PageError from "./PageError.svelte";
+  import ListHeader from "./ListHeader.svelte";
   import PhoneSearchHeader, { type PhoneSearchNav } from "./PhoneSearchHeader.svelte";
   import { isPhone } from "./lib/phone.svelte";
   import { cachedClassicalLibrary, loadClassicalLibrary, type CallFn } from "./lib/classical-library";
@@ -124,13 +125,16 @@
     {:else}
       <h1 class="works-title" bind:this={heading} tabindex="-1">Works</h1>
       {#if !phoneNav}
+      <div class="search-row">
       <form onsubmit={event => { event.preventDefault(); void search(navigation.draft); }}>
         <input class="works-query" type="search" aria-label="Composer name" placeholder="Composer name" maxlength={MAX_WORKS_QUERY} value={navigation.draft}
           oninput={event => navigation = { ...navigation, draft: worksDraft(event.currentTarget.value) }} />
         <!-- On a phone the keyboard's search key submits; the button stays for screen readers. -->
         <button type="submit" class:sr-only={isPhone()} disabled={busy || !validDraft || !allowPublic}>Search</button>
-        {#if allowLibrary && onOpenLibrary && !isPhone()}<button type="button" onclick={() => onOpenLibrary?.()}>Library works</button>{/if}
       </form>
+      <!-- Wide layouts: the same filter window as on a phone, behind one button. -->
+      {#if allowLibrary && onOpenLibrary && !isPhone()}<ListHeader compact ariaLabel="Filters" listName="works" options={libraryChoice} />{/if}
+      </div>
       {/if}
       {#if busy}<p role="status">Searching MusicBrainz…</p>{/if}
       {#if navigation.error}
@@ -180,6 +184,9 @@
     input { font-size: 1rem; }
   }
   /* On a phone the top bar already names the page and holds Back. */
+  .works-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .search-row { display: flex; align-items: center; gap: .5rem; min-width: 0; }
+  .search-row form { flex: 1 1 auto; min-width: 0; }
   :global(.app-shell.phone) .works-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   :global(.app-shell.phone) .works-discovery { padding-block-start: .5rem; }
   :global(html.page-scroll) .works-discovery { overflow: visible; }

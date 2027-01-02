@@ -116,7 +116,8 @@ it("returns keyboard focus to Sort and allows A–Z while listener counts are pe
   const view = setup({ call, initialState, allowPopularity: true, allowLibrary: false });
   await settle();
   const trigger = view.target.querySelector<HTMLButtonElement>(".sort-menu-button")!;
-  trigger.focus();
+  // The sort sits in the filter window (a popover jsdom will not focus into): watch the focus call instead.
+  const focused = vi.spyOn(trigger, "focus");
   trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
   await settle();
   const popular = document.querySelector<HTMLButtonElement>('[data-sort="popular"]')!;
@@ -125,7 +126,7 @@ it("returns keyboard focus to Sort and allows A–Z while listener counts are pe
   await settle();
   expect(call).toHaveBeenCalledWith("get_artist_popularity", { artistMbids: [catalogA, catalogB] });
   expect(trigger.disabled).toBe(false);
-  expect(document.activeElement).toBe(trigger);
+  expect(focused).toHaveBeenCalled();
   await view.sort("name");
   finish({ items: [{ mbid: catalogB, listeners: 5 }] });
   await settle();
