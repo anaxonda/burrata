@@ -119,12 +119,15 @@ pub(super) fn parse(args: &[String], g: &Globals) -> Result<Request, String> {
             (View::Venues, "list_live_venues", args)
         }
         "show" => {
-            let o = parse_opts(rest, &[], &[])?;
+            let o = parse_opts(rest, &[], &["--setlist"])?;
             let [artist, date, show] = o.pos.as_slice() else {
-                return Err("use concerts show ARTIST_ID YYYY-MM-DD SHOW_ID".into());
+                return Err("use concerts show ARTIST_ID YYYY-MM-DD SHOW_ID [--setlist]".into());
             };
-            let args =
+            let mut args =
                 json!({"artistId": id(artist)?, "date": exact_date(date)?, "showId": id(show)?});
+            if o.has("--setlist") {
+                args["setlist"] = json!(true);
+            }
             (View::Show, "get_live_show", args)
         }
         "songs" => {
@@ -325,6 +328,9 @@ fn display(
     if sources.is_empty() {
         notes.push("# No recording sources published".into());
     }
+    if result["setlistAvailable"].as_bool() == Some(true) {
+        notes.push("# Song names are missing: --setlist asks setlist.fm with your key".into());
+    }
     if let Some(error) = result["setlist"]["error"].as_str() {
         notes.push(format!("# {error}"));
     } else if let Some(url) = result["setlist"]["url"].as_str() {
@@ -424,6 +430,20 @@ mod tests {
             tool_call(
                 "get_live_show",
                 json!({"artistId":"artist_a","date":"2000-02-29","showId":"show_b"})
+            )
+        );
+        assert_eq!(
+            read_call(&[
+                "concerts",
+                "show",
+                "artist_a",
+                "2000-02-29",
+                "show_b",
+                "--setlist"
+            ]),
+            tool_call(
+                "get_live_show",
+                json!({"artistId":"artist_a","date":"2000-02-29","showId":"show_b","setlist":true})
             )
         );
         assert_eq!(

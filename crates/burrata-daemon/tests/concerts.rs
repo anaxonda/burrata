@@ -1,24 +1,35 @@
 //! Concert tapes as ordinary tracks: identity, playback from that tape only, guests and names.
 //! Synthetic metadata; no request leaves this process.
-use burrata_core::{audio_quality::StreamingQuality, models::Track};
+use burrata_core::{
+    audio_quality::StreamingQuality,
+    models::{LocalAsset, Track},
+    portable_playlist::{serialize, PlaylistExportOptions, PlaylistInput},
+};
 use burrata_daemon::{
+    chain::ChainConfig,
+    embedded::{start_embedded, EmbeddedConfig, InviteRequest},
     guest_access::{may_stream_online, GuestPermissions},
-    start, DaemonConfig,
+    start,
+    web::Role,
+    DaemonConfig, RunningDaemon,
 };
 use burrata_providers::{
     playback_sources::resolve_with_trace_context,
     relisten::{playback, Relisten},
     setlistfm::SetlistFm,
 };
-use burrata_service::{handlers, ServiceCtx};
+use burrata_service::{handlers, Principal, ServiceCtx};
 use burrata_store::storage::{GuestSearchScope, GUEST_CALLER};
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const ARTIST: &str = "artist_00000000000000000000000001";
 const SHOW: &str = "show_00000000000000000000000002";
 const TAPE: &str = "source_00000000000000000000000003";
 const OTHER_TAPE: &str = "source_00000000000000000000000004";
+
+/// Every audio address the resolver asked about.
+static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn song(number: u32, tape: &str, title: &str, file: &str) -> Value {
     json!({"id": format!("track_{number:026}"), "artist_id": ARTIST, "show_id": SHOW,
@@ -48,10 +59,12 @@ async fn seed() {
         .await
         .unwrap();
     relisten.set_test_hop(Arc::new(|url| {
+        ASKED.lock().unwrap().push(url.to_string());
         Box::pin(async move {
             Ok(match url.as_str() {
                 // One song's file server sends the player somewhere else.
-                "https://archive.org/download/a/12.flac" => {
+                "https://archive.org/download/a/12.flac"
+                | "https://archive.org/download/a/12.mp3" => {
                     (302, Some("https://example.invalid/12.flac".into()))
                 }
                 "https://archive.org/download/a/11.flac" => {
@@ -63,14 +76,24 @@ async fn seed() {
     }));
 }
 
+fn show_arguments(setlist: bool) -> Value {
+    let mut arguments = json!({"artistId": ARTIST, "date": "1977-05-08", "showId": SHOW});
+    if setlist {
+        arguments["setlist"] = json!(true);
+    }
+    arguments
+}
+
 async fn open_show(ctx: &ServiceCtx) -> Value {
-    handlers::call(
-        ctx,
-        "get_live_show",
-        json!({"artistId": ARTIST, "date": "1977-05-08", "showId": SHOW}),
-    )
-    .await
-    .unwrap()
+    handlers::call(ctx, "get_live_show", show_arguments(false))
+        .await
+        .unwrap()
+}
+
+async fn open_with_setlist(ctx: &ServiceCtx) -> Value {
+    handlers::call(ctx, "get_live_show", show_arguments(true))
+        .await
+        .unwrap()
 }
 
 async fn play(ctx: &ServiceCtx, track: &Track) -> Result<String, String> {
@@ -95,6 +118,7 @@ async fn a_tape_song_keeps_its_identity_and_plays_only_from_its_tape() {
     let mut config = DaemonConfig::new(dir.path().to_path_buf());
     config.use_memory_credentials();
     config.start_playback = false;
+    config.remote_manage = true;
     let daemon = start(config).await.unwrap();
     let ctx = &daemon.service.ctx;
     seed().await;
@@ -233,7 +257,40 @@ async fn a_tape_song_keeps_its_identity_and_plays_only_from_its_tape() {
         .await;
     assert!(as_guest.get("setlist").is_none());
     assert_eq!(as_guest["sources"][0]["tracks"][0]["title"], "Track 1");
-    let named = open_show(ctx).await;
+    assert!(as_guest.get("setlistAvailable").is_none());
+    let guest_asks = GUEST_CALLER
+        .scope(GuestSearchScope::default(), open_with_setlist(ctx))
+        .await;
+    assert!(guest_asks.get("setlist").is_none());
+    // A read-only credential reads the concert but never spends the owner's key.
+    let read_only = burrata_service::catalog::registry()
+        .dispatch(
+            daemon.service.as_ref(),
+            &daemon.service.idempotency,
+            burrata_service::Request {
+                name: "get_live_show".into(),
+                arguments: show_arguments(true),
+                principal: Principal::ReadOnly,
+                dry_run: false,
+                idempotency_key: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(read_only.get("setlist").is_none() && read_only.get("setlistAvailable").is_none());
+    assert_eq!(read_only["sources"][0]["tracks"][0]["title"], "Track 1");
+    // The concert answers without setlist.fm and says that it can be asked.
+    let plain = open_show(ctx).await;
+    assert!(plain.get("setlist").is_none());
+    assert_eq!(plain["setlistAvailable"], true);
+    assert_eq!(plain["sources"][0]["tracks"][0]["title"], "Track 1");
+    let named = open_with_setlist(ctx).await;
+    assert!(named.get("setlistAvailable").is_none());
+    assert_eq!(
+        ctx.store.get_track(&track.id).unwrap().unwrap().title,
+        "First Song",
+        "the saved song gets its name"
+    );
     let first = &named["sources"][0]["tracks"][0];
     assert_eq!(first["track"]["title"], "First Song");
     assert_eq!(first["track"]["id"], track.id);
@@ -245,5 +302,170 @@ async fn a_tape_song_keeps_its_identity_and_plays_only_from_its_tape() {
     // One song on the other tape, three in the setlist: shown beside it, not applied.
     assert_eq!(named["sources"][1]["tracks"][0]["title"], "Opening");
     assert!(!named.to_string().contains("synthetic-key"));
+    // A playlist file names the tape; a library file of the same names does not stand in.
+    imports_the_same_tape(ctx, &track).await;
+    // The second song's file server sends every format away, so no audio is ever fetched here.
+    guests_reach_the_tape_only_with_online_search(&daemon, &second).await;
     daemon.shutdown().await;
+}
+
+/// A guest's browser asks the shared server for a tape song's audio.
+async fn guests_reach_the_tape_only_with_online_search(daemon: &RunningDaemon, track: &Track) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = EmbeddedConfig::new(dir.path().to_path_buf(), 0);
+    config.bind_ip = "127.0.0.1".parse().unwrap();
+    config.lan_only = false;
+    config.remote_manage = true;
+    config.chain = ChainConfig {
+        disable_tailscale: true,
+        ..Default::default()
+    };
+    let host = start_embedded(daemon.service.ctx.clone(), daemon.bus.clone(), config)
+        .await
+        .unwrap();
+    let pem = std::fs::read(dir.path().join("tls/cert.pem")).unwrap();
+    let http = reqwest::Client::builder()
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap())
+        .build()
+        .unwrap();
+    let base = format!("https://127.0.0.1:{}", host.addr().port());
+    let owner = host
+        .invite(InviteRequest {
+            role: Role::Owner,
+            ttl: None,
+            network_wide: None,
+        })
+        .unwrap();
+    let paired: Value = http
+        .post(format!("{base}/v1/pair/device"))
+        .json(&json!({"code": owner["code"], "name": "owner"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mut answers = Vec::new();
+    for search_online in [false, true] {
+        let set: Value = http
+            .post(format!("{base}/v1/call"))
+            .bearer_auth(paired["token"].as_str().unwrap())
+            .json(
+                &json!({"name": "set_guest_access", "arguments": {"permissions":
+                {"library": {"mode": "none"}, "searchOnline": search_online}}}),
+            )
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(set["isError"], false, "{set}");
+        let invite = host
+            .invite(InviteRequest {
+                role: Role::Guest,
+                ttl: None,
+                network_wide: None,
+            })
+            .unwrap();
+        let joined = http
+            .post(format!("{base}/v1/web/pair"))
+            .header("x-burrata-request", "1")
+            .header("origin", &base)
+            .json(&json!({"code": invite["code"], "name": "Ann", "client": "web"}))
+            .send()
+            .await
+            .unwrap();
+        let cookie = joined.headers()["set-cookie"].to_str().unwrap().to_owned();
+        let cookie = cookie.split(';').next().unwrap().to_owned();
+        ASKED.lock().unwrap().clear();
+        let status = http
+            .get(format!("{base}/v1/stream/{}", track.id.replace(':', "%3A")))
+            .header("cookie", &cookie)
+            .header("origin", &base)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16();
+        let asked = ASKED.lock().unwrap().clone();
+        answers.push((status, asked));
+    }
+    assert_eq!(answers[0].0, 403, "without online search");
+    assert!(answers[0].1.is_empty(), "{:?}", answers[0].1);
+    // Allowed: the request reaches the song's own tape, where this fixture's server refuses it.
+    assert_ne!(answers[1].0, 403, "with online search");
+    assert!(
+        answers[1]
+            .1
+            .iter()
+            .any(|url| url.contains("/download/a/12.")),
+        "{:?}",
+        answers[1].1
+    );
+    host.stop().await;
+}
+
+async fn imports_the_same_tape(ctx: &ServiceCtx, track: &Track) {
+    let saved = ctx.store.get_track(&track.id).unwrap().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("copy.wav");
+    std::fs::write(&path, b"not played").unwrap();
+    let mut copy = saved.clone();
+    (copy.id, copy.provider, copy.provider_id) =
+        ("local:copy".into(), "local".into(), "copy".into());
+    copy.provenance = Value::Null;
+    copy.source_url = String::new();
+    copy.asset_id = Some("asset-copy".into());
+    copy.local_path = Some(path.to_string_lossy().into_owned());
+    copy.local_availability = "available".into();
+    ctx.store
+        .save_asset(&LocalAsset {
+            id: "asset-copy".into(),
+            recording_id: String::new(),
+            path: path.to_string_lossy().into_owned(),
+            hash: "hash-copy".into(),
+            source_codec: "pcm_s16le".into(),
+            final_codec: "pcm_s16le".into(),
+            source_bitrate: None,
+            final_bitrate: None,
+            sample_rate: Some(8_000),
+            channels: Some(1),
+            bit_depth: Some(16),
+            duration_seconds: saved.duration_seconds,
+            size_bytes: None,
+            bitrate_origin: None,
+            processing: "none".into(),
+            track: copy,
+        })
+        .unwrap();
+    let text = serialize(
+        &PlaylistInput::from_tracks("From a friend", std::slice::from_ref(&saved)),
+        &PlaylistExportOptions::default(),
+    )
+    .unwrap();
+    let preview = handlers::call(
+        ctx,
+        "preview_portable_playlist_import",
+        json!({"text": text}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview["entries"][0]["status"], "exactSource", "{preview}");
+    let imported = handlers::call(
+        ctx,
+        "apply_portable_playlist_import",
+        json!({"text": text, "previewId": preview["previewId"],
+            "expectedSourceHash": preview["sourceHash"]}),
+    )
+    .await
+    .unwrap();
+    let songs = ctx
+        .store
+        .list_tracks("collection", imported["collection"]["id"].as_str())
+        .unwrap();
+    assert_eq!(songs.len(), 1);
+    assert_eq!(songs[0].id, track.id);
+    assert_eq!(songs[0].provenance["explicitSourceLock"], true);
 }

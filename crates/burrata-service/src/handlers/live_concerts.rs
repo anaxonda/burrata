@@ -55,6 +55,9 @@ struct GetShow {
     artist_id: String,
     date: String,
     show_id: String,
+    /// The second, slower step: ask setlist.fm for the missing song names.
+    #[serde(default)]
+    setlist: bool,
 }
 
 #[derive(Deserialize)]
@@ -195,7 +198,7 @@ pub(super) fn call<'a>(
             .await
             .map_err(|_| error(LiveError::Timeout))?
             .map_err(error)?;
-            return show(ctx, &detail).await;
+            return show(ctx, &detail, args.setlist).await;
         }
         tokio::time::timeout(deadline, execute(relisten, request))
             .await
@@ -205,9 +208,18 @@ pub(super) fn call<'a>(
 }
 
 /// A concert with each playable song as the ordinary track the page queues, likes and saves.
-async fn show(ctx: &ServiceCtx, detail: &ShowDetails) -> Result<Value, CommandError> {
+async fn show(
+    ctx: &ServiceCtx,
+    detail: &ShowDetails,
+    with_setlist: bool,
+) -> Result<Value, CommandError> {
     let mut detail = detail.clone();
-    let setlist = add_setlist(ctx, &mut detail).await;
+    let key = setlist_key(ctx, &detail).await;
+    let available = key.is_some() && !with_setlist;
+    let setlist = match key {
+        Some(key) if with_setlist => add_setlist(&mut detail, &key).await,
+        _ => None,
+    };
     let mut tracks = Vec::new();
     let mut sources = serde_json::to_value(&detail.sources)
         .map_err(|error| CommandError::failed(error.to_string()))?;
@@ -224,40 +236,60 @@ async fn show(ctx: &ServiceCtx, detail: &ShowDetails) -> Result<Value, CommandEr
         }
     }
     let store = ctx.store.clone();
-    tokio::task::spawn_blocking(move || store.cache_missing_tracks(&tracks))
-        .await
-        .map_err(|error| CommandError::failed(error.to_string()))?
-        .map_err(|error| CommandError::failed(error.to_string()))?;
+    tokio::task::spawn_blocking(move || {
+        store.cache_missing_tracks(&tracks)?;
+        // The songs were saved when the concert opened, before their names were known.
+        for track in &tracks {
+            if track.provenance["concert"]["titleSource"].is_object()
+                && store
+                    .get_track(&track.id)?
+                    .is_some_and(|saved| setlistfm::unclear(&saved.title))
+            {
+                store.cache_track(track)?;
+            }
+        }
+        Ok::<_, String>(())
+    })
+    .await
+    .map_err(|error| CommandError::failed(error.to_string()))?
+    .map_err(|error| CommandError::failed(error.to_string()))?;
     let mut result = json!({"provider": PROVIDER, "show": detail.show, "sources": sources, "truncated": detail.truncated});
     if let Some(setlist) = setlist {
         result["setlist"] = setlist;
     }
+    if available {
+        // Names are missing and a key is saved: asking again with `setlist` fills them.
+        result["setlistAvailable"] = json!(true);
+    }
     Ok(result)
 }
 
-/// Only for a tape that lacks names, and only with the caller's own key: a guest never spends
-/// the host's.
-async fn add_setlist(ctx: &ServiceCtx, detail: &mut ShowDetails) -> Option<Value> {
+/// The owner's setlist.fm key, when this concert lacks song names and the caller may use it:
+/// not a guest, and not a read-only credential.
+async fn setlist_key(ctx: &ServiceCtx, detail: &ShowDetails) -> Option<String> {
     let lacking = |source: &Source| {
         source
             .tracks
             .iter()
             .any(|song| setlistfm::unclear(&song.title))
     };
-    if burrata_store::storage::is_guest_call() || !detail.sources.iter().any(lacking) {
+    if !crate::dispatch::may_spend() || !detail.sources.iter().any(lacking) {
         return None;
     }
     let connections = ctx.connections.clone();
-    let key = tokio::task::spawn_blocking(move || connections.credential("setlistfm"))
+    tokio::task::spawn_blocking(move || connections.credential("setlistfm"))
         .await
         .ok()?
-        .ok()??;
+        .ok()?
+}
+
+async fn add_setlist(detail: &mut ShowDetails, key: &str) -> Option<Value> {
     let concert = setlistfm::Concert {
         artist: &detail.artist.name,
         musicbrainz_id: detail.artist.musicbrainz_id.as_deref(),
         date: detail.show.date,
     };
-    match SetlistFm::shared().setlists(concert, &key).await {
+    match SetlistFm::shared().setlists(concert, key).await {
         Ok(setlists) => apply_setlists(detail, setlists),
         Err(message) => Some(json!({"source": "setlist.fm", "error": message})),
     }
