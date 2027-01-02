@@ -187,11 +187,31 @@ fn without_nulls(mut arguments: Map<String, Value>) -> Map<String, Value> {
     arguments
 }
 
+/// The tools the page calls by name, as its own transport lists them (`check_contracts.py` keeps
+/// that file equal to the registry minus the app's commands).
+const PAGE_TOOLS: &str = include_str!("../../../src/lib/shared-tools.ts");
+/// Listed there, but they take a folder on this computer, which the page must not choose.
+const FOLDER_TOOLS: &[&str] = &["add_directory_root", "register_backup_restore_root"];
+
+/// Whether the page may call `tool` by name. The player gives the window every right of its
+/// owner, and the page shows text from elsewhere: nothing of the window alone, and no tool that
+/// has a command of its own (those ask with a dialog where they name a file).
+fn page_may(tool: &str) -> bool {
+    PAGE_TOOLS
+        .lines()
+        .any(|line| line.trim().trim_end_matches(',').trim_matches('"') == tool)
+        && !burrata_service::handlers::window_only(tool)
+        && !FOLDER_TOOLS.contains(&tool)
+}
+
 /// The tool and arguments for a command of the page that is passed on.
 fn route(command: &str, arguments: Map<String, Value>) -> Option<(String, Value)> {
     let mut arguments = without_nulls(arguments);
     if command == "call_shared_tool" {
         let tool = arguments.get("name")?.as_str()?.to_owned();
+        if !page_may(&tool) {
+            return None;
+        }
         let arguments = arguments.remove("arguments").unwrap_or_else(|| json!({}));
         return Some((tool, arguments));
     }
@@ -438,6 +458,46 @@ mod tests {
     }
 
     #[test]
+    fn the_page_reaches_by_name_only_what_it_calls_by_name_today() {
+        let tools = burrata_service::catalog::registry().list();
+        let may: Vec<&str> = tools
+            .iter()
+            .map(|spec| spec.name.as_str())
+            .filter(|name| page_may(name))
+            .collect();
+        // The list was read, and the page keeps what it needs.
+        assert!(may.len() > 150, "{}", may.len());
+        for name in ["library_stats", "update_settings", "download_album"] {
+            assert!(may.contains(&name), "{name}");
+        }
+        for name in &may {
+            assert!(!burrata_service::handlers::window_only(name), "{name}");
+        }
+        for name in [
+            "export_backup_settings",
+            "inspect_backup_settings",
+            "create_backup",
+            "inspect_backup",
+            "register_backup_restore_root",
+            "add_directory_root",
+            "seed_subsonic",
+            "import_local_file",
+            "window_reply",
+            "set_automation_permissions",
+        ] {
+            let asked = object(json!({"name": name, "arguments": {"path": "/tmp/x"}}));
+            assert_eq!(route("call_shared_tool", asked), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_failure_screen_alone_chooses_and_only_while_shown() {
+        assert!(accepts_choice("main", true));
+        assert!(!accepts_choice("main", false));
+        assert!(!accepts_choice("youtube-sign-in", true));
+    }
+
+    #[test]
     fn only_what_lies_in_the_image_is_named_relative_to_it() {
         let image = Path::new("/tmp/.mount_a");
         assert_eq!(
@@ -463,9 +523,9 @@ mod tests {
         assert_eq!(
             route(
                 "call_shared_tool",
-                object(json!({"name": "get_settings", "arguments": {"a": 1}}))
+                object(json!({"name": "library_stats", "arguments": {"a": 1}}))
             ),
-            Some(("get_settings".into(), json!({"a": 1})))
+            Some(("library_stats".into(), json!({"a": 1})))
         );
         assert_eq!(route("pick_directory", Map::new()), None);
     }
