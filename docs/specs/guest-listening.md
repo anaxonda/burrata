@@ -214,12 +214,14 @@ corresponding account playlist sections in the guest sidebar.
 A guest's answer depends only on what was shared with them, what guests looked up, and the public internet. Songs guests
 name by a public id are read from guest listings, never from the host's catalog: public fields only (the explicit mark
 included), renewed on use, at most 20,000 (about 15 MB), the longest unused dropped first, kept when a guest is
-revoked. Songs named by a guest playlist or a guests' queue are outside the cap. A guest's lookup never writes the
+revoked. Songs named by a guest playlist or now in a
+queue are outside the cap and kept by cache cleanup. A guest's lookup never writes the
 host's catalog; a row is made, and never changed, when the song is put into the host's queue or a playlist. Server
 downloads are planned from the checked rows. Guests add to playlists by id only. An unknown YouTube, Deezer or iTunes
 song is looked up by id, paced over all guests; for other sources the guest page repeats the search, concert or album
 request and accepts only the same song. A buffered search cursor is signed for the caller it was issued to; another
-one starts the search over. Album songs take their names from the provider's answer. Stored guest listings hold no
+one starts the search over and says so (`restarted`), and the list is replaced.
+One guest can cause at most 10,000 catalog rows; a row nothing names and the host never touched is removed again. Album songs take their names from the provider's answer. Stored guest listings hold no
 artwork address and only fixed-host page addresses; connections for playback refuse non-public addresses, also after
 redirects. Known limits: provider page caches (search, artist and album pages) are shared with the host, so a page the
 host opened earlier can answer faster. A party says another version is playing only for an automatically chosen
