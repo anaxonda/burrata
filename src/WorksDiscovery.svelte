@@ -167,7 +167,8 @@
   .phone-field input { flex: 1; width: 100%; }
   .phone-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
   .works-discovery { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; padding: .8rem 1rem 1.5rem; }
-  .works-content { max-width: 60rem; margin-inline: auto; overflow-wrap: anywhere; }
+  .works-content { overflow-wrap: anywhere; }
+  :global(.app-shell:not(.phone)) .works-discovery { padding-inline: .75rem; }
   h1 { margin: .6rem 0 .9rem; font-size: 1.4rem; }
   form { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
   .works-query { flex: 1 1 6rem; }

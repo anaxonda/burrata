@@ -155,6 +155,22 @@ describe("theme token contrast (WCAG AA), all appearances and Rave papers", () =
     });
   }
 
+  it("reads on a filled section tab, in every theme that offers one", () => {
+    const ink = (selector: string) => tokensFor(selector)["--kind-ink"];
+    const low: string[] = [];
+    for (const [name, tokens] of Object.entries(themes)) {
+      if (name.startsWith("rave") || name.startsWith("monochrome")) continue;
+      for (const kind of KINDS) {
+        const colour = name === "okabe-ito" && kind === "tracks" ? ink('.app-shell[data-theme="okabe-ito"]:not(.light) [data-kind="tracks"]')!
+          : name.startsWith("okabe") ? ink('.app-shell[data-theme="okabe-ito"] [data-kind]')!
+          : ["light", "lemon", "rose", "blue"].includes(name) ? ink(".app-shell.light [data-kind]")! : ink(".app-shell [data-kind]")!;
+        const got = contrast(parse(colour, tokens), parse(`var(--k-${kind})`, tokens));
+        if (got < 4.5) low.push(`${name} ${kind}: ${got.toFixed(2)}`);
+      }
+    }
+    expect(low).toEqual([]);
+  });
+
   it("keeps Okabe–Ito to the published colours", () => {
     for (const name of ["okabe-ito", "okabe-light"]) {
       expect(["black", "orange", "sky-blue", "green", "yellow", "blue", "vermilion", "purple"].map(colour => themes[name]![`--okabe-${colour}`]))

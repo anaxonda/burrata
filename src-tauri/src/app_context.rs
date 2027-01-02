@@ -62,6 +62,11 @@ impl EventSink for TauriEventSink {
     }
 
     fn try_emit_json(&self, event: &str, payload: serde_json::Value) -> Result<(), String> {
+        if event == "backup-checkpoint-request"
+            && crate::background_window::answer_checkpoint(&self.app, &payload)
+        {
+            return Ok(());
+        }
         self.app.emit(event, payload).map_err(|e| e.to_string())
     }
 }

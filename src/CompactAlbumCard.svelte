@@ -38,10 +38,11 @@
     actions: ActionHandlers;
     /** Rows the table has no entry for (for example an edition chooser), shown after the actions. */
     menuExtra?: Snippet;
-    tracks: Snippet;
+    /** The inline track list and its button; a row that only opens the album page has neither. */
+    tracks?: Snippet;
     status?: Snippet;
     onPlay: () => void;
-    onTracks: () => void;
+    onTracks?: () => void;
     onTitle?: () => void;
     onArtist?: () => void;
   } = $props();
@@ -70,7 +71,7 @@
     if (!(target instanceof Element) || target.closest("button, a, input, select, label, textarea, summary, dialog")) return;
     if (target !== event.currentTarget && !target.closest(".album-head")) return;
     if (openArea !== "card" && !target.closest(".card-cover") && !(openArea === "cover" && target.closest(".card-art"))) return;
-    (onTitle ?? onTracks)();
+    (onTitle ?? onTracks)?.();
   }
   function handleShortcut(event: KeyboardEvent) {
     if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) openMenu(event);
@@ -101,14 +102,14 @@
     </div>
     <div class="album-actions release-actions" class:quiet-actions={quiet && tracksLabel === "Tracks"}>
       {#if !quiet && !webDevice.party}<button class="primary" type="button" aria-label={playAccessibleName ?? `Play album ${title}`} disabled={playDisabled || loading} onclick={onPlay} onkeydown={handleShortcut}>{loading ? "Loading tracks…" : playLabel}</button>{/if}
-      <button class="secondary" type="button" aria-expanded={expanded} aria-controls={trackRegion} onclick={onTracks} onkeydown={handleShortcut}>{expanded && tracksLabel !== "Tracks" ? "Hide preview" : tracksLabel}</button>
+      {#if onTracks}<button class="secondary" type="button" aria-expanded={expanded} aria-controls={trackRegion} onclick={onTracks} onkeydown={handleShortcut}>{expanded && tracksLabel !== "Tracks" ? "Hide preview" : tracksLabel}</button>{/if}
       {#if !quiet && hasMenu}<button class="release-more" type="button" bind:this={moreButton} aria-haspopup="dialog" aria-expanded={menuOpen} aria-label={`More actions for ${title}`} title="More album actions" onclick={openMenu} onkeydown={handleShortcut}><MenuIcon name="more" /></button>{/if}
     </div>
   </div>
   {#if menuOpen && hasMenu}<ActionSheet class="album-menu" label={`Album actions for ${title}`} {title} subtitle={artist || undefined} closeLabel="Close album actions" {anchorRect} {groups} extra={menuExtra} onClose={() => menuOpen = false} />{/if}
   {@render status?.()}
   <div class:expanded-tracks={expanded} id={trackRegion} hidden={!expanded}>
-    {#if expanded}{@render tracks()}{/if}
+    {#if expanded}{@render tracks?.()}{/if}
   </div>
 </article>
 

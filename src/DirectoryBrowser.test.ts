@@ -736,6 +736,25 @@ describe("DirectoryBrowser", () => {
         expect([...target.querySelectorAll(".phone-folder-row .phone-row-title")].map(n => n.textContent)).toEqual(["Music", "Audiobooks"]);
       } finally { phone.mockRestore(); }
     });
+    it("has one filter field in a folder with files: it narrows the subfolders too, and Play all is in the menu", async () => {
+      const phone = vi.spyOn(layout, "isPhone").mockReturnValue(true);
+      try {
+        const call = vi.fn(async (command: string) => {
+          if (command === "list_directory_browser_roots") return [root];
+          if (command === "browse_directory_browser") return browse({ directories: [{ name: "Jazz", relativePath: "Jazz" }, { name: "Rock", relativePath: "Rock" }], files: [file], total: 1 });
+          return undefined;
+        });
+        const { target } = render(call, vi.fn(), { onPlayAll: vi.fn() });
+        await settle();
+        expect(target.querySelector('[aria-label="Filter subfolders"]')).toBeNull();
+        expect(target.querySelector(".directory-collection-actions")).toBeNull();
+        const field = target.querySelector<HTMLInputElement>('[aria-label="Filter directory tracks"]')!;
+        field.value = "jaz";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+        await settle();
+        expect([...target.querySelectorAll(".phone-folder-row .phone-row-title")].map(n => n.textContent)).toEqual(["Jazz"]);
+      } finally { phone.mockRestore(); }
+    });
     it("keeps only Up, the path and one actions menu visible; the rest lives in the menu", async () => {
       const phone = vi.spyOn(layout, "isPhone").mockReturnValue(true);
       try {

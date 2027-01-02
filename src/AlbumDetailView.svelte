@@ -43,7 +43,7 @@
   const hasPageOptions = pageOptionsAvailable();
   import PhoneSheet from "./PhoneSheet.svelte";
   import ActionSheet from "./ActionSheet.svelte";
-  import { buildActionGroups } from "./lib/track-actions";
+  import { buildActionGroups, leadWith, type ActionEntry } from "./lib/track-actions";
   import { classicalTrackListRows, type WorkProgramme } from "./lib/classical-works";
   import type { AlbumDetailMetadata, AlbumDetailSelectOption } from "./lib/album-detail-view";
   import type { LoudnessResourceIdentity } from "./lib/loudness-normalization";
@@ -66,7 +66,7 @@
     sortDirection = "asc", onDirectionChange, availabilityValue = "all", availabilityOptions = [], onAvailabilityChange,
     minDuration = "", maxDuration = "", onDurationChange,
     releaseFrom = "", releaseTo = "", onReleaseChange,
-    headerActions, moreActions, scopeHelp, notices, actionStatus = "", visibleTrackCount = 0, loadingMessage = "Loading tracks…", emptyMessage = "No tracks are available.",
+    headerActions, moreActions, menuFirst = [], scopeHelp, scopeNotes, notices, actionStatus = "", visibleTrackCount = 0, loadingMessage = "Loading tracks…", emptyMessage = "No tracks are available.",
   }: {
     metadata: AlbumDetailMetadata; albumTracks: Track[]; resolveAlbumTracks?: () => Promise<Track[]>; actionTrackCount?: number; ownershipTotal?: number | null; ownershipRelease?: ArtistReleaseRef["release"]; libraryRelease?: ArtistReleaseRef["release"]; analysisIdentity: string; loading?: boolean; ownsScroll?: boolean;
     artworkLookup?: ArtworkLookup;
@@ -86,7 +86,7 @@
     availabilityValue?: string; availabilityOptions?: AlbumDetailSelectOption[]; onAvailabilityChange?: (value: string) => void;
     minDuration?: string; maxDuration?: string; onDurationChange?: (minimum: string, maximum: string) => void;
     releaseFrom?: string; releaseTo?: string; onReleaseChange?: (from: string, to: string) => void;
-    headerActions?: Snippet; /** Extra rows of the ••• menu; `close` shuts it. */ moreActions?: Snippet<[close: () => void]>; scopeHelp?: Snippet; notices?: Snippet; actionStatus?: string;
+    headerActions?: Snippet; /** Extra rows of the ••• menu; `close` shuts it. */ moreActions?: Snippet<[close: () => void]>; /** Entries that lead that menu. */ menuFirst?: ActionEntry[]; /** A phone shows these in the menu instead of `scopeHelp`, and the count on the subtitle line. */ scopeNotes?: string[]; scopeHelp?: Snippet; notices?: Snippet; actionStatus?: string;
     visibleTrackCount?: number; loadingMessage?: string; emptyMessage?: string;
   } = $props();
 
@@ -315,12 +315,14 @@
   }, { hideDisabled: true, contexts: [] }));
   // The header resolves artwork exactly as the track rows below it do, so it never shows a placeholder over covered rows.
   const headerArtwork = $derived(metadata.artworkUrl || albumTracks.flatMap(trackArtworkSources).find(Boolean) || null);
+  const countInSubtitle = $derived(compactHeader || phone && Boolean(scopeNotes));
+  const notesInMenu = $derived(phone && Boolean(scopeNotes));
   const headerLookup = $derived(artworkLookup ?? albumTracks.map(trackArtworkLookup).find(Boolean));
 </script>
 
 <section class="album-detail" class:tools-open={toolsOpen} class:owns-scroll={ownsScroll} aria-label={`${metadata.title} album`}>
   <AlbumHeader compact={compactHeader} back={mobileBack} title={metadata.title} artists={metadata.artistNames?.length ? metadata.artistNames : metadata.artist ? [metadata.artist] : []} onArtist={onArtistClick}
-    meta={[metadata.year, compactHeader && metadata.trackCountLabel, metadata.scopeLabel, ownership.label(analysisIdentity)]}
+    meta={[metadata.year, countInSubtitle && metadata.trackCountLabel, metadata.scopeLabel, ownership.label(analysisIdentity)]}
     artworkUrl={headerArtwork} artworkFallback={musicBrainzCover(metadata.sourceUrl)} artworkLookup={headerLookup} ariaLabel="Album overview" oncontextmenu={openAlbumContextMenu}
     disabled={actionTrackCount < 1 || loading} playTitle={playAlbumLabel.replace(/^▶︎\s*/, "")} onPlay={() => void playAlbum()} onShuffle={() => void shuffleAlbum()}
     onSave={inLibrary ? removeFromLibrary : saveAlbum ? () => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items)) : undefined} saveLabel={saveAlbumLabel} saved={inLibrary} {saving}
@@ -330,19 +332,20 @@
       {@render headerActions?.()}
     {/snippet}
     {#if actionStatus || localActionStatus}<p class="album-action-status" role="status">{localActionStatus || actionStatus}</p>{/if}
-    {#if compactHeader && metadata.trackCountLabel}
-      {@render scopeHelp?.()}
+    {#if countInSubtitle && metadata.trackCountLabel}
+      {#if !notesInMenu}{@render scopeHelp?.()}{/if}
     {:else if metadata.trackCountLabel}
       <div class="album-track-scope"><span>{metadata.trackCountLabel}</span>{@render scopeHelp?.()}</div>
     {/if}
   </AlbumHeader>
   {#if albumMenuOpen}
-    <ActionSheet class="album-menu" label={`Actions for ${metadata.title}`} title={metadata.title} subtitle={metadata.artist || undefined} closeLabel="Close album actions" anchorRect={albumMenuAnchor} groups={albumGroups} onClose={() => albumMenuOpen = false}>
+    <ActionSheet class="album-menu" label={`Actions for ${metadata.title}`} title={metadata.title} subtitle={metadata.artist || undefined} closeLabel="Close album actions" anchorRect={albumMenuAnchor} groups={leadWith(albumGroups, menuFirst)} onClose={() => albumMenuOpen = false}>
       {#snippet extra()}
         {#if hostTools && albumTracks[0]?.album}<button type="button" class="sheet-row" data-testid="album-note-action" onclick={() => { albumMenuOpen = false; editAlbumNote(); }}><MenuIcon name="note" /><span>{albumHasNote ? "Edit album note" : "Add album note"}</span></button>{/if}
         {#if mobileListActions && hasPageOptions()}<button type="button" class="sheet-row" data-testid="album-page-options" onclick={() => { albumMenuOpen = false; requestPageOptions(); }}><MenuIcon name="more" /><span>Page options…</span></button>{/if}
         {#if chooseSources}<button type="button" class="sheet-row" data-testid="album-choose-sources" onclick={() => { albumMenuOpen = false; chooseSources?.(); }}><MenuIcon name="video" /><span>Choose a source for missing songs…</span></button>{/if}
         {@render moreActions?.(() => albumMenuOpen = false)}
+        {#if notesInMenu}{#each scopeNotes! as note (note)}<p class="sheet-note">{note}</p>{/each}{/if}
       {/snippet}
     </ActionSheet>
   {/if}

@@ -182,12 +182,7 @@ impl RootInterface {
     fn raise(&self) -> fdo::Result<()> {
         let app = self.app.clone();
         self.app
-            .run_on_main_thread(move || {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
-            })
+            .run_on_main_thread(move || crate::background_window::reopen(&app))
             .map_err(failed)
     }
 

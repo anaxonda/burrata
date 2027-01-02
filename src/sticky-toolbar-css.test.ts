@@ -84,3 +84,15 @@ describe("a filter bar whose toolbar does the sticking, or that does not stick a
     expect(read("./page-scroll.css")).toContain("html.page-scroll .app-shell.phone.phone > main [data-hero-row][data-hero-row] { top: var(--sai-top); }");
   });
 });
+
+describe("the Search scroll column", () => {
+  it("never shrinks a row: a clipping row would be half visible under the next one", () => {
+    expect(read("./SearchPanel.svelte")).toMatch(/\.search-content > :global\(\*\) \{ flex-shrink:0; \}/);
+  });
+});
+
+describe("a wide page's sticky bar", () => {
+  it("draws its lower edge", () => {
+    expect(read("./style.css")).toContain(".app-shell:not(.phone) .sticky-bar { box-shadow: 0 1px 0 var(--line); }");
+  });
+});

@@ -112,7 +112,7 @@ describe("DownloadsList", () => {
     await settle();
     const entry = (label: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.includes(label));
     for (const label of ["Select", "Remove deleted or unavailable", "125 tracks"]) expect(entry(label)).toBeDefined();
-    expect(entry("Refresh")).toBeUndefined();
+    expect(entry("Refresh")).toBeDefined();
     entry("Downloaded tracks")!.click();
     await settle();
     expect(opened).toHaveBeenCalledTimes(1);

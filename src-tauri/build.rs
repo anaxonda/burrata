@@ -437,6 +437,7 @@ const COMMANDS: &[&str] = &[
     "export_backup_settings",
     "preview_backup_restore",
     "submit_backup_checkpoint",
+    "closed_window_report",
     "inspect_backup_settings",
     "apply_backup_settings",
     "get_playlist_hierarchy",
