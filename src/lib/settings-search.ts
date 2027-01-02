@@ -1,3 +1,4 @@
+import { inAndroidApp } from "./android-app";
 export type SettingsCategory = "general" | "playback" | "library" | "downloads" | "connections" | "advanced";
 
 /** Order matters: Connections sits below the everyday categories, Troubleshooting last. */
@@ -30,6 +31,8 @@ type Setting = {
   engineOnly?: boolean;
   /** Only drawn in the desktop app itself: a server cannot do it for a browser or the phone app. */
   appOnly?: boolean;
+  /** About the desktop window, which the Android app has none of. */
+  desktopWindow?: boolean;
 };
 
 const settings: Setting[] = [
@@ -46,6 +49,7 @@ const settings: Setting[] = [
   { category: "general", label: "Hide controls in artwork view", target: "np-hide-controls-setting", keywords: "now playing display fade playback controls idle" },
   { category: "general", label: "Keep a slim seek bar when controls hide", target: "np-slim-keep-setting", keywords: "now playing display seek line bookmarks" },
   { category: "general", label: "Artwork and lyrics side by side", target: "np-side-lyrics-setting", keywords: "now playing display wide window synced lyrics", wideOnly: true },
+  { category: "playback", label: "Keep playing when the window is closed", target: "keep-playing-closed-setting", keywords: "close quit background minimize memory music listening", desktopOnly: true, appOnly: true, desktopWindow: true },
   { category: "playback", label: "Use Shazam for lyrics", target: "radio-lyrics-timing-setting", keywords: "Sync radio lyrics with Shazam identify song missing Time lyrics on radio synced lyrics radio station follow song shazam recognition karaoke", engineOnly: true },
   { category: "playback", label: "Look up words in lyrics", target: "lyrics-lookup-setting", keywords: "Translate with AI Allow AI for selected lyrics Translate selected lyrics with AI Explain with AI now playing display dictionary dictionaries wiktionary word meaning translate phrase conjugation download language ai selected" },
   { category: "general", label: "Online artist suggestions", target: "search-suggestions-setting", keywords: "Search suggestions artist autocomplete typeahead completion" },
@@ -173,6 +177,7 @@ export function findSettings(query: string, desktop: boolean, phone = false, nat
     if (setting.wideOnly && phone) continue;
     if (setting.nativeOnly && !native) continue;
     if (setting.appOnly && !app) continue;
+    if (setting.desktopWindow && inAndroidApp()) continue;
     if (setting.engineOnly && !engine) continue;
     const label = words(setting.label);
     const searchable = [...label, ...words(setting.keywords ?? "")];

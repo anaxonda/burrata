@@ -139,3 +139,18 @@ it("an in-flight old status ACK cannot delete a newer pending terminal status", 
   await outbox.flush();
   expect(outbox.pendingCount()).toBe(0);
 });
+it("keeps a timer only while a report waits to be delivered", async () => {
+  vi.useFakeTimers();
+  try {
+    let offline = true;
+    const send = vi.fn(async () => { if (offline) throw Error("offline"); return { accepted: true }; });
+    const outbox = createQueuedPlaybackOutbox(send, 2);
+    expect(vi.getTimerCount()).toBe(0);
+    await outbox.publish(request, { status: "failed", detail: {} });
+    expect(vi.getTimerCount()).toBe(1);
+    offline = false;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(outbox.pendingCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
+});

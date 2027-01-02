@@ -835,6 +835,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { startAfterBackupHydration } from "./lib/backup-startup-gate";
   import { artistPlaybackTracks } from "./lib/artist-playback";
   import { bandcampReleaseArtist, nativeBandcampArtist, spotifyArtistReleaseCredits, visibleArtistCrosswalk } from "./lib/artist-catalog";
+  import { searchArtistLinks } from "./lib/search-artist-links";
   import type { ArtistProvider, ArtistRef, ArtistSearchResult, ArtistSearchPage, ArtistProfile, ArtistReleasePage, ArtistReleaseRef, ArtistTrackPage, ArtistCollaborationPage, ArtistLocalAssetsPage, ArtistLocalAssetsPageRequest, AlbumSearchPage, MetadataReview as MetadataReviewData, MetadataFieldKey } from "./lib/artist-types";
 
   import { isExplicitSoulseekFolderSource, isExplicitUnresolvedAudioSearchSource, resolveBatchSource, type BatchMatchAssessment } from "./lib/batch";
@@ -868,6 +869,9 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
     removeItem: (key: string) => localStorage.removeItem(key),
   };
   import { call, desktop, playable, listen, capabilities, supports, transport } from "./lib/api";
+  import { watchWindowIdle } from "./lib/window-idle.svelte";
+  import { takeReopenState, watchClosedWindow } from "./lib/closed-window";
+  import { stepMotion } from "./lib/step-motion";
   import { confirmDialog } from "./lib/confirm.svelte";
   /** True only inside the Tauri app (the startup handshake, backup hydration and native playback adoption are desktop-only). */
   const tauriApp = () => capabilities().tauri;
@@ -2896,8 +2900,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     open: release => void openSearchAlbum(release),
     // Only the latest Play starts: an earlier album that answers late stays quiet.
     play: release => { const request = ++albumRowPlay; return withAlbumTracks(release, tracks => request === albumRowPlay ? playReleaseAlbum(tracks, null) : undefined); },
-    openArtist: release => { const credit = release.credits[0]; if (credit?.artist) void discoverArtistRef(credit.artist, "overview", [], credit.name); },
     actions: release => ({
+      artist: release.credits[0]?.artist ? { run: () => void discoverArtistRef(release.credits[0]!.artist!, "overview", [], release.credits[0]!.name) } : undefined,
       play: { run: () => void popularAlbumRows.play(release) },
       next: { ariaLabel: `Play album ${release.title} next`, run: () => void withAlbumTracks(release, tracks => queueArtistTracks(tracks, "next")) },
       queue: { ariaLabel: `Queue album ${release.title}`, run: () => void withAlbumTracks(release, tracks => queueArtistTracks(tracks, "append")) },
@@ -3627,8 +3631,40 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   onMount(()=>{
     void refreshPlayingTrackDetection();
+    return cancelPlayingTrackDetection;
+  });
+  onMount(()=>capabilities().tauri ? watchWindowIdle() : undefined);
+  // "Keep playing when the window is closed" exists in the desktop app only.
+  const keepPlayingOffered=capabilities().tauri && !inAndroidApp();
+  type ReopenState={route:Route;queue:boolean;nowPlaying:boolean};
+  onMount(()=>keepPlayingOffered ? watchClosedWindow({
+    listen:(event,handler)=>listen(event,handler),
+    report:report=>call("closed_window_report",{report}),
+    pagePlaying:()=>Boolean(playingTrack)&&!paused&&nativeSnapshot?.engine!=="native",
+    use:()=>({
+      nativePlayback:!playingTrack||nativeSnapshot?.engine==="native",
+      recordingLoaded:Boolean(playingTrack),
+      autoplayRadio:autoQueueRadio,
+      radioStation:Boolean(playingRadioStation||currentRadioSong),
+      trackDetection:Boolean(playingTrackDetectionView?.enabled)||keepTrackDetectionForQueue,
+      otherTabs:inactiveWorkspaceTabs.size>0,
+      dialogOpen:Boolean(document.querySelector('dialog[open], [aria-modal="true"]')),
+      unsavedText:[...document.querySelectorAll("textarea")].some(field=>field.value.trim()!==""),
+      pageWork:busy>0||radioRecognizing||queuedPlaybackOutbox.pendingCount()>0,
+    }),
+    remember:():ReopenState=>({route:captureRoute(),queue:showQueue,nowPlaying:showFullNowPlaying}),
+    checkpoint:()=>({frontendPreferences:captureBackupFrontendPreferences(),webviewPlayback:captureBackupPlayback()}),
+  }) : undefined);
+  onMount(()=>{
+    const kept=keepPlayingOffered ? takeReopenState<ReopenState>() : null;
+    if(kept) afterStartup(()=>{void restoreRoute(kept.route).then(()=>{showQueue=kept.queue;showFullNowPlaying=kept.nowPlaying;});});
+  });
+  // The second-by-second look is only for a loaded recording.
+  const trackDetectionHasOwner=$derived(Boolean(currentPlayingTrackDetectionOwner()));
+  $effect(()=>{
+    if(!trackDetectionHasOwner)return;
     const timer=window.setInterval(()=>{void refreshPlayingTrackDetection();},1000);
-    return ()=>{window.clearInterval(timer);cancelPlayingTrackDetection();};
+    return ()=>window.clearInterval(timer);
   });
   $effect(()=>{
     const currentKey=playingTrackDetectionOwnerKey(currentPlayingTrackDetectionOwner());
@@ -13031,7 +13067,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           .catch(() => {});
       }
     });
-    const automationTimer = setInterval(() => { void queuedPlaybackOutbox.flush();  }, 1000);
     const recheckDownloads = () => { if (!disposed) void recheckVisibleDownloads(); };
     const downloadsAvailabilityTimer = setInterval(recheckDownloads, 30_000);
     window.addEventListener("focus", recheckDownloads);
@@ -13834,7 +13869,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       stopBatchMatching();
       unlisten?.();
       unlistenWarning?.();
-      extraListeners.forEach((fn) => fn()); clearInterval(browserTimer); clearInterval(syncTimer); clearInterval(automationTimer);
+      extraListeners.forEach((fn) => fn()); clearInterval(browserTimer); clearInterval(syncTimer); queuedPlaybackOutbox.stop();
       clearTimeout(autoTimer);
       nextPreviewRequest();
       };
@@ -14015,6 +14050,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     searchSuggestionsEnabled: settings.searchSuggestionsEnabled !== false,
     startupReadStorage: backupStartupReadStorage,
     searchArtists: (value: string) => searchArtists(value, 1, 6).then(page => page.results),
+    // The host's stored links and its evidence check are the owner's; a guest or party keeps the public grouping.
+    artistLinks: desktop() && hostTools && !remoteParty && !webDevice.active?.guest && webDevice.hostTool("catalog_artist_corroborate") ? searchArtistLinks({
+      overrides: artist => call<import("./lib/artist-corroboration").ArtistOverrides>("get_artist_overrides", { artist }),
+      profile: artist => call<ArtistProfile>("get_artist_profile", { artist }),
+      releases: artist => call<ArtistReleasePage>("get_artist_releases", { artist, cursor: null }),
+      corroborate: (seed, provider, signal) => artistNavigationReads.read<ArtistCorroboration>("catalog_artist_corroborate", { seed, provider }, signal),
+      enabled: provider => availableSources.some(source => source.id === provider && source.kinds?.includes("artist") && source.enabled !== false),
+    }) : undefined,
     federatedArtistSuggestions: desktop() ? (hostTools ? federatedArtistSuggestions : guestSuggestions) : undefined,
     loadArtistProfile: loadArtistProfileArtwork,
     onTrackAlbum: (track: Track, fromLibrary?: boolean) => void openTrackAlbum(track),
@@ -15297,7 +15340,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       <div class="header-actions">
                 {#if phoneHomeShown}<button aria-label="Library settings" onclick={() => void phoneSettings()}><SettingsIcon size={22} /></button>{/if}
         {@render collectionTopPlay()}
-        {#if busy}<span class="busy">Working…</span>{/if}
+        {#if busy}<span class="busy" use:stepMotion={{ moving: true }}>Working…</span>{/if}
         {#if view === "library" && !phone && (hostTools || guestCanStartParty)}
           <details use:dismissDetails class="library-tools header-library-tools"><summary class="dropdown-trigger" aria-label="Page options" title="Page options">Page options</summary><div class="dropdown-menu" use:closeOnChoice>{#if webFullscreen.kind !== "none"}<button class="dropdown-option" onclick={runWebFullscreen}>{documentFullscreen ? "Exit full screen" : "Full screen"}</button>{/if}{#if hostTools}<button class="dropdown-option" onclick={openPlaylistImport}>Import charts or playlists</button><button class="dropdown-option" onclick={() => showEnrichmentReview = true}>Review suggestions</button><button class="dropdown-option" onclick={() => showLibraryCleanup = true}>Review unsorted entries</button>{/if}{@render startPartyEntry("dropdown-option")}
             {#if hostTools}
@@ -15764,6 +15807,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <SettingChoice id="output-buffer" label="Output buffer" value={settings.outputBuffer ?? "automatic"} options={[{value:"automatic",label:"Automatic"},{value:"low",label:"Low"},{value:"large",label:"Large"}]} onchange={(value) => { settings.outputBuffer = value as "automatic" | "low" | "large"; void saveSettingsFields(["outputBuffer"], "Output buffer saved."); }} />
           </SettingRow>
           {#if !refreshingLoudness}<LoudnessSettings settings={loudnessSettings} onSettingsSaved={refreshNormalizationSettings} playbackStatus={(nativeSnapshot as (NativePlaybackSnapshot & {loudnessNormalization?: LoudnessPlaybackStatus}) | null)?.loudnessNormalization ?? null} analysisJob={loudnessAnalysisJob} pendingAnalysisCount={pendingLoudnessAssetIds.length} analysisMessage={loudnessAnalysisMessage} onCancelAnalysis={cancelLoudnessAnalysis} onRetryAnalysis={retryQueuedLoudnessAnalysis} />{/if}
+          {#if capabilities().tauri && !inAndroidApp()}<SettingRow label="Keep playing when the window is closed" hint="Frees memory. Open Burrata again to get the window back."><input id="keep-playing-closed-setting" class="setting-switch" role="switch" type="checkbox" aria-label="Keep playing when the window is closed" checked={settings.keepPlayingWhenClosed === true} onchange={(event) => { settings.keepPlayingWhenClosed = event.currentTarget.checked; void saveSettingsFields(["keepPlayingWhenClosed"], "Playback preference saved."); }} /></SettingRow>{/if}
           <SettingRow label="Play on arrow-key selection" hint="Starts the selected song after a short pause."><input id="auto-preview-setting" class="setting-switch" role="switch" type="checkbox" bind:checked={settings.autoPreview} onchange={()=>void saveSettingsFields(["autoPreview"],"Playback preference saved.")} /></SettingRow>
         </SettingsDisclosure>
         <SettingsDisclosure headingId="radio-settings-title" title="Radio">

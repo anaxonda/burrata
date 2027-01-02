@@ -3,16 +3,17 @@
 //! The share is a folder of hard links (see `burrata_providers::soulseek_share`). Any change to a
 //! library file (a download import, a retag that replaces the file, a relocate, a delete) writes
 //! `local_assets`, which the store's change feed records. A small background task per store
-//! watches that revision and, a few seconds after the changes stop, syncs the links. It does
-//! nothing while sharing is off.
+//! watches that revision and, a few seconds after the changes stop, syncs the links. While
+//! sharing is off it sleeps until the choice is saved.
 use burrata_providers::soulseek_share;
 use burrata_store::storage::Store;
 use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, LazyLock, Mutex, Weak},
     time::Duration,
 };
+use tokio::sync::watch;
 
 pub const SHARE_PREFERENCE: &str = "soulseekShare";
 const TICK: Duration = Duration::from_secs(5);
@@ -38,8 +39,13 @@ pub fn config(store: &Store) -> Result<(String, Vec<String>), String> {
 }
 
 pub fn save(store: &Store, mode: &str, ids: &[String]) -> Result<(), String> {
-    store.set_json_preference(SHARE_PREFERENCE, &json!({"mode": mode, "trackIds": ids}))
+    store.set_json_preference(SHARE_PREFERENCE, &json!({"mode": mode, "trackIds": ids}))?;
+    SAVED.send_modify(|saves| *saves += 1);
+    Ok(())
 }
+
+/// Counts saved choices, to wake a refresher that has nothing to share.
+static SAVED: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Sender::new(0));
 
 pub fn music_directory(store: &Store) -> Result<PathBuf, String> {
     let settings = store.settings()?;
@@ -115,7 +121,23 @@ pub fn ensure_started(store: &Arc<Store>) {
 async fn run(weak: Weak<Store>) {
     let mut seen: Option<u64> = None;
     let mut dirty = true; // one sync at start-up
+    let mut saved = SAVED.subscribe();
     loop {
+        // While nothing is shared there is nothing to look for until the choice changes.
+        saved.borrow_and_update();
+        let Some(store) = weak.upgrade() else { return };
+        let off = tokio::task::spawn_blocking(
+            move || matches!(config(&store), Ok((mode, _)) if mode == "off"),
+        )
+        .await
+        .unwrap_or(false);
+        if off {
+            if saved.changed().await.is_err() {
+                return;
+            }
+            seen = None;
+            dirty = true;
+        }
         tokio::time::sleep(TICK).await;
         let Some(store) = weak.upgrade() else { return };
         let current = {
@@ -145,4 +167,35 @@ async fn run(weak: Weak<Store>) {
 pub fn status_json(store: &Store) -> Result<Value, String> {
     let (mode, ids) = config(store)?;
     Ok(json!({"mode": mode, "chosen": ids}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refresher_resting_while_nothing_is_shared_wakes_when_sharing_is_chosen() {
+        let directory = tempfile::tempdir().unwrap();
+        let music = directory.path().join("music");
+        std::fs::create_dir(&music).unwrap();
+        let hooks = Arc::new(burrata_store::hooks::NoopStoreHooks);
+        let path = directory.path().join("library.sqlite");
+        let store = Arc::new(Store::open(&path, hooks).unwrap());
+        let mut settings = store.settings().unwrap();
+        settings.music_directory = music.to_string_lossy().into_owned();
+        store.save_settings(&settings).unwrap();
+        ensure_started(&store);
+        tokio::time::sleep(TICK * 10).await;
+        let farm = soulseek_share::farm_path(&music);
+        assert!(!farm.exists());
+
+        save(&store, "library", &[]).unwrap();
+        for _ in 0..20 {
+            tokio::time::sleep(TICK).await;
+            if farm.exists() {
+                return;
+            }
+        }
+        panic!("the share folder was not made");
+    }
 }

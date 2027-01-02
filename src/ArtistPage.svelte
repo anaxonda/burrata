@@ -1089,13 +1089,6 @@ import { compareTrackText } from "./lib/track-sort";
     });
     return sortTracks(filtered, topTrackSort, topTrackDirection).map(row => bySortTrack.get(row)!);
   });
-  let nameOnly = $state<"idle" | "checking" | "unresolved">("idle");
-  /** Nothing to list, nothing to do and nothing failed: the Top tracks section is left out. */
-  const topNothing = $derived(!topTracks.length && topOptions.length <= 1 && !failedDefaultTopRef && !autoTopPagePending
-    && (!activeTopRef || Boolean(activeTopPage && !activeTopPage.loading && !activeTopPage.error && !activeTopPage.nextCursor))
-    && !(nameOnly === "unresolved" && !combinedReleaseItems.length)
-    && !(topProvider === "lastfm" && profile?.sourceCoverage?.some(coverage => coverage.provider === "lastfm"
-      && (coverage.status === "unavailable" || coverage.status === "not configured" && hostFeatures))));
   const currentTopTrackIndex = $derived(currentAlbumIndex(playingTrack, topTracks));
   const visibleTopTracks = $derived(visibleTopTrackOccurrences.map(row => row.track));
 
@@ -2258,6 +2251,13 @@ import { compareTrackText } from "./lib/track-sort";
 
   // Name-only page (opened from a song that never resolved to a catalog id): when it stays empty, look the artist up by
   // verified exact name. One verified candidate upgrades the page in place; otherwise a quiet "Find this artist" remains.
+  let nameOnly = $state<"idle" | "checking" | "unresolved">("idle");
+  /** Nothing to list, nothing to do and nothing failed: the Top tracks section is left out. */
+  const topNothing = $derived(!topTracks.length && topOptions.length <= 1 && !failedDefaultTopRef && !autoTopPagePending
+    && (!activeTopRef || Boolean(activeTopPage && !activeTopPage.loading && !activeTopPage.error && !activeTopPage.nextCursor))
+    && !(nameOnly === "unresolved" && !combinedReleaseItems.length)
+    && !(topProvider === "lastfm" && profile?.sourceCoverage?.some(coverage => coverage.provider === "lastfm"
+      && (coverage.status === "unavailable" || coverage.status === "not configured" && hostFeatures))));
   const nameOnlyAttempts = new Set<string>();
   $effect(() => {
     const name = artistName?.trim() ?? "";

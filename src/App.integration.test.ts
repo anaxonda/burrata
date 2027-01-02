@@ -15168,6 +15168,30 @@ describe("native playback frontend", () => {
     expect(document.querySelector(".artist-page")?.textContent).not.toContain("Show merged artist");
   }, 60_000);
 
+  it.each(["an empty", "a failed"])("asks once more for a MusicBrainz artist's linked sources after %s answer", async outcome => {
+    const artist = { provider: "musicbrainz", id: "11111111-1111-4111-8111-111111111111" };
+    let lookups = 0;
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "catalog_artist_crosswalk") {
+        if (++lookups > 1) return [{ provider: "youtube-music", id: "UC-linked" }];
+        if (outcome === "a failed") throw new Error("MusicBrainz is busy");
+        return [];
+      }
+      if (command === "get_artist_releases") return { items: [{ title: "First release" }] };
+      if (command === "search_artists") return { results: [{ artist, name: "Visible Artist", sourceUrl: `https://musicbrainz.org/artist/${artist.id}` }] };
+      if (command === "get_artist_overrides") return { links: [], unlinks: [], autoLinks: [] };
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="Find recordings by Visible Artist"]')!.click();
+    await waitFor(() => expect(lookups).toBe(1));
+    await waitFor(() => expect(document.querySelector(".artist-source-options")?.innerHTML).toContain("YouTube Music"), 12_000);
+    expect(lookups).toBe(2);
+  }, 30_000);
+
   it("prefills a place and removable genre without submitting a query or looking up popularity", async () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
