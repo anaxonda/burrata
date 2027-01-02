@@ -315,16 +315,17 @@ async fn no_longer_wanted(daemon: &crate::RunningDaemon, quiet: Option<Duration>
     let Some(quiet) = quiet else {
         return std::future::pending().await;
     };
-    let mut unused_since = tokio::time::Instant::now();
+    // One time of last activity: the quiet period runs from it, once.
+    crate::quit::note_activity();
     let every = (quiet / 4).min(Duration::from_secs(60));
     let mut check = tokio::time::interval(every);
     loop {
         tokio::select! {
             _ = daemon.quit.notified() => return,
             _ = check.tick() => {
-                if daemon.in_use(quiet) {
-                    unused_since = tokio::time::Instant::now();
-                } else if unused_since.elapsed() >= quiet {
+                if daemon.busy() {
+                    crate::quit::note_activity();
+                } else if !crate::quit::active_within(quiet) {
                     return;
                 }
             }

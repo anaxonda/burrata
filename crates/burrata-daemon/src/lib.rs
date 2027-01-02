@@ -540,8 +540,8 @@ impl RunningDaemon {
         drained
     }
 
-    /// Whether anything still wants this daemon: sound, running work, or a request within `quiet`.
-    pub fn in_use(&self, quiet: Duration) -> bool {
+    /// Sound or running work: what keeps an idle player from quitting besides requests.
+    pub(crate) fn busy(&self) -> bool {
         let ctx = &self.service.ctx;
         let playing = ctx.playback.as_ref().is_some_and(|playback| {
             matches!(
@@ -565,9 +565,7 @@ impl RunningDaemon {
             analyses: ctx.analysis.pending_count() > 0
                 || ctx.analysis_jobs.as_ref().is_some_and(|jobs| jobs.active()),
         };
-        playing
-            || quit::requested_within(quiet)
-            || burrata_service::app_status::work_running(&work())
+        playing || burrata_service::app_status::work_running(&work())
     }
 
     /// Resolve when the server task ends on its own (it only does so after
