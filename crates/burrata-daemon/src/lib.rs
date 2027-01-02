@@ -974,6 +974,10 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             None => slice_host.clone(),
         }),
         device_sync: Some(device_sync.clone()),
+        local_files: None,
+        restored: None,
+        companion: None,
+        window_bridge: None,
     };
     // Remote management enabled on the server (daemon.json `remoteManage` or
     // --remote-manage) also turns the manage permission switch on; without it

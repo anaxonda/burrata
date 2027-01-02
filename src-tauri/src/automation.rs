@@ -4786,6 +4786,10 @@ impl AutomationService {
                 .upgrade()
                 .map(|service| service as Arc<dyn burrata_service::LibraryBackfillHost>),
             source_slices: None,
+            local_files: None,
+            restored: None,
+            companion: None,
+            window_bridge: None,
         }
     }
 

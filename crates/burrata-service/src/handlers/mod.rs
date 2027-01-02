@@ -283,16 +283,20 @@ fn require_shared_playlist(id: &str) -> Result<(), CommandError> {
     Ok(())
 }
 
+mod companion;
 mod library;
 mod library_edit;
 mod library_files;
 mod library_maintenance;
 pub(crate) mod lidarr;
+mod local_files;
 mod lyrics;
 mod misc;
 mod navigation;
 mod notes;
 mod organize;
+mod restored;
+mod window;
 pub use organize::recover_interrupted as recover_interrupted_organize;
 mod period_popularity;
 mod playback;
@@ -397,7 +401,29 @@ const GROUPS: &[(&[&str], Call)] = &[
     (webui::NAMES, webui::call),
     (speakers::NAMES, speakers::call),
     (device_sync::NAMES, device_sync::call),
+    (local_files::NAMES, local_files::call),
+    (restored::NAMES, restored::call),
+    (companion::NAMES, companion::call),
+    (window::NAMES, window::call),
 ];
+
+pub use companion::CompanionHost;
+pub use local_files::LocalFilesHost;
+pub use restored::RestoredHost;
+pub use window::WindowBridgeHost;
+
+/// Tools of the desktop window alone: never listed for, or run for, assistants, paired devices
+/// or guests.
+pub fn window_only(name: &str) -> bool {
+    [
+        local_files::NAMES,
+        restored::NAMES,
+        companion::NAMES,
+        window::NAMES,
+    ]
+    .iter()
+    .any(|names| names.contains(&name))
+}
 
 /// Whether `name` has been migrated to a service handler.
 pub fn handles(name: &str) -> bool {

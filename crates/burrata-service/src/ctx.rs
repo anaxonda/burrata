@@ -67,6 +67,11 @@ pub struct ServiceCtx {
     pub library_backfill: Option<Arc<dyn crate::LibraryBackfillHost>>,
     /// Short slices of a track's source for detection on hosts that do not play it themselves.
     pub source_slices: Option<Arc<dyn crate::SourceSliceHost>>,
+    /// Hosts of the window-only tool groups (`handlers/{local_files,restored,companion,window}`).
+    pub local_files: Option<Arc<dyn crate::handlers::LocalFilesHost>>,
+    pub restored: Option<Arc<dyn crate::handlers::RestoredHost>>,
+    pub companion: Option<Arc<dyn crate::handlers::CompanionHost>>,
+    pub window_bridge: Option<Arc<dyn crate::handlers::WindowBridgeHost>>,
 }
 
 impl ServiceCtx {

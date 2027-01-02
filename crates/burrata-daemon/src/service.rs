@@ -139,6 +139,11 @@ impl DaemonService {
     /// window of this host's own login surface (Android's WebView), offered only to the host's own
     /// local credential (`own_credential`), never to a paired or guest device.
     pub(crate) fn lists(&self, spec: &CommandSpec, own_credential: bool) -> bool {
+        if handlers::window_only(&spec.name)
+            && !burrata_service::tracks::CallerScope::current().shows_host_paths()
+        {
+            return false;
+        }
         !spec.drives_ui()
             || (own_credential && spec.name == LOGIN_WINDOW_TOOL && self.opens_login_window())
     }
@@ -258,6 +263,14 @@ impl Handler for DaemonService {
     ) -> Result<(), CommandError> {
         if spec.name == "query_tracks" {
             burrata_service::policy::check_query_tracks(principal, arguments)?;
+        }
+        if handlers::window_only(&spec.name)
+            && !burrata_service::tracks::CallerScope::current().shows_host_paths()
+        {
+            return Err(CommandError::new(
+                ErrorCode::UnknownTool,
+                format!("Unknown tool: {}", spec.name),
+            ));
         }
         // Host availability applies to the embedded window too.
         // Anything `lists` offers to the host itself may be called. A host with no login window also
