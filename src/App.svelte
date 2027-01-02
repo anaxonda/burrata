@@ -2896,8 +2896,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     open: release => void openSearchAlbum(release),
     // Only the latest Play starts: an earlier album that answers late stays quiet.
     play: release => { const request = ++albumRowPlay; return withAlbumTracks(release, tracks => request === albumRowPlay ? playReleaseAlbum(tracks, null) : undefined); },
-    openArtist: release => { const credit = release.credits[0]; if (credit?.artist) void discoverArtistRef(credit.artist, "overview", [], credit.name); },
     actions: release => ({
+      artist: release.credits[0]?.artist ? { run: () => void discoverArtistRef(release.credits[0]!.artist!, "overview", [], release.credits[0]!.name) } : undefined,
       play: { run: () => void popularAlbumRows.play(release) },
       next: { ariaLabel: `Play album ${release.title} next`, run: () => void withAlbumTracks(release, tracks => queueArtistTracks(tracks, "next")) },
       queue: { ariaLabel: `Queue album ${release.title}`, run: () => void withAlbumTracks(release, tracks => queueArtistTracks(tracks, "append")) },
