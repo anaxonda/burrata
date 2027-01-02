@@ -153,6 +153,10 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
 /* The artist page's four tabs (Overview, Discography, Tracks, In library) fit a 360px phone without a clipped chip. */
 .app-shell.phone nav.tabs.section-switcher { gap: 4px; padding-inline: 0; -webkit-mask-image: none; mask-image: none; }
 .app-shell.phone nav.tabs.section-switcher > * { flex: 1 0 auto; padding-inline: 6px; }
+/* With a Concerts tab the five labels sit closer; a sixth (History) scrolls, with the fade that says so. */
+.app-shell.phone nav.tabs.section-switcher:has(> :nth-child(5)) { gap: 0; }
+.app-shell.phone nav.tabs.section-switcher:has(> :nth-child(5)) > * { min-width: 0; padding-inline: 2px; }
+.app-shell.phone nav.tabs.section-switcher:has(> :nth-child(6)) { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 36px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 36px), transparent); }
 
 /* ---- Card grids (library albums/artists/playlists, discographies, album search) -----------------------------
    2 columns on a phone, 3 from 560px (landscape), 4 from 840px. Explicit counts, never a minmax(190px) track that

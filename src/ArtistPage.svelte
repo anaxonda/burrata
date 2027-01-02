@@ -763,11 +763,15 @@ import { compareTrackText } from "./lib/track-sort";
     const begin = artist.beginDate?.slice(0, 4);
     const years = begin ? `${begin}–${artist.endDate ? artist.endDate.slice(0, 4) : "present"}` : "";
     const plain = (text?: string | null): ArtistFact | null => text ? { text } : null;
-    const parts = [plain(artist.artistType),
+    const type = plain(artist.artistType), bare = /^(person|group)$/i.test(artist.artistType ?? "");
+    const birthplace = born && born.name !== country ? { before: `${born.label.toLowerCase()} `, name: born.name, entry: born.entry } : null;
+    const parts = [type,
       countryEntry ? { before: "", name: country, entry: countryEntry } : plain(country),
-      born && born.name !== country ? { before: `${born.label.toLowerCase()} `, name: born.name, entry: born.entry } : null,
-      plain(years), plain(artist.artist.provider === "discogs" ? "" : artist.disambiguation)].filter((part): part is ArtistFact => part !== null);
-    return parts.length ? parts : (profile?.genres ?? []).slice(0, 3).map(text => ({ text }));
+      birthplace, plain(years), plain(artist.artist.provider === "discogs" ? "" : artist.disambiguation)].filter((part): part is ArtistFact => part !== null);
+    if (!parts.length) return (profile?.genres ?? []).slice(0, 3).map(text => ({ text }));
+    // A phone's one line starts with what tells artists apart; "Person" or "Group" alone says nothing anywhere.
+    const said = phone ? parts.filter(part => part !== birthplace && !(bare && part === type)) : parts;
+    return said.length === 1 && said[0] === type && bare ? [] : said;
   });
 
   // "Concerts" is a tab only where Relisten lists this artist by MusicBrainz id: never by a name that looks alike.
@@ -1085,6 +1089,12 @@ import { compareTrackText } from "./lib/track-sort";
     });
     return sortTracks(filtered, topTrackSort, topTrackDirection).map(row => bySortTrack.get(row)!);
   });
+  /** Nothing to list, nothing to do and nothing failed: the Top tracks section is left out. */
+  const topNothing = $derived(!topTracks.length && topOptions.length <= 1 && !failedDefaultTopRef && !autoTopPagePending
+    && (!activeTopRef || Boolean(activeTopPage && !activeTopPage.loading && !activeTopPage.error && !activeTopPage.nextCursor))
+    && !(nameOnly === "unresolved" && !combinedReleaseItems.length)
+    && !(topProvider === "lastfm" && profile?.sourceCoverage?.some(coverage => coverage.provider === "lastfm"
+      && (coverage.status === "unavailable" || coverage.status === "not configured" && hostFeatures))));
   const currentTopTrackIndex = $derived(currentAlbumIndex(playingTrack, topTracks));
   const visibleTopTracks = $derived(visibleTopTrackOccurrences.map(row => row.track));
 
@@ -1360,10 +1370,11 @@ import { compareTrackText } from "./lib/track-sort";
   }
 
   // Track lists use the shared Sort & filter controls; these adapt the page's own variables ("on this device" = Downloaded).
-  const trackLists = (id: string, firstLabel: string, availability: Partial<Record<TrackSortField, boolean>>, notes: boolean) => trackListSpec({
+  // The page keeps these lists' sort and filters itself, per artist: nothing is saved across artists.
+  const trackLists = (id: string, firstLabel: string, availability: Partial<Record<TrackSortField, boolean>>, notes: boolean): ListFilterSpec => ({ unsaved: true, ...trackListSpec({
     id, defaultSort: "sourceOrder", downloads: true, length: true, release: true, notes,
     sorts: trackSortChoices({ id: "sourceOrder", label: firstLabel }, availability, (field, label) => trackSortOptionLabel(availability as never, field as TrackSortField, label)),
-  });
+  }) });
   type OnDevice = "all" | "on-device" | "not-on-device";
   const asDownloaded = (value: OnDevice) => value === "on-device" ? "downloaded" : value === "not-on-device" ? "not-downloaded" : "all";
   const asOnDevice = (value: LegacyFilterVars["availability"]): OnDevice => value === "downloaded" ? "on-device" : value === "not-downloaded" ? "not-on-device" : "all";
@@ -2704,7 +2715,7 @@ import { compareTrackText } from "./lib/track-sort";
         </section>{/if}
       {/snippet}
       {#if profile}{@render bioSection()}{/if}
-      {#if profile || topProvider === "youtube-music"}
+      {#if (profile || topProvider === "youtube-music") && !topNothing}
         <section class="top-tracks" aria-label="Artist top tracks" data-provider={topProvider}>
         <h2 class="overview-heading">Top tracks{#if topOptions.length > 1}<span class="quiet-source">{" · "}<select class="quiet-source-select" aria-label="Top tracks source" value={topChoice ?? "auto"} onchange={(event) => { const value = event.currentTarget.value; topChoice = value === "auto" ? null : value as TopProvider; }}><option value="auto">Automatic{topChoice ? "" : ` (${providerLabel(topProvider)})`}</option>{#each topOptions as provider (provider)}<option value={provider}>{providerLabel(provider)}</option>{/each}</select></span>{/if}</h2>
         <div class="top-tracks-meta">
@@ -2729,10 +2740,8 @@ import { compareTrackText } from "./lib/track-sort";
               <button type="button" disabled={lastfmRetryGeneration !== undefined}
                 onclick={() => void retryLastfmProfile()}>Retry</button>
             </p>
-          {:else if topProvider === "lastfm"}
-            <p class="muted">No Last.fm top tracks to display for this artist.</p>
-          {:else}
-            <p class="muted">No top tracks available from {providerLabel(topProvider)}.</p>
+          {:else if topOptions.length > 1}
+            <p class="muted">None from {providerLabel(topProvider)}.</p>
           {/if}
         {/if}
         {#if activeTopRef && (!activeTopPage || activeTopPage.loading)}<p role="status">{topTracks.length ? "Loading more" : "Loading"} {providerLabel(topProvider)} top tracks…</p>{/if}
@@ -2800,8 +2809,8 @@ import { compareTrackText } from "./lib/track-sort";
         {@const externalLinks = profile.links.filter(link => !linkedCatalogArtist(link))}
         <details class="artist-details"><summary>Artist details</summary>
         <div class="overview-grid">
-          <article><h3>Genres and tags by source</h3>{#if sourceTags.length}<ul class="source-tags">{#each sourceTags as tag (tag.provider + tag.name)}<li><span>{tag.name}</span><small>{tag.kinds.join(", ")} · {providerLabel(tag.provider)}</small></li>{/each}</ul>{:else}<p>No source tags available.</p>{/if}</article>
-          <article><h3>Aliases</h3><p>{profile.aliases.join(" · ") || "No aliases listed."}</p></article>
+          {#if sourceTags.length}<article><h3>Genres and tags by source</h3><ul class="source-tags">{#each sourceTags as tag (tag.provider + tag.name)}<li><span>{tag.name}</span><small>{tag.kinds.join(", ")} · {providerLabel(tag.provider)}</small></li>{/each}</ul></article>{/if}
+          {#if profile.aliases.length}<article><h3>Aliases</h3><p>{profile.aliases.join(" · ")}</p></article>{/if}
           <article><h3>Provider coverage</h3><ul class="source-coverage">{#each profile.sourceCoverage ?? [] as coverage (coverage.provider)}<li><strong>{providerLabel(coverage.provider)}</strong><span>{coverageLabel(coverage.status)}</span>{#if coverage.status !== "unavailable" && coverage.status !== "partial"}<small>{coverage.detail}</small>{/if}{#if coverage.sourceUrl}<a href={coverage.sourceUrl} target="_blank" rel="noreferrer">Source ↗︎</a>{/if}</li>{/each}</ul></article>
         </div>
         {#if externalLinks.length}<div class="links">{#each externalLinks as link}<a href={link.url} target="_blank" rel="noreferrer">{link.label} ↗︎</a>{/each}</div>{/if}
