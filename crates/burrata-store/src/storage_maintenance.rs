@@ -5,6 +5,7 @@
 //! regenerable or beyond the owner's retention choice; the newest copy of every mirrored
 //! playlist, and the copy matching the current mirror file, are always kept.
 use super::*;
+use burrata_core::worker::{Stop, Worker};
 use std::io::{Read, Write};
 
 const SNAPSHOT_PREFIX: &str = "playlistSnapshot.v1.";
@@ -540,33 +541,43 @@ impl Store {
     /// playlist snapshots in small batches, then the daily provider-cache prune. Never runs
     /// inside store opening. While the store stays open, the analysis cache is checked every
     /// hour: songs that leave the library can put it over its budget at any time. Progress is visible through [`maintenance_status`].
-    pub fn spawn_background_maintenance(self: &std::sync::Arc<Self>, delay: std::time::Duration) {
+    pub fn spawn_background_maintenance(
+        self: &std::sync::Arc<Self>,
+        delay: std::time::Duration,
+    ) -> Option<Worker> {
         // A weak handle: the sleeping worker must not keep a stopped daemon's database open.
         let store = std::sync::Arc::downgrade(self);
         set_status(serde_json::json!({"task":"playlistSnapshots","state":"pending"}));
-        let _ = std::thread::Builder::new()
-            .name("burrata-maintenance".into())
-            .spawn(move || {
-                std::thread::sleep(delay);
-                match store.upgrade() {
-                    Some(store) => store.run_background_maintenance(),
+        Worker::spawn("burrata-maintenance", move |stop| {
+            if !stop.sleep(delay) {
+                return;
+            }
+            match store.upgrade() {
+                Some(store) => store.maintain_until(stop),
+                None => return,
+            }
+            loop {
+                let pause = match store
+                    .upgrade()
+                    .map(|store| store.prune_analysis_cache_batch(ANALYSIS_PRUNE_BATCH))
+                {
+                    Some(Ok(true)) => MAINTENANCE_PAUSE,
+                    Some(_) => ANALYSIS_CHECK_INTERVAL,
                     None => return,
+                };
+                if !stop.sleep(pause) {
+                    return;
                 }
-                loop {
-                    let pause = match store
-                        .upgrade()
-                        .map(|store| store.prune_analysis_cache_batch(ANALYSIS_PRUNE_BATCH))
-                    {
-                        Some(Ok(true)) => MAINTENANCE_PAUSE,
-                        Some(_) => ANALYSIS_CHECK_INTERVAL,
-                        None => return,
-                    };
-                    std::thread::sleep(pause);
-                }
-            });
+            }
+        })
+        .ok()
     }
 
     pub fn run_background_maintenance(&self) {
+        self.maintain_until(&Stop::default());
+    }
+
+    fn maintain_until(&self, stop: &Stop) {
         let pause = MAINTENANCE_PAUSE;
         if self
             .read_json_preference_raw(SNAPSHOT_MARKER)
@@ -584,7 +595,9 @@ impl Store {
                         set_status(
                             serde_json::json!({"task":"playlistSnapshots","state":"compressing","batches":batches,"moreRemaining":left}),
                         );
-                        std::thread::sleep(pause);
+                        if !stop.sleep(pause) {
+                            return;
+                        }
                     }
                     Err(error) => {
                         eprintln!("[maintenance] snapshot compression failed: {error}");
@@ -605,13 +618,17 @@ impl Store {
         }
         loop {
             match self.prune_analysis_cache_batch(ANALYSIS_PRUNE_BATCH) {
-                Ok(true) => std::thread::sleep(pause),
+                Ok(true) if stop.sleep(pause) => {}
+                Ok(true) => return,
                 Ok(false) => break,
                 Err(error) => {
                     eprintln!("[maintenance] analysis cache pruning failed: {error}");
                     break;
                 }
             }
+        }
+        if stop.requested() {
+            return;
         }
         let now = chrono::Utc::now().timestamp();
         let last = self

@@ -98,6 +98,7 @@ async fn guard(State(state): State<WindowState>, request: HttpRequest, next: Nex
         )
             .into_response();
     }
+    crate::quit::note_activity();
     next.run(request).await
 }
 

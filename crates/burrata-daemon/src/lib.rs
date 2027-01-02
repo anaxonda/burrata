@@ -366,6 +366,23 @@ impl FileConfig {
 /// How long a stopping daemon waits for a backup or restore.
 const BACKUP_GRACE: Duration = Duration::from_secs(60);
 
+/// One deadline for the whole shutdown: a backup's grace and a little for the rest.
+const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(BACKUP_GRACE.as_secs() + 15);
+
+/// `work`, or `None` once the deadline passed. Work left running may still write, so the
+/// profile's lock is then kept until the process ends.
+async fn within<T>(
+    deadline: Duration,
+    lock: Arc<ProfileLock>,
+    work: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    let done = tokio::time::timeout(deadline, work).await;
+    if done.is_err() {
+        std::mem::forget(lock);
+    }
+    done.ok()
+}
+
 pub struct RunningDaemon {
     youtube_support: burrata_providers::youtube_support::YouTubeSupportManager,
     /// The loopback HTTP listener (discovery files, the local CLI).
@@ -403,6 +420,8 @@ pub struct RunningDaemon {
     _announce: Option<burrata_remote::discover::Responder>,
     /// Set by `POST /automation/quit` (see [`DaemonConfig::quit_on_request`]).
     pub quit: Arc<tokio::sync::Notify>,
+    /// Writers on plain threads; all have ended before the profile can be taken over.
+    workers: Vec<burrata_core::worker::Worker>,
     _lock: Arc<ProfileLock>,
 }
 
@@ -411,6 +430,41 @@ impl RunningDaemon {
     /// discovery files this process wrote. `false`: a backup or restore did not end within
     /// [`BACKUP_GRACE`]; end the process now, which releases the profile.
     pub async fn shutdown(self) -> bool {
+        let data_dir = self.data_dir.clone();
+        let tokens = [
+            (
+                burrata_service::discovery::FULL_FILE,
+                self.tokens.full.clone(),
+            ),
+            (
+                burrata_service::discovery::READ_FILE,
+                self.tokens.read_only.clone(),
+            ),
+        ];
+        let lock = self._lock.clone();
+        let stage = Arc::new(std::sync::Mutex::new("open requests"));
+        match within(SHUTDOWN_DEADLINE, lock, self.stop(stage.clone())).await {
+            Some(drained) => drained,
+            None => {
+                eprintln!(
+                    "burrata-daemon: {} have not ended after {} s; stopping anyway",
+                    stage.lock().map(|stage| *stage).unwrap_or("some tasks"),
+                    SHUTDOWN_DEADLINE.as_secs()
+                );
+                for (name, token) in &tokens {
+                    burrata_service::discovery::remove_own(&data_dir, name, token);
+                }
+                false
+            }
+        }
+    }
+
+    async fn stop(self, stage: Arc<std::sync::Mutex<&'static str>>) -> bool {
+        let now = |next: &'static str| {
+            if let Ok(mut stage) = stage.lock() {
+                *stage = next;
+            }
+        };
         self.service.stream.close();
         self.service.writers.send_replace(true);
         let _ = self.shutdown.send(true);
@@ -435,6 +489,7 @@ impl RunningDaemon {
         if let Some(plain) = self.plain_server {
             let _ = plain.await;
         }
+        now("background tasks");
         self.sync_task.abort();
         self.resume_task.abort();
         let _ = self.resume_task.await;
@@ -449,8 +504,10 @@ impl RunningDaemon {
         // Stop the download workers (and wait for them) before the data-dir
         // lock is released, so a successor never races a ghost worker that
         // still moves staged files or rewrites job rows.
+        now("downloads and analyses");
         self.service.ctx.shutdown_workers().await;
         self.service.writers.closed().await;
+        now("a backup or restore");
         let mut drained = true;
         if let Some(backups) = &self.service.ctx.backups {
             drained = backups.manager.shutdown(BACKUP_GRACE).await;
@@ -461,6 +518,7 @@ impl RunningDaemon {
                 );
             }
         }
+        now("the play queue's last save");
         // Persist the queue and position (writes are otherwise coalesced).
         if let Some(playback) = &self.service.ctx.playback {
             let playback = playback.clone();
@@ -469,14 +527,22 @@ impl RunningDaemon {
         self.devices.flush();
         // The app keeps its discovery files, and with them the automation token.
         discovery::remove(&self.data_dir, &self.tokens);
+        now("library maintenance");
+        let workers = self.workers;
+        let _ = tokio::task::spawn_blocking(move || {
+            workers
+                .into_iter()
+                .for_each(|worker| worker.stop_and_wait())
+        })
+        .await;
         if drained {
             self._lock.retire();
         }
         drained
     }
 
-    /// Whether anything still wants this daemon: sound, running work, or a request within `quiet`.
-    pub fn in_use(&self, quiet: Duration) -> bool {
+    /// Sound or running work: what keeps an idle player from quitting besides requests.
+    pub(crate) fn busy(&self) -> bool {
         let ctx = &self.service.ctx;
         let playing = ctx.playback.as_ref().is_some_and(|playback| {
             matches!(
@@ -500,9 +566,7 @@ impl RunningDaemon {
             analyses: ctx.analysis.pending_count() > 0
                 || ctx.analysis_jobs.as_ref().is_some_and(|jobs| jobs.active()),
         };
-        playing
-            || quit::requested_within(quiet)
-            || burrata_service::app_status::work_running(&work())
+        playing || burrata_service::app_status::work_running(&work())
     }
 
     /// Resolve when the server task ends on its own (it only does so after
@@ -729,7 +793,10 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
             )?;
         }
     }
-    store.spawn_background_maintenance(std::time::Duration::from_secs(60));
+    let mut workers: Vec<_> = store
+        .spawn_background_maintenance(std::time::Duration::from_secs(60))
+        .into_iter()
+        .collect();
     let history = Arc::new(PlaybackHistory::open_with_barrier(
         &data_dir.join("playback-history.sqlite"),
         store.library_write_barrier(),
@@ -737,7 +804,7 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
     // Before the statistics thread, which holds the history alone.
     history.hold(lock.clone());
     store.set_play_stats_source(history.clone());
-    history.spawn_stats_backfill();
+    workers.extend(history.spawn_stats_backfill());
     if finishes {
         if let Err(error) = burrata_engine::backup_manager::finalize_pending_restore(&data_dir) {
             eprintln!("burrata-daemon: restore cleanup needs review: {error}");
@@ -1804,6 +1871,7 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
         share_manager,
         _announce: announce,
         quit,
+        workers,
         _lock: lock,
     })
 }
@@ -1816,4 +1884,24 @@ fn daemon_defaults_to_loopback_without_guest_sharing() {
     assert!(config.guest_http.is_none());
     assert!(!config.allow_ordinary_lan_guests);
     assert!(!config.allow_network);
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_shutdown_past_its_deadline_keeps_the_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = profile_lock::acquire(dir.path(), profile_lock::Owner::Server).unwrap();
+        let held = lock.clone();
+        let stuck = async move {
+            let _held = held;
+            std::future::pending::<()>().await
+        };
+        assert!(within(Duration::from_millis(20), lock, stuck)
+            .await
+            .is_none());
+        assert!(profile_lock::acquire(dir.path(), profile_lock::Owner::App).is_err());
+    }
 }
