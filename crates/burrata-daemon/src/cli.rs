@@ -475,13 +475,14 @@ async fn run_with_runtime(args: Vec<String>, program: Program) -> ExitCode {
     config.monochrome_relay = program.monochrome_relay;
     burrata_providers::tools::bind_tools_to_daemon();
     burrata_core::rt::set_handle(tokio::runtime::Handle::current());
-    let daemon = match start(config).await {
+    let mut daemon = match start(config).await {
         Ok(daemon) => daemon,
         Err(message) => {
             eprintln!("burrata-daemon: {message}");
             return ExitCode::FAILURE;
         }
     };
+    daemon.start_desktop_duties();
     eprintln!(
         "burrata-daemon listening on http://{} (loopback; data dir {})",
         daemon.addr,

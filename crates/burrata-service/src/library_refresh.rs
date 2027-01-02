@@ -1,7 +1,8 @@
-//! Scheduling for the desktop artist and album lists. The worker polls every two seconds.
+//! Scheduling for the artist and album lists of the app's library. The worker polls every two
+//! seconds.
 use std::time::{Duration, Instant};
 
-pub(super) const POLL: Duration = Duration::from_secs(2);
+pub const POLL: Duration = Duration::from_secs(2);
 const BULK_INTERVAL: Duration = Duration::from_secs(20);
 /// A database that stays busy is tried ever less often, down to this.
 const LONGEST_INTERVAL: Duration = Duration::from_secs(5 * 60);
@@ -10,7 +11,7 @@ const LONGEST_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const ENRICHING_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Default)]
-pub(super) struct RefreshSchedule {
+pub struct RefreshSchedule {
     dirty_polls: u8,
     next_allowed: Option<Instant>,
     previous_failure: bool,
@@ -20,11 +21,11 @@ pub(super) struct RefreshSchedule {
 
 impl RefreshSchedule {
     /// Whether a change that enrichment alone made, during its pass, waits.
-    pub(super) fn waits(&self, now: Instant, only_enrichment: bool) -> bool {
+    pub fn waits(&self, now: Instant, only_enrichment: bool) -> bool {
         only_enrichment && self.built.is_some_and(|at| now < at + ENRICHING_INTERVAL)
     }
 
-    pub(super) fn due(&mut self, now: Instant, dirty: bool, starting_playback: bool) -> bool {
+    pub fn due(&mut self, now: Instant, dirty: bool, starting_playback: bool) -> bool {
         if !dirty {
             self.dirty_polls = 0;
             self.previous_failure = false;
@@ -34,7 +35,7 @@ impl RefreshSchedule {
         self.dirty_polls >= 2 && !starting_playback && self.next_allowed.is_none_or(|at| now >= at)
     }
 
-    pub(super) fn finished(&mut self, now: Instant, failed: bool) {
+    pub fn finished(&mut self, now: Instant, failed: bool) {
         // Another writer can invalidate the worker's SQLite snapshot. Give
         // the first failed refresh one retry after two more dirty polls.
         // Continued failures and successful bulk updates keep the usual limit.

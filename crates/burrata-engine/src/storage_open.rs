@@ -9,3 +9,11 @@ pub fn open_store(path: &Path) -> Result<Store, String> {
         Arc::new(burrata_providers::store_hooks::HostStoreHooks),
     )
 }
+
+/// A further connection to the library this process already has open.
+pub fn open_store_alongside(path: &Path) -> Result<Store, String> {
+    Store::open_alongside(
+        path,
+        Arc::new(burrata_providers::store_hooks::HostStoreHooks),
+    )
+}

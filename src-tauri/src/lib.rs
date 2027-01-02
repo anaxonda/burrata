@@ -72,8 +72,8 @@ pub mod install_integration;
 pub use burrata_providers::jellyfin_client;
 mod legacy_discogs_credit;
 pub use burrata_providers::library_files;
-mod library_refresh;
 pub use burrata_providers::lidarr_metadata;
+use burrata_service::library_refresh;
 #[cfg(target_os = "linux")]
 pub mod linux_webview_output;
 pub(crate) use burrata_engine::live_analysis_gate;

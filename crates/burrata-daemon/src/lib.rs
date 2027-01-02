@@ -21,6 +21,7 @@ pub mod cli;
 mod companion_transport;
 pub mod credential_file;
 pub mod credential_keystore;
+mod desktop_duties;
 pub mod device_access;
 pub mod discovery;
 pub mod dns;
@@ -445,6 +446,9 @@ pub struct RunningDaemon {
     app_share_task: Option<JoinHandle<()>>,
     /// The window's side, on a player a window can use.
     window: Option<Arc<window_host::DaemonWindow>>,
+    /// Stands in for the desktop app.
+    as_desktop: bool,
+    duties: Vec<JoinHandle<()>>,
     /// Answers devices on the network that search for a typed owner code.
     _announce: Option<burrata_remote::discover::Responder>,
     /// Set by `POST /automation/quit` (see [`DaemonConfig::quit_on_request`]).
@@ -525,6 +529,9 @@ impl RunningDaemon {
             let _ = plain.await;
         }
         now("background tasks");
+        for task in &self.duties {
+            task.abort();
+        }
         self.sync_task.abort();
         self.resume_task.abort();
         let _ = self.resume_task.await;
@@ -619,6 +626,14 @@ impl RunningDaemon {
                 }
                 Some(false)
             }
+        }
+    }
+
+    /// The app's unasked background work, on a player that stands in for it. For the program
+    /// to call once; it ends with the process.
+    pub(crate) fn start_desktop_duties(&mut self) {
+        if self.as_desktop {
+            self.duties = desktop_duties::start(&self.service.ctx, self.data_dir.clone());
         }
     }
 
@@ -1996,6 +2011,8 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
         app_share,
         app_share_task,
         window,
+        as_desktop,
+        duties: Vec::new(),
         _announce: announce,
         quit,
         workers,

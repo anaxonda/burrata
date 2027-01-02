@@ -39,6 +39,7 @@ mod hosts;
 pub mod keeper_host;
 pub mod keeper_transport;
 pub mod legacy_chapters;
+pub mod library_refresh;
 pub mod local_credential;
 pub mod local_files;
 pub mod local_import;
