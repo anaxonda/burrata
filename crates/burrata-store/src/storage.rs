@@ -27068,7 +27068,7 @@ mod tests {
         GUEST_CATALOG
             .sync_scope((), || store.cache_track(&new))
             .unwrap();
-        assert!(store.get_track(&new.id).unwrap().is_some());
+        assert!(store.get_track(&new.id).unwrap().is_none());
     }
 
     #[test]

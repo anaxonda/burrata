@@ -1320,7 +1320,11 @@ async fn party_view(owned: bool, shared: bool, host_queues: bool) -> Vec<(String
     let source_dir = tempfile::tempdir().unwrap();
     let share_dir = tempfile::tempdir().unwrap();
     let source = host_services(source_dir.path()).await;
-    public_row(&source, source_dir.path(), owned);
+    let row = public_row(&source, source_dir.path(), owned);
+    // The host queues by id, so the host has looked the song up itself.
+    if host_queues && !owned {
+        source.service.ctx.store.ensure_listing_row(&row).unwrap();
+    }
     let host = share(&source, share_dir.path()).await.unwrap();
     let net = Net {
         host: &host,
