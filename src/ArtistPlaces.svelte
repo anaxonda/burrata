@@ -587,7 +587,7 @@
   <div class="content">
     {#if phoneNav}
       <PhoneSearchHeader {...phoneNav} field={phoneField} bind:filtersOpen onReset={activeMode === "artists" && activeFilters || activeMode === "popular" && popularActive ? resetFilters : undefined}
-        typeLabel={phoneTypeLabel}
+        typeLabel={phoneTypeLabel} typeName={`${phoneTypeLabel} by place`}
         filters={modes.length > 1 || activeMode === "popular" || filterable ? phoneFilters : undefined}
         badge={activeMode === "artists" ? activeFilters : activeMode === "popular" ? popularActive : 0} />
     {/if}
