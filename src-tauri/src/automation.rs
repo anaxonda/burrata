@@ -145,6 +145,7 @@ const UI_SETTINGS_SEARCH_TARGETS: &[(&str, &str)] = &[
     ("crossfade-settings", "playback"),
     ("soft-next-setting", "playback"),
     ("soft-track-selection-setting", "playback"),
+    ("fade-on-pause-setting", "playback"),
     ("loudness-title", "playback"),
     ("loudness-online-setting", "playback"),
     ("output-delay", "playback"),

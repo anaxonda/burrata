@@ -104,6 +104,40 @@ describe("WebPlaybackBackend", () => {
       }
     });
 
+    it("pauses after the marked song as before, also after a fade that was called off", async () => {
+      for (const calledOff of [false, true]) {
+        const { backend, audios } = setup();
+        await backend.command({ action: "play", tracks: [track("a"), track("b"), track("c")], index: 0 });
+        await settle();
+        vi.useFakeTimers();
+        if (calledOff) {
+          await backend.command({ action: "pause", fade: true, fadeSeconds: 3 });
+          await vi.advanceTimersByTimeAsync(500);
+          await backend.command({ action: "resume" });
+          await vi.advanceTimersByTimeAsync(500);
+        }
+        vi.useRealTimers();
+        const end = async (id: string) => {
+          const audio = audios.find(element => element.src.includes(`/${id}?`))!;
+          Object.assign(audio, { ended: true });
+          audio.fire("ended");
+          await settle();
+          Object.assign(audio, { ended: false });
+        };
+        const marked = backend.snapshot().entryId!;
+        await backend.command({ action: "pause_after", entryId: marked });
+        expect(backend.snapshot().pauseAfterEntryId).toBe(marked);
+        await end("a");
+        expect(backend.snapshot()).toMatchObject({ paused: true, currentIndex: 1, position: 0, pauseAfterEntryId: null });
+        // Without a mark the queue goes on by itself.
+        await backend.command({ action: "resume" });
+        await settle();
+        await end("b");
+        expect(backend.snapshot()).toMatchObject({ paused: false, currentIndex: 2 });
+        backend.dispose();
+      }
+    });
+
     it("pauses normally where the volume cannot be changed", async () => {
       const made = setup();
       // An iPhone: the volume reads 1 whatever is written.

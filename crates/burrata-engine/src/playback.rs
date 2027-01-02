@@ -16656,6 +16656,28 @@ mod tests {
     }
 
     #[test]
+    fn pause_after_works_as_before_with_and_after_no_fade() {
+        for called_off in [false, true] {
+            let (mut state, _, _) = preparation_fixture();
+            state.status = "playing".into();
+            if called_off {
+                let mut fading = None;
+                crate::pause_fade::step(&mut fading, "pause", true, "playing", 41);
+                crate::pause_fade::step(&mut fading, "resume", false, "playing", 41);
+                state.fading = fading;
+            }
+            // No mark: the song's end pauses nothing.
+            assert!(!state.pause_at_end());
+            assert!(take_pause_successor(&mut state).is_none());
+            let entry = state.entries[0].clone();
+            state.set_pause_after(&json!({ "entryId": entry })).unwrap();
+            assert!(finish_clean_eof(&mut state, 41, false));
+            assert_eq!(take_pause_successor(&mut state), Some(1));
+            assert!(state.pause_after_entry_id.is_none());
+        }
+    }
+
+    #[test]
     fn an_output_change_during_a_fade_keeps_the_player_paused() {
         let (mut state, _, _) = preparation_fixture();
         state.fading = Some(41);
