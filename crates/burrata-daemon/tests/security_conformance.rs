@@ -1793,25 +1793,60 @@ fn desktop_binds_one_loopback_listener_and_every_route_of_it_is_inventoried() {
         routes, expected,
         "a desktop route was added or removed: classify it"
     );
-    // Every browser-helper handler checks the bearer token first.
+    // Every browser-helper handler checks the bearer token in its own body, except these.
     let bridge = &sources
         .iter()
         .find(|(file, _)| file == "browser_bridge.rs")
         .unwrap()
         .1;
+    // Guarded by something else: (handler, the call that checks, and why).
+    let other_guard = [(
+        "youtube_session_handoff_route",
+        "accept_youtube_handoff",
+        "the extension holds no bearer token here: a one-time pairing code, valid two minutes, \
+         is checked before the session is read",
+    )];
+    let starts: Vec<usize> = ["\nasync fn ", "\nfn ", "\npub fn ", "\npub async fn "]
+        .iter()
+        .flat_map(|head| bridge.match_indices(head).map(|(at, _)| at))
+        .collect();
     let mut handlers = 0;
-    for (at, _) in bridge.match_indices("async fn ") {
-        let name: String = bridge[at + 9..]
+    for (at, _) in bridge.match_indices("\nasync fn ") {
+        let name: String = bridge[at + "\nasync fn ".len()..]
             .chars()
             .take_while(|c| c.is_alphanumeric() || *c == '_')
             .collect();
-        if name.ends_with("_route") {
-            handlers += 1;
-            let body: String = bridge[at..].chars().take(1500).collect();
-            assert!(
-                body.contains(".authorize(&headers)") || body.contains("authorize("),
+        if !name.ends_with("_route") {
+            continue;
+        }
+        handlers += 1;
+        let end = starts
+            .iter()
+            .copied()
+            .filter(|start| *start > at)
+            .min()
+            .unwrap_or(bridge.len());
+        let body = &bridge[at..end];
+        match other_guard.iter().find(|(handler, ..)| *handler == name) {
+            None => assert!(
+                body.contains(".authorize(&headers)"),
                 "{name} does not authorize"
-            );
+            ),
+            Some((_, check, why)) => {
+                let before = body.split(check).next().unwrap();
+                assert!(before.len() < body.len(), "{name} lost its check: {why}");
+                for use_of_session in [
+                    "from_value",
+                    "import_provider_session",
+                    "persist",
+                    "keyring",
+                ] {
+                    assert!(
+                        !before.contains(use_of_session),
+                        "{name} uses {use_of_session} before its check: {why}"
+                    );
+                }
+            }
         }
     }
     assert_eq!(handlers, 9);

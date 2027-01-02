@@ -325,23 +325,32 @@ impl SignIn {
         pairing_code: &str,
         value: Value,
     ) -> Result<Captured, String> {
-        take_handoff_pairing(&self.pairing, pairing_code)?;
-        let session: YoutubeSession = serde_json::from_value(value)
-            .map_err(|_| "YouTube session handoff is malformed".to_owned())?;
-        valid_youtube_session(&session)?;
-        let page_context = session.page_context_captured.then(|| {
-            serde_json::json!({
-                "visitorData": session.visitor_data,
-                "dataSyncId": session.data_sync_id,
-                "authUser": session.auth_user,
-            })
-            .to_string()
-        });
-        Ok(Captured {
-            cookie_header: session.cookie_header.clone(),
-            page_context,
-        })
+        handed_over(&self.pairing, pairing_code, value)
     }
+}
+
+/// The code is checked and used up before the session is looked at.
+fn handed_over(
+    pairing: &Mutex<Option<YoutubeHandoffPairing>>,
+    pairing_code: &str,
+    value: Value,
+) -> Result<Captured, String> {
+    take_handoff_pairing(pairing, pairing_code)?;
+    let session: YoutubeSession = serde_json::from_value(value)
+        .map_err(|_| "YouTube session handoff is malformed".to_owned())?;
+    valid_youtube_session(&session)?;
+    let page_context = session.page_context_captured.then(|| {
+        serde_json::json!({
+            "visitorData": session.visitor_data,
+            "dataSyncId": session.data_sync_id,
+            "authUser": session.auth_user,
+        })
+        .to_string()
+    });
+    Ok(Captured {
+        cookie_header: session.cookie_header.clone(),
+        page_context,
+    })
 }
 
 #[cfg(test)]
@@ -383,5 +392,35 @@ mod tests {
         check.show(session(), channel("a"));
         assert!(check.confirmed(&channel("b")).is_err());
         assert!(check.waiting().is_none());
+    }
+
+    /// The window sends nothing to the player unless this answers with a session.
+    #[test]
+    fn a_wrong_expired_or_used_code_hands_nothing_over() {
+        let value = serde_json::json!({
+            "origin": "https://music.youtube.com",
+            "cookieHeader": "__Secure-1PAPISID=fake-value-123456",
+            "accountId": "UC12345678901234567890",
+            "displayName": "Fixture",
+            "clientName": "WEB_REMIX",
+            "clientVersion": "1.0",
+            "apiKey": "",
+            "visitorData": "",
+            "authUser": "0",
+            "hl": "en",
+            "gl": "US",
+        });
+        let (made, code) = new_handoff_pairing("http://127.0.0.1:4100/").unwrap();
+        let pairing = Mutex::new(Some(made.clone()));
+        let wrong = format!("4100-{}", "0".repeat(32));
+        assert!(handed_over(&pairing, &wrong, value.clone()).is_err());
+        assert!(handed_over(&pairing, &code.code, value.clone()).is_ok());
+        assert!(handed_over(&pairing, &code.code, value.clone()).is_err());
+        let expired = Mutex::new(Some(YoutubeHandoffPairing {
+            expires_at: Instant::now(),
+            ..made
+        }));
+        assert!(handed_over(&expired, &code.code, value).is_err());
+        assert!(expired.lock().unwrap().is_none());
     }
 }

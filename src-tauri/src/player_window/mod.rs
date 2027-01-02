@@ -379,8 +379,11 @@ pub(crate) fn run(context: tauri::Context) {
             // The player names pictures by their file; the page may read that folder alone.
             let pictures = player.profile.join("artwork");
             std::fs::create_dir_all(&pictures)?;
-            app.asset_protocol_scope()
-                .allow_directory(&pictures, true)?;
+            // One grant for the flat folder, and none if something else stands in its place.
+            if std::fs::symlink_metadata(&pictures)?.is_dir() {
+                app.asset_protocol_scope()
+                    .allow_directory(&pictures, false)?;
+            }
             app.manage(crate::remote_mode::RemoteMode::new(player.profile.clone()));
             let drops = Arc::new(crate::import_drop::ImportDropRegistry::default());
             app.manage(drops.clone());
