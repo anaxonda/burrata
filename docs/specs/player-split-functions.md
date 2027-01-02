@@ -652,3 +652,55 @@ Shared files that every group appends to: `commands.json`, the golden fixture (r
 6. **Guard**: every SAME and ADAPTED row needs a case or a written reason ("needs network", "needs a sign-in"); the test reads this file and `--check` runs with it. A mock window command test covers the ADAPTED commands whose body does more than one call.
 
 Limit: commands whose app body does not go through a service function cannot be compared until their group moves it there; moving is therefore part of each group's definition of done. Network, sign-in and system items need real-system checks (Windows and macOS runners).
+
+## Group C: what stays in the window, and what it needs from the player
+
+Sign-in and confirm windows, YouTube pairing, the Monochrome check and the browser
+companion stay native in the window process (they need a person and a window; the
+companion and Monochrome only work while it is open; with it closed the companion
+says "Open Burrata"). That process then has no store, playback, settings or
+keyring of its own. Only the player writes the keyring. Lines are under
+`src-tauri/src/` at `a9bd1b8c1`. In single-program mode the same calls go through
+one small trait with the in-process implementation.
+
+| Access today | Where | In the separate player |
+| --- | --- | --- |
+| Sign-in: keyring write (Spotify cookie per account, YouTube session) and read-back | managed_provider_session.rs:485-540 | Window captures, calls `import_provider_session` (existing), keeps nothing; player verifies and writes |
+| Keyring read for playback, legacy key migration, sync export/import | managed_provider_session.rs:421-470, 586-680 | Player only (keeper, device sync); not in the window |
+| Keyring delete on sign-out and reset | managed_provider_session.rs:3290-3305 | Player (`stop_managed_provider_session`, factory reset) |
+| `managed-provider-session/session.json` (accounts, opt-ins) | managed_provider_session.rs:3307-3342, record_account 3237 | Player writes (same file since a9bd1b8c1); window reads status by tool |
+| Playback caches invalidated on account change (acquisition, previews, native sources) | lib.rs:4518-4537, 4569-4589; managed_provider_session.rs:3229 | Inside the player after import/stop; window does nothing |
+| Confirm account, restore remote playlist connection | lib.rs:4657-4684 | `confirm_managed_provider_account` (existing, player) after the import |
+| YouTube handoff code and session from the extension | managed_provider_session.rs:541, 687; browser_bridge.rs:950-987 | Window keeps code and check; the accepted session goes to `import_provider_session` |
+| Monochrome check: proof and session held in memory, events | monochrome_check.rs:103-175; lib.rs:10450-10465 | Window only. The player has no Monochrome playback: silently the next source |
+| Companion: import preview and apply | browser_bridge.rs:654, 717 | Player commands (window tools over collection_imports) |
+| Companion: chart import | browser_bridge.rs:726 | Player command |
+| Companion: list target playlists | browser_bridge.rs:753 | `list_collections` |
+| Companion: add one track to a playlist (write lock, editable copy, favorites) | browser_bridge.rs:828-850 | One player command doing all four steps |
+| Companion: import status events, main window | browser_bridge.rs:551, 580, 656, 731, 839, 923-940, 1100 | Window's own events; the player announces library changes itself |
+| Companion: provider operations for remote playlists (the player asks, the extension answers) | browser_bridge.rs:359, 607; lib.rs:10589 | Not available in the player: native sign-in transport only |
+| `request_browser_import`, `get_browser_status` | lib.rs:4509, 4695 | Window native (the bridge is there) |
+| Browser host registration (manifest files) | lib.rs:589-596 | Window native, no player data |
+| Library and download server link: files in the profile, token in keyring, reads settings, stops playback | remote_mode.rs:82, 143, 291, 353, 530, 616 | Move to service code as player commands (no window needed) |
+
+Companion commands in the player: `preview_browser_snapshot` and
+`apply_collection_import` (existing), `import_browser_snapshot` and
+`add_browser_track_to_playlist` (window only). The bridge calls them through
+`CompanionLibrary` (the store itself in single-program mode; the window supplies
+its own).
+
+| Functions lost in split mode | State |
+| --- | --- |
+| Monochrome and the browser companion need an open window | Agreed |
+| Remote playlist operations through the extension | Player asks the window (`companion.providerOperation`, claude-69-split-c-remote); the window must answer it |
+| Library and download server linking, linked downloads | Moved to service code (claude-69-split-c-remote) |
+
+Left for whoever wires the window:
+
+- On `window-app-request` of kind `companion.providerOperation`, call
+  `provider_operation(provider, operation, args)` on the app's
+  `ManagedProviderSession` and answer with `window_reply`.
+- Give the browser bridge a `CompanionLibrary` that calls the four tools.
+- Hand a finished sign-in to `import_provider_session` and keep nothing: the
+  player alone writes the keyring.
+- Without a window the companion's native host answers "Open Burrata".

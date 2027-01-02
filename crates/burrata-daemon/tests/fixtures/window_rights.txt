@@ -16,6 +16,7 @@ x...xxxxxxx.. accept_enrichment_suggestion
 ............. ack_backup_frontend_preferences
 ............. ack_backup_playback_restore
 ............. ack_factory_reset
+............. add_browser_track_to_playlist
 x...xxxxxxx.. add_custom_radio_station
 x.....xxxxx.. add_directory_root
 x.....xxxxx.. add_managed_slskd_share
@@ -260,6 +261,7 @@ xxxxxxxxxxx.. get_youtube_transcript
 x.....xxxxx.. give_guest_lasting_access
 x...xxxxxxx.. identify_playing_track
 xxxxxxxxxxx.. identify_radio_station
+............. import_browser_snapshot
 ............. import_local_file
 x.....xxxxx.. import_local_playlist
 x.....xxxxx.. import_onetagger_discogs

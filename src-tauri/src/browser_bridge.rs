@@ -9,6 +9,7 @@ use axum::{
     routing::post,
     Json, Router,
 };
+use burrata_service::collection_imports::CompanionLibrary;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -184,7 +185,7 @@ struct BridgeState {
 }
 pub struct BrowserBridge {
     app: tauri::AppHandle,
-    store: Arc<Store>,
+    store: Arc<dyn CompanionLibrary>,
     token: String,
     url: String,
     discovery: PathBuf,
@@ -651,7 +652,7 @@ async fn import_route(
     b.seen();
     let r = match r {
         NativeRequest::ApplyImportPreview { preview_id } => {
-            return match crate::collection_imports::apply(&b.store, &preview_id) {
+            return match b.store.apply(&preview_id) {
                 Ok(result) => {
                     let _ = b.app.emit("browser-imported", &result);
                     (StatusCode::OK, Json(json!({"ok":true,"result":result})))
@@ -714,16 +715,12 @@ async fn import_route(
         }
     }
     if preview {
-        return match crate::collection_imports::preview(&b.store, snapshot) {
+        return match b.store.preview(snapshot) {
             Ok(result) => (StatusCode::OK, Json(json!({"ok":true,"result":result}))),
             Err(message) => (StatusCode::BAD_REQUEST, error(message)),
         };
     }
-    let chart = match validate_snapshot(&snapshot) {
-        Ok(c) => c,
-        Err(e) => return (StatusCode::BAD_REQUEST, error(e)),
-    };
-    match b.store.import_browser_chart(&chart, &snapshot) {
+    match b.store.import_snapshot(&snapshot) {
         Ok(result) => {
             if let Some(id) = request_id {
                 b.inner.lock().unwrap().active.remove(&id);
@@ -750,12 +747,10 @@ async fn target_collections_route(
         );
     }
     b.seen();
-    match b.store.list_collections() {
+    match b.store.target_playlists() {
         Ok(collections) => (
             StatusCode::OK,
-            Json(
-                json!({"ok":true,"collections":collections.into_iter().filter(|collection| collection.id != crate::storage::DOWNLOADS_COLLECTION_ID).collect::<Vec<_>>()}),
-            ),
+            Json(json!({"ok":true,"collections":collections})),
         ),
         Err(message) => (StatusCode::BAD_REQUEST, error(message)),
     }
@@ -824,35 +819,13 @@ async fn append_track_to_collection_route(
             error("Selected track was not imported"),
         );
     };
-    let added = (|| -> Result<String, String> {
-        let _library_write = b.store.try_library_write()?;
-        let target_id = crate::playlist_sync::ensure_editable_collection(&b.store, &collection_id)?;
-        b.store
-            .add_to_collection(&target_id, std::slice::from_ref(track))?;
-        crate::playlist_preferences::resync_favorite_flags_after_collection_change(
-            &b.store, &target_id,
-        )?;
-        Ok(target_id)
-    })();
-    match added {
-        Ok(target_id) => {
+    match b.store.append_track(&collection_id, track) {
+        Ok(result) => {
             let _ = b.app.emit(
                 "automation-library-changed",
                 json!({"at":chrono::Utc::now().to_rfc3339()}),
             );
-            let collection_name = b
-                .store
-                .list_collections()
-                .ok()
-                .and_then(|collections| collections.into_iter().find(|item| item.id == target_id))
-                .map(|collection| collection.name)
-                .unwrap_or_else(|| "playlist".into());
-            (
-                StatusCode::OK,
-                Json(
-                    json!({"ok":true,"result":{"collectionId":target_id,"collectionName":collection_name,"trackTitle":track.title,"artist":track.artist}}),
-                ),
-            )
+            (StatusCode::OK, Json(json!({"ok":true,"result":result})))
         }
         Err(message) => (StatusCode::BAD_REQUEST, error(message)),
     }

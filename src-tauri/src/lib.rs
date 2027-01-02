@@ -4900,8 +4900,7 @@ fn import_browser_snapshot(
     state: State<'_, AppState>,
     snapshot: browser_bridge::BrowserSnapshot,
 ) -> Result<browser_bridge::BrowserImportResult> {
-    let chart = browser_bridge::validate_snapshot(&snapshot)?;
-    let result = state.store.import_browser_chart(&chart, &snapshot)?;
+    let result = collection_imports::import_snapshot(&state.store, &snapshot)?;
     let _ = app.emit("browser-imported", &result);
     Ok(result)
 }
