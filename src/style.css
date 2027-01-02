@@ -3196,6 +3196,13 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 .app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) :is(.provider-logo, .radio-station-map .map-viewport) {
   filter: grayscale(1);
 }
+/* Logos keep their own colours. Where one would vanish into the page it sits on a neutral dark disc: every logo on
+   Rave's coloured papers, Beatport's mint and white on any light page, Discogs' yellow on Lemon. */
+.app-shell[data-theme="rave"] .provider-logo,
+.app-shell.light .provider-logo.logo-beatport,
+.app-shell[data-print-palette="lemon"] .provider-logo.logo-discogs {
+  box-sizing: border-box; padding: calc(var(--provider-logo-size) * .14); border-radius: 50%; background: #111111;
+}
 .app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) .notice.error {
   border-color: var(--line);
   border-inline-start: 4px solid var(--danger);
