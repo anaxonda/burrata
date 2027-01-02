@@ -3880,7 +3880,7 @@ impl SortAvailabilityBackfill {
 
             // Each transaction releases the Store lock before yielding, so
             // interactive reads and playback setup get a chance between batches.
-            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
         }
     }
 }
