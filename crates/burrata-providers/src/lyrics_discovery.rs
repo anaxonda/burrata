@@ -45,6 +45,12 @@ pub struct Document {
     pub candidates: Vec<Candidate>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selection_notice: Option<String>,
+    /// Shazam or AI matching can still be tried for this song.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
+    /// The person may ask Shazam to name this song.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_identify: bool,
 }
 struct Entry {
     inserted: Instant,
@@ -209,6 +215,8 @@ pub fn remembered(
             .as_str()
             .filter(|t| Store::valid_pasted_lyrics(t))?;
         return Some(Document {
+            more: false,
+            can_identify: false,
             document: lyrics::pasted(text),
             pasted_text: Some(text.to_owned()),
             scope_id: pasted_scope(&key, text),
@@ -273,9 +281,19 @@ fn plausible(requests: &[LyricsRequest], record: &ApiRecord) -> bool {
                 .synced_lyrics
                 .as_ref()
                 .is_some_and(|text| !text.trim().is_empty() && text.len() <= 65536))
-        && requests
-            .iter()
-            .any(|request| title_key(&request.track_name) == title_key(&record.track_name))
+        && requests.iter().any(|request| {
+            title_key(&request.track_name) == title_key(&record.track_name)
+                || crate::lyrics_forms::same_title(&request.track_name, &record.track_name)
+        })
+}
+/// The same title, sung by someone the song does not name.
+fn other_performer(requests: &[LyricsRequest], record: &ApiRecord) -> bool {
+    requests
+        .iter()
+        .any(|request| crate::lyrics_forms::same_title(&request.track_name, &record.track_name))
+        && !requests.iter().any(|request| {
+            crate::lyrics_forms::same_performer(&request.artist_name, &record.artist_name)
+        })
 }
 fn queries(requests: &[LyricsRequest]) -> Vec<(&'static str, String)> {
     let mut seen = HashSet::new();
@@ -289,12 +307,17 @@ fn queries(requests: &[LyricsRequest]) -> Vec<(&'static str, String)> {
                 result.push((field, title));
             }
         }
-        if let Some(token) = title_key(&request.track_name)
-            .split_whitespace()
-            .find(|word| word.chars().count() >= 5)
-        {
-            if seen.insert(("q", token.to_owned())) {
-                result.push(("q", token.to_owned()));
+        // Finds a title whose later words are joined or split differently; a short
+        // title is asked by its first long word.
+        let part = crate::lyrics_forms::leading_words(&request.track_name).or_else(|| {
+            title_key(&request.track_name)
+                .split_whitespace()
+                .find(|word| word.chars().count() >= 5)
+                .map(str::to_owned)
+        });
+        if let Some(part) = part {
+            if seen.insert(("q", crate::matching::normalize(&part))) {
+                result.push(("q", part));
             }
         }
     }
@@ -486,6 +509,11 @@ fn chosen_document(
         .iter()
         .find(|c| c.id == id)
         .ok_or("Choose a current lyric candidate")?;
+    let record_names = ApiRecord {
+        synced_lyrics: None,
+        plain_lyrics: None,
+        ..record.clone()
+    };
     let document = if candidate.automatic_match && !untimed {
         let chosen = LyricsRequest {
             track_name: record.track_name.clone(),
@@ -498,12 +526,16 @@ fn chosen_document(
         lyrics::untimed_record(request, record)
     };
     Ok(Document {
+        more: false,
+        can_identify: false,
         document,
         scope_id: page.scope_id.clone(),
         candidates: page.candidates.clone(),
         pasted_text: None,
         selection_notice: (!candidate.automatic_match).then(|| {
-            if candidate.plain_text_match {
+            if other_performer(std::slice::from_ref(request), &record_names) {
+                format!("Words from another recording: {}", candidate.artist_name)
+            } else if candidate.plain_text_match {
                 "Lyrics matched by song and performer. Timing is disabled for this version.".into()
             } else {
                 "You selected related lyrics. The exact performance is unverified; timing is disabled.".into()
@@ -637,13 +669,14 @@ async fn search_records(
                 automatic_match: automatic,
                 plain_text_match,
                 explanation: if automatic {
-                    "Recording metadata or verified artist alias matches"
+                    "Recording metadata or verified artist alias matches".into()
                 } else if plain_text_match {
-                    "Same song and performer; displayed without timing for this version"
+                    "Same song and performer; displayed without timing for this version".into()
+                } else if other_performer(&requests, record) {
+                    format!("Words from another recording: {}", record.artist_name)
                 } else {
-                    "Related lyrics; performance or artist credit requires your choice"
-                }
-                .into(),
+                    "Related lyrics; performance or artist credit requires your choice".into()
+                },
                 source_url: format!("https://lrclib.net/api/get/{id}"),
             }
         })
@@ -685,6 +718,57 @@ async fn search_records(
     };
     (page, records)
 }
+/// Words found by a later step are what every lyrics tool sees for this song.
+pub(crate) fn keep_shown(document: &Document) {
+    if let Ok(mut entries) = cache().lock() {
+        let entry = kept_entry(&mut entries, &document.scope_id, &document.candidates);
+        entry.selected = Some(document.clone());
+    }
+}
+
+/// A later step's find that only the person may choose.
+pub(crate) fn keep_offered(document: &mut Document, candidate: Candidate, record: ApiRecord) {
+    document.candidates.retain(|old| old.id != candidate.id);
+    document.candidates.insert(0, candidate.clone());
+    if let Ok(mut entries) = cache().lock() {
+        let entry = kept_entry(&mut entries, &document.scope_id, &document.candidates);
+        entry.records.insert(candidate.id, record);
+        entry.page.candidates = document.candidates.clone();
+        entry.page.status = "ok".into();
+    }
+}
+
+fn kept_entry<'a>(
+    entries: &'a mut HashMap<String, Entry>,
+    key: &str,
+    candidates: &[Candidate],
+) -> &'a mut Entry {
+    prune_entries(entries, key);
+    entries.entry(key.to_owned()).or_insert_with(|| Entry {
+        inserted: Instant::now(),
+        page: Page {
+            scope_id: key.to_owned(),
+            status: "ok".into(),
+            candidates: candidates.to_vec(),
+        },
+        records: HashMap::new(),
+        selected: None,
+    })
+}
+
+/// The records behind the choices on this song's page.
+pub(crate) fn kept_records(key: &str) -> Vec<ApiRecord> {
+    cache()
+        .lock()
+        .ok()
+        .and_then(|entries| {
+            entries
+                .get(key)
+                .map(|entry| entry.records.values().cloned().collect())
+        })
+        .unwrap_or_default()
+}
+
 fn choose(
     snapshot: &Value,
     visible: Option<LyricsRequestInput>,
@@ -780,6 +864,8 @@ pub async fn current(
         "synced" | "unsynced" | "instrumental"
     ) {
         return Document {
+            more: false,
+            can_identify: false,
             pasted_text: None,
             selection_notice: (primary.status == "unsynced"
                 && primary
@@ -811,6 +897,8 @@ pub async fn current(
     }
     if let Some(found) = last_source(snapshot, visible, &primary).await {
         return Document {
+            more: false,
+            can_identify: false,
             pasted_text: None,
             selection_notice: (found.status == "unsynced"
                 && found
@@ -826,6 +914,8 @@ pub async fn current(
         };
     }
     Document {
+        more: false,
+        can_identify: false,
         document: primary,
         scope_id: key,
         candidates: page.candidates,
@@ -1390,5 +1480,50 @@ mod tests {
             .zip(&result.lines)
             .any(|(a, b)| a.text != b.text));
         eprintln!("Reported Self-Immolate: {count} lines translated to French; IDs and blank paragraphs preserved; provider {}",result.provider);
+    }
+
+    #[test]
+    fn another_performers_words_are_a_labelled_choice_without_times() {
+        let request = LyricsRequest {
+            track_name: "Hälsa dem därhemma".into(),
+            artist_name: "Lapp-Lisa".into(),
+            album_name: None,
+            duration_seconds: 184.0,
+        };
+        let record = ApiRecord {
+            track_name: "Hälsa dem där hemma".into(),
+            artist_name: "Göingeflickorna".into(),
+            album_name: None,
+            duration: 139.0,
+            instrumental: false,
+            synced_lyrics: Some("[00:01.00]Line".into()),
+            plain_lyrics: Some("Line".into()),
+        };
+        assert!(plausible(std::slice::from_ref(&request), &record));
+        assert!(queries(std::slice::from_ref(&request)).contains(&("q", "Hälsa dem".to_owned())));
+        assert!(!lyrics::record_matches(&request, &record));
+        assert!(!lyrics::plain_text_record_matches(&request, &record));
+        let page = Page {
+            scope_id: "scope".into(),
+            status: "ok".into(),
+            candidates: vec![Candidate {
+                id: "1".into(),
+                track_name: record.track_name.clone(),
+                artist_name: record.artist_name.clone(),
+                album_name: None,
+                duration_seconds: record.duration,
+                has_synced: true,
+                automatic_match: false,
+                plain_text_match: false,
+                explanation: String::new(),
+                source_url: String::new(),
+            }],
+        };
+        let chosen = chosen_document(&request, &page, "1", record, false).unwrap();
+        assert_eq!(chosen.document.status, "unsynced");
+        assert_eq!(
+            chosen.selection_notice.as_deref(),
+            Some("Words from another recording: Göingeflickorna")
+        );
     }
 }

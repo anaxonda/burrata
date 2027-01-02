@@ -535,6 +535,12 @@ impl Store {
         tx.commit().map_err(err)
     }
 
+    /// One of today's AI questions about lyrics. False when they are used up.
+    pub fn spend_lyrics_match(&self, maximum: u32) -> Result<bool> {
+        let conn = self.lock_connection()?;
+        Self::debit_ai_request(&conn, "lyrics-match", maximum)
+    }
+
     fn debit_ai_request(conn: &rusqlite::Connection, task: &str, maximum: u32) -> Result<bool> {
         let now = chrono::Utc::now();
         let day = format!("{task} {}", now.format("%Y-%m-%d"));

@@ -1330,3 +1330,44 @@ it("keeps a pasted draft through a delayed duration but closes it for another re
   await settle();
   expect(target.querySelector("textarea")).toBeNull();
 });
+
+describe("further lyric steps", () => {
+  const missing: CurrentTrackLyrics = { status: "notFound", provider: "lrclib" };
+  const found: CurrentTrackLyrics = { status: "unsynced", provider: "lrclib", plainLyrics: "Synthetic words" };
+  function open(answers: CurrentTrackLyrics[]) {
+    const target = document.createElement("div"); document.body.append(target);
+    const loadLyrics = vi.fn(async (_search?: string) => answers.shift()!);
+    const instance = mount(LyricsPanel, { target, context: timingContext(target), props: { track, absolutePosition: 0, loadLyrics, inlineRequested: true } as never });
+    destroy = () => unmount(instance);
+    return { target, loadLyrics };
+  }
+  const identify = (target: HTMLElement) => [...target.querySelectorAll("button")].filter(b => b.textContent === "Identify with Shazam");
+
+  it("asks once more when there is more to try, and shows what it finds", async () => {
+    const { target, loadLyrics } = open([{ ...missing, more: true }, found]);
+    await settle();
+    expect(loadLyrics.mock.calls.map(call => call[0])).toEqual([undefined, "further"]);
+    expect(target.textContent).toContain("Synthetic words");
+  });
+
+  it("asks nothing more and hints at nothing otherwise", async () => {
+    const { target, loadLyrics } = open([missing]);
+    await settle();
+    expect(loadLyrics).toHaveBeenCalledOnce();
+    expect(identify(target)).toHaveLength(0);
+    expect(target.textContent).not.toMatch(/Shazam|AI/);
+  });
+
+  it("offers Shazam and listens only when asked", async () => {
+    const { target, loadLyrics } = open([{ ...missing, canIdentify: true }, found]);
+    await settle();
+    expect(loadLyrics).toHaveBeenCalledOnce();
+    expect(identify(target)).toHaveLength(1);
+    expect(identify(target)[0].closest(".lyrics-menu")).not.toBeNull();
+    identify(target)[0].click();
+    await settle();
+    expect(loadLyrics.mock.calls[1][0]).toBe("shazam");
+    expect(target.textContent).toContain("Synthetic words");
+    expect(identify(target)).toHaveLength(0);
+  });
+});
