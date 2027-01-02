@@ -7352,7 +7352,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!otherVersionPlaying || !track || remoteParty || capabilities().guest) return undefined;
     return () => void openRegularYouTubeSearch(youtubeSearchText(track.title, track.artist, track.version));
   });
-  const alternativePlayingArtist = $derived(activeRecordingMatch?.resolvedRecording.artist
+  // Another version is by the requested artist, by definition.
+  const alternativePlayingArtist = $derived((otherVersionPlaying ? playingTrack?.artist : null)
+    || activeRecordingMatch?.resolvedRecording.artist
     || (activeRecordingMatch?.assessment.dimensions?.artists === "agree" ? playingTrack?.artist : null)
     || "Alternative performer");
   const identifiedPlayingChapter = $derived(playingTrack && !playingTrack.playbackRange && playingCandidate && nativeCanonicalChapter ? identifiedChapterTrack(playingTrack,playingCandidate,nativeCanonicalChapter) : null);
@@ -15689,7 +15691,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <SettingChoice id="recording-matching" label="Recording match level" value={settings.matchingLevel === "flexible" ? "flexible" : "balanced"} options={[{value:"balanced",label:"Strict"},{value:"flexible",label:"Flexible"}]} onchange={(value) => { settings.matchingLevel = value as "balanced" | "flexible"; void saveSettingsFields(["matchingLevel"], "Recording matching saved."); }} />
           </SettingRow>
           <SettingRow label="If the exact recording isn't found" hint="For playing only. Downloads always keep to the exact recording." infoLabel="About other versions" info="Another version is the same song by the same artist: live, another year or take, or a re-recording. Never a cover, remix or excerpt. Burrata says when it plays one.">
-            <SettingChoice id="other-version" label="If the exact recording isn't found" value={settings.ifExactRecordingNotFound === "offer" ? "offer" : "play"} options={[{value:"play",label:"Play another version by the same artist"},{value:"offer",label:"Offer it"}]} onchange={(value) => { settings.ifExactRecordingNotFound = value as "play" | "offer"; void saveSettingsFields(["ifExactRecordingNotFound"], "Saved."); }} />
+            <SettingChoice id="other-version" wrapValue label="If the exact recording isn't found" value={settings.ifExactRecordingNotFound === "offer" ? "offer" : "play"} options={[{value:"play",label:"Play another version by the same artist"},{value:"offer",label:"Offer it"}]} onchange={(value) => { settings.ifExactRecordingNotFound = value as "play" | "offer"; void saveSettingsFields(["ifExactRecordingNotFound"], "Saved."); }} />
           </SettingRow>
           <AiMatchingSettings issue={hostTools ? matchingIssue : ""} value={settings.aiMatching} startTimeoutSeconds={playbackStartupTimeoutSeconds()} connected={contextLookupConfigured} onchange={(value) => { matchingIssue = ""; settings.aiMatching = value; void saveSettingsFields(["aiMatching"], "AI matching saved."); }} onConnect={() => void openSettingsCategory("connections", "ai-connection")} />
         </SettingsDisclosure>
