@@ -88,8 +88,10 @@
   .server-downloads-filter { display: flex; align-items: center; gap: 10px; padding: 6px 0; }
   .server-download-rows { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
   .server-download-status { display: block; font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .server-download-status[data-status="failed"], .server-download-status[data-status="missing"] { color: #d14; }
-  .server-download-status[data-status="done"] { color: #2e9e5b; }
+  .server-download-status[data-status="failed"], .server-download-status[data-status="missing"] { color: var(--danger); }
+  .server-download-status[data-status="failed"]::before, .server-download-status[data-status="missing"]::before { content: "✕ "; }
+  .server-download-status[data-status="done"] { color: var(--success); }
+  .server-download-status[data-status="done"]::before { content: "✓ "; }
   .server-downloads-note { color: var(--muted); font-size: 12px; margin: 0; }
   progress { width: 100%; height: 5px; }
 </style>

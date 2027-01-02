@@ -16,10 +16,12 @@
     "Noto Sans Arabic",
     "Noto Naskh Arabic",
     sans-serif;
-  color: #e5ebe7;
-  background: #101412;
+  color: #eaf1ed;
+  background: #0e1311;
   font-synthesis: none;
   font-weight: 400;
+  /* Times and counts line up and don't jitter. */
+  font-variant-numeric: tabular-nums;
 }
 * {
   box-sizing: border-box;
@@ -43,7 +45,7 @@ textarea {
 }
 input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]),
 select,
-textarea { border-radius: var(--button-radius, 8px); }
+textarea { border-radius: var(--preset-corner, var(--button-radius, 8px)); }
 button,
 input,
 select,
@@ -70,7 +72,7 @@ button {
   color: var(--text);
   background: var(--button-fill, var(--raised));
   border: 1px solid var(--button-edge, var(--line));
-  border-radius: var(--button-radius, 8px);
+  border-radius: var(--preset-corner, var(--button-radius, 8px));
   padding: 0 12px;
   box-sizing: border-box;
   font-size: 12px;
@@ -95,8 +97,8 @@ select,
 textarea {
   color: var(--text);
   background: var(--base);
-  border: 1px solid var(--line);
-  border-radius: 6px;
+  border: 1px solid var(--edge, var(--line));
+  border-radius: var(--preset-corner, 6px);
   padding: 9px 11px;
   font-size: 12px;
   outline: none;
@@ -128,7 +130,7 @@ html[data-input="pointer"] :is(button, summary, a, [tabindex], [role="button"], 
   left: 8px;
   transform: translateY(calc(-100% - 16px));
   padding: 10px 14px;
-  border-radius: var(--button-radius);
+  border-radius: var(--preset-corner, var(--button-radius));
   background: var(--surface);
   color: var(--text);
 }
@@ -144,32 +146,33 @@ html[data-input="pointer"] :is(button, summary, a, [tabindex], [role="button"], 
   --button-min-height: var(--btn-height);
   --button-radius: 8px;
   --button-round: 999px;
-  --button-fill: color-mix(in srgb, var(--raised) 88%, var(--text));
-  --button-edge: transparent;
-  --button-hover: color-mix(in srgb, var(--raised) 82%, var(--accent));
-  --button-down: color-mix(in srgb, var(--surface) 90%, var(--accent));
+  /* Colour washed out of cover art behind Now Playing and headers: full in Dark and Light (lib/print-theme.ts coverWash). */
+  --wash: 1;
+  /* Colour roles. Every theme block below sets the same token names; what is derived from them is written once here.
+     Colour values: the approved theme set of 1 January 2027 (theme-contrast.test.ts checks them). */
+  --button-fill: var(--raised);
+  --button-edge: var(--edge);
+  --button-hover: color-mix(in srgb, var(--raised) 86%, var(--accent));
+  --button-down: var(--surface);
   --panel: var(--surface);
   --surface-2: var(--raised);
   --input: var(--base);
   --border: var(--line);
-  --warning: #eac17b;
-  --success: #83c99f;
-  --base: #101412;
-  --surface: #191e1b;
-  --context-menu-surface: #242424;
-  --context-menu-hover: #343434;
-  --context-menu-border: #ffffff18;
-  --context-menu-text: #eeeeee;
-  --context-menu-muted: #a7a7a7;
-  --context-menu-primary: #30352d;
-  --raised: #202723;
-  --line: #2c352f;
-  --text: #e5ebe7;
-  --muted: #94a399;
-  --accent: #b8ec8c;
-  /* Text and icons on an accent background: always this, never --text or --base. */
-  --accent-ink: #10140f;
-  --danger: #f08a78;
+  --context-menu-surface: var(--surface);
+  --context-menu-hover: var(--raised);
+  --context-menu-primary: var(--raised);
+  --context-menu-border: var(--edge);
+  --context-menu-text: var(--text);
+  --context-menu-muted: var(--muted);
+  --row-current-bg: color-mix(in srgb, var(--accent) 12%, transparent);
+  --row-selected-bg: color-mix(in srgb, var(--accent) 20%, transparent);
+  --row-selected-bar: inset 3px 0 var(--accent);
+  --base: #0e1311; --surface: #171e1a; --raised: #222b26; --line: #313c35; --edge: #708477;
+  --text: #eaf1ed; --muted: #a9b9af; --accent: #b8ec8c; --accent-ink: #10140f;
+  --success: #63d3b4; --warning: #f2c46d; --danger: #ff9d8e; --info: #8fc4ff; --heart: #ff8fa8; --party: #e091f2; --note: #f2c46d;
+  --cat-1: #63d3b4; --cat-2: #f2c46d; --cat-3: #ff8fa8; --cat-4: #8fc4ff; --cat-5: #c7a6ff; --cat-6: #ff9d6e;
+  --map-water: #13222a; --map-land: #38594a; --map-coast: #5f8372; --map-pin: var(--k-radio); --map-pin-ink: var(--map-water); --map-pin-edge: var(--text);
+  --k-tracks: #76b2fd; --k-albums: #9281e1; --k-artists: #feab65; --k-playlists: #bbeefe; --k-liked: #f9666e; --k-radio: #e262af; --k-history: #b1c4ce;
   color-scheme: dark;
   display: grid;
   grid-template-columns: 184px 1fr;
@@ -182,70 +185,44 @@ html[data-input="pointer"] :is(button, summary, a, [tabindex], [role="button"], 
   color: var(--text);
 }
 .app-shell.light {
-  --button-fill: color-mix(in srgb, var(--surface) 65%, var(--raised));
-  --base: #f6f8f4;
-  --surface: #fff;
-  --context-menu-surface: #fff;
-  --context-menu-hover: #edf0eb;
-  --context-menu-border: #d9ded6;
-  --context-menu-text: #233229;
-  --context-menu-muted: #667063;
-  --context-menu-primary: #edf4e7;
-  --warning: #805512;
-  --success: #306b47;
-  --raised: #eaf0e6;
-  --line: #d9e0d5;
-  --text: #233229;
-  --muted: #617265;
-  --accent: #42792e;
-  --accent-ink: #ffffff;
-  --danger: #a62c29;
-  /* Default buttons keep a visible edge on white and off-white (ghost-looking Clear filters, Done, Permissions, back/forward). */
-  --button-edge: #98a993;
+  --base: #f2f5ef; --surface: #ffffff; --raised: #e7ede2; --line: #d3dbcd; --edge: #6f826b;
+  --text: #1b2a20; --muted: #4a5a4f; --accent: #356c20; --accent-ink: #ffffff;
+  --success: #0b6652; --warning: #734900; --danger: #a52822; --info: #1b5a94; --heart: #b4234f; --party: #8b2f9e; --note: #8a5a00;
+  --cat-1: #0b6652; --cat-2: #8a5a00; --cat-3: #b4234f; --cat-4: #1b5a94; --cat-5: #6b44b5; --cat-6: #a1480f;
+  --map-water: #d6e6e8; --map-land: #a9c49a; --map-coast: #6f8f68; --map-pin: var(--k-radio); --map-pin-ink: var(--map-water); --map-pin-edge: var(--map-pin);
+  --k-tracks: #214092; --k-albums: #6d5cbf; --k-artists: #a75606; --k-playlists: #065256; --k-liked: #5c010f; --k-radio: #480048; --k-history: #60727b;
   color-scheme: light;
 }
 /* Print is a device-local light palette with a shared surface and control corner. */
 .app-shell[data-print-palette] {
   --preset-corner: var(--button-radius);
+  --wash: .45;
   --preset-player-art-shadow: none;
   --preset-focus: inset 0 0 0 2px var(--accent);
-  --text: #201924;
-  --muted: #524358;
-  --accent-ink: #fff;
-  --danger: #92252f;
-  --warning: #64450f;
-  --success: #205537;
-  --context-menu-surface: var(--surface);
-  --context-menu-hover: var(--raised);
-  --context-menu-primary: var(--raised);
-  --context-menu-border: var(--line);
-  --context-menu-text: var(--text);
-  --context-menu-muted: var(--muted);
-  --button-edge: var(--line);
-  --button-fill: var(--surface);
-  --button-hover: var(--raised);
-  --button-down: var(--base);
 }
 .app-shell[data-print-palette="lemon"] {
-  --base: #fff2ad;
-  --surface: #fff9d9;
-  --raised: #f5df80;
-  --line: #827146;
-  --accent: #442962;
+  --base: #fff2ad; --surface: #fff9d9; --raised: #f8e794; --line: #dcc970; --edge: #827146;
+  --text: #241433; --muted: #54405f; --accent: #4a2470; --accent-ink: #ffffff;
+  --success: #1c5233; --warning: #5f420c; --danger: #8c2029; --info: #23466f; --heart: #a31d52; --party: #7a2a8c; --note: #6d4a00;
+  --cat-1: #1c5233; --cat-2: #6d4a00; --cat-3: #a31d52; --cat-4: #23466f; --cat-5: #5a3596; --cat-6: #8a3d0a;
+  --map-water: #f0f8ff; --map-land: #d9c66a; --map-coast: #827146; --map-pin: var(--k-radio); --map-pin-ink: var(--map-water); --map-pin-edge: var(--map-pin);
+  --k-tracks: #493fa6; --k-albums: #470672; --k-artists: #ad4216; --k-playlists: #007974; --k-liked: #8a001b; --k-radio: #4e0031; --k-history: #45455a;
 }
 .app-shell[data-print-palette="rose"] {
-  --base: #ffdce6;
-  --surface: #fff0f4;
-  --raised: #f8bbcd;
-  --line: #865066;
-  --accent: #783048;
+  --base: #ffdce6; --surface: #fff0f4; --raised: #fac6d5; --line: #e3a5b8; --edge: #8a536a;
+  --text: #2e0f1f; --muted: #5e3a4b; --accent: #8a1648; --accent-ink: #ffffff;
+  --success: #1a5031; --warning: #5c400b; --danger: #8c1d26; --info: #22446c; --heart: #a01747; --party: #732784; --note: #684600;
+  --cat-1: #1a5031; --cat-2: #684600; --cat-3: #a01747; --cat-4: #22446c; --cat-5: #56338f; --cat-6: #833908;
+  --map-water: #f4f8ff; --map-land: #e7a8bb; --map-coast: #8a536a; --map-pin: var(--k-radio); --map-pin-ink: var(--map-water); --map-pin-edge: var(--map-pin);
+  --k-tracks: #2863ab; --k-albums: #332492; --k-artists: #3c2200; --k-playlists: #086e55; --k-liked: #af2e06; --k-radio: #44004e; --k-history: #4a373f;
 }
 .app-shell[data-print-palette="blue"] {
-  --base: #d9edff;
-  --surface: #f0f8ff;
-  --raised: #bfddf6;
-  --line: #536c84;
-  --accent: #203d71;
+  --base: #d9edff; --surface: #f0f8ff; --raised: #c4e1f8; --line: #9dc0de; --edge: #4f6a83;
+  --text: #0f2140; --muted: #3a4a6b; --accent: #1d4a9e; --accent-ink: #ffffff;
+  --success: #175032; --warning: #5c400b; --danger: #8c1d26; --info: #1d4775; --heart: #a01747; --party: #732784; --note: #684600;
+  --cat-1: #175032; --cat-2: #684600; --cat-3: #a01747; --cat-4: #1d4775; --cat-5: #56338f; --cat-6: #833908;
+  --map-water: #f6fbff; --map-land: #a9c9e4; --map-coast: #4f6a83; --map-pin: var(--k-radio); --map-pin-ink: var(--map-water); --map-pin-edge: var(--map-pin);
+  --k-tracks: #5d34a4; --k-albums: #4f0367; --k-artists: #a54b0a; --k-playlists: #0a7463; --k-liked: #8b0106; --k-radio: #52001e; --k-history: #344b5b;
 }
 .app-shell[data-print-corners="sharp"] { --button-radius: 2px; }
 .app-shell[data-print-corners="soft"] { --button-radius: 5px; }
@@ -297,7 +274,7 @@ select optgroup {
   align-items: center;
   width: 30px;
   height: 32px;
-  border-radius: 11px 11px 11px 2px;
+  border-radius: var(--preset-corner, 11px) var(--preset-corner, 11px) var(--preset-corner, 11px) var(--preset-corner, 2px);
   background: var(--accent);
   color: var(--accent-ink);
   font-size: 28px;
@@ -417,7 +394,7 @@ h3 {
   background: var(--accent);
   border-color: transparent;
   color: var(--accent-ink);
-  border-radius: var(--button-radius);
+  border-radius: var(--preset-corner, var(--button-radius));
   padding-inline: 15px;
   font-weight: 650;
   box-shadow: inset 0 1px 0 #ffffff30, 0 1px 2px #0002;
@@ -523,7 +500,7 @@ h3 {
   padding: 11px 13px;
   background: var(--raised);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--preset-corner, 6px);
   font-size: 12px;
   display: flex;
   align-items: center;
@@ -574,7 +551,7 @@ h3 {
   pointer-events: auto;
   margin: 0;
   padding: 8px 10px 8px 14px;
-  border-radius: 10px;
+  border-radius: var(--preset-corner, 10px);
   box-shadow: 0 2px 4px #0002;
   line-height: 1.45;
   overflow-wrap: anywhere;
@@ -612,7 +589,7 @@ h3 {
 }
 /* The one inline notice (Notice.svelte): muted, single line, red when it is an error. */
 .notice { margin: .35rem 0; color: var(--muted); font-size: .85rem; line-height: 1.45; overflow-wrap: anywhere; }
-.notice.error { color: var(--text); margin: .5rem 0; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--line)); border-left-width: 3px; border-radius: 8px; background: color-mix(in srgb, var(--danger) 9%, var(--surface)); }
+.notice.error { color: var(--text); margin: .5rem 0; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--line)); border-left-width: 3px; border-radius: var(--preset-corner, 8px); background: color-mix(in srgb, var(--danger) 9%, var(--surface)); }
 .notice button { margin-left: .5rem; }
 .banner.notice {
   color: var(--accent);
@@ -807,7 +784,7 @@ tbody tr.rejected {
   align-items: center;
   justify-content: center;
   padding: 0;
-  border-radius: 7px;
+  border-radius: var(--preset-corner, 7px);
   font-size: 13px;
 }
 .row-actions input[type="checkbox"] {
@@ -867,7 +844,7 @@ tbody tr.rejected {
   padding: 3px 6px;
   background: var(--raised);
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: var(--preset-corner, 4px);
   font-size: 9px;
   color: var(--muted);
   margin: 3px 0;
@@ -886,7 +863,7 @@ tbody tr.rejected {
   width: 100%;
   aspect-ratio: 1;
   object-fit: cover;
-  border-radius: 8px;
+  border-radius: var(--preset-corner, 8px);
   margin-bottom: 18px;
   background: var(--raised);
 }
@@ -950,7 +927,7 @@ tbody tr.rejected {
 }
 .candidate {
   border: 1px solid var(--line);
-  border-radius: 7px;
+  border-radius: var(--preset-corner, 7px);
   padding: 12px;
   margin-top: 12px;
 }
@@ -1018,7 +995,7 @@ tbody tr.rejected {
   min-height: 54px;
   margin: -5px 0 -5px -6px;
   padding: 5px 8px 5px 6px;
-  border-radius: 9px;
+  border-radius: var(--preset-corner, 9px);
   cursor: pointer;
   border: 1px solid transparent;
   background: transparent;
@@ -1141,7 +1118,7 @@ dialog:focus-visible { outline: none; }
 }
 :where(input[type="range"]:not(.waveform-range, .waveform-disabled-range))::-webkit-slider-runnable-track {
   height: 4px;
-  border-radius: 2px;
+  border-radius: var(--preset-corner, 2px);
   background: var(--line);
 }
 :where(input[type="range"]:not(.waveform-range, .waveform-disabled-range))::-webkit-slider-thumb {
@@ -1157,7 +1134,7 @@ dialog:focus-visible { outline: none; }
 }
 :where(input[type="range"]:not(.waveform-range, .waveform-disabled-range))::-moz-range-track {
   height: 4px;
-  border-radius: 2px;
+  border-radius: var(--preset-corner, 2px);
   background: var(--line);
 }
 :where(input[type="range"]:not(.waveform-range, .waveform-disabled-range))::-moz-range-thumb {
@@ -1171,7 +1148,7 @@ dialog:focus-visible { outline: none; }
 }
 /* Light theme: the native slider draws an unfilled track almost as pale as the page (about 1.3:1); draw it darker so the position reads at a glance. */
 .app-shell.light footer.player input.seek[type="range"]:not(:disabled) { -webkit-appearance: none; appearance: none; background: transparent; }
-.app-shell.light footer.player input.seek[type="range"]:not(:disabled)::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--accent) var(--seek-pct, 0%), color-mix(in srgb, var(--muted) 45%, transparent) var(--seek-pct, 0%)); }
+.app-shell.light footer.player input.seek[type="range"]:not(:disabled)::-webkit-slider-runnable-track { height: 4px; border-radius: var(--preset-corner, 2px); background: linear-gradient(to right, var(--accent) var(--seek-pct, 0%), color-mix(in srgb, var(--muted) 45%, transparent) var(--seek-pct, 0%)); }
 .app-shell.light footer.player input.seek[type="range"]:not(:disabled)::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; box-sizing: border-box; width: 14px; height: 14px; margin-top: -5px; border: 0; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px #fff; }
 /* The phone Now Playing bar draws a 22 px thumb. */
 .app-shell.light.phone.phone-np footer.player input.seek[type="range"]:not(:disabled)::-webkit-slider-thumb { width: 22px; height: 22px; margin-top: -9px; }
@@ -1185,7 +1162,7 @@ audio {
   background: var(--surface);
   border: 1px solid var(--line);
   padding: 10px;
-  border-radius: 8px;
+  border-radius: var(--preset-corner, 8px);
   box-shadow: 0 8px 40px #0007;
 }
 .embed-player iframe {
@@ -1216,7 +1193,7 @@ audio {
   overflow: auto;
   padding: 22px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--preset-corner, 12px);
   background: var(--surface);
   color: var(--text);
   box-shadow: 0 22px 80px #0009;
@@ -1251,7 +1228,7 @@ dialog:modal { top: var(--sai-top); }
   margin: -12px -12px 0 8px;
   padding: 0;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--preset-corner, 8px);
   background: var(--surface-2);
   color: var(--text);
   font-size: 22px;
@@ -1299,7 +1276,7 @@ html:not([data-input="pointer"]) .import-dialog > .import-dialog-close:focus-vis
   width: 34px;
   height: 34px;
   padding: 0;
-  border-radius: 8px;
+  border-radius: var(--preset-corner, 8px);
   font-size: 15px;
 }
 .download-dialog p {
@@ -1330,7 +1307,7 @@ html:not([data-input="pointer"]) .import-dialog > .import-dialog-close:focus-vis
   margin: 14px 0;
   padding: 14px;
   border: 1px solid color-mix(in srgb, var(--accent) 48%, var(--line));
-  border-radius: 9px;
+  border-radius: var(--preset-corner, 9px);
   background: color-mix(in srgb, var(--raised) 78%, var(--accent) 7%);
   box-shadow: inset 3px 0 var(--accent);
 }
@@ -1396,7 +1373,7 @@ html:not([data-input="pointer"]) .import-dialog > .import-dialog-close:focus-vis
 .download-candidates article {
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--preset-corner, 8px);
   background: var(--base);
 }
 .download-candidates article.chosen {
@@ -1444,7 +1421,7 @@ html:not([data-input="pointer"]) .import-dialog > .import-dialog-close:focus-vis
 .download-dialog .download-directory {
   overflow-wrap: anywhere;
   padding: 10px 12px;
-  border-radius: 7px;
+  border-radius: var(--preset-corner, 7px);
   background: var(--base);
 }
 .download-dialog .download-directory strong {
@@ -1495,7 +1472,7 @@ html:not([data-input="pointer"]) .import-dialog > .import-dialog-close:focus-vis
   margin: 0;
   padding: 9px 11px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--preset-corner, 8px);
 }
 .analysis-review-controls legend {
   padding: 0 4px;
@@ -1553,7 +1530,7 @@ html:not([data-input="pointer"]) .import-dialog > .import-dialog-close:focus-vis
   gap: 5px;
   padding: 11px;
   border: 1px solid var(--line);
-  border-radius: 9px;
+  border-radius: var(--preset-corner, 9px);
   background: color-mix(in srgb, var(--surface) 85%, var(--accent) 15%);
 }
 .analysis-review-row > small,
@@ -1715,7 +1692,7 @@ label:where(:has(> input[type="checkbox"], > input[type="radio"])) {
 .import-panel {
   margin: 0 28px 15px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--preset-corner, 8px);
   padding: 15px;
   background: var(--surface);
 }
@@ -1736,7 +1713,7 @@ label:where(:has(> input[type="checkbox"], > input[type="radio"])) {
   color: var(--text);
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--preset-corner, 6px);
   padding: 8px 12px;
   font-size: 12px;
   white-space: nowrap;
@@ -1843,7 +1820,7 @@ tr.spacer td {
   margin: 10px 0;
   padding: 11px;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--preset-corner, 6px);
 }
 .chart-membership .eyebrow {
   font-size: 9px;
@@ -1876,7 +1853,7 @@ tr.spacer td {
 .browser-capture {
   padding: 10px;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--preset-corner, 6px);
   margin: 10px 0;
   background: color-mix(in srgb, var(--raised) 60%, transparent);
 }
@@ -1952,7 +1929,7 @@ tr.spacer td {
     display: block;
     width: min(360px, calc(100vw - 76px));
     border: 1px solid var(--line);
-    border-radius: 12px;
+    border-radius: var(--preset-corner, 12px);
     box-shadow: 0 18px 60px #0009;
   }
   .player {
@@ -2030,7 +2007,7 @@ tr.spacer td {
     display: block;
     margin: 0 12px 8px;
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: var(--preset-corner, 8px);
     background: var(--surface);
     color: var(--text);
   }
@@ -2183,7 +2160,7 @@ tr.spacer td {
     min-width: 0;
     padding: 11px 12px;
     border: 1px solid var(--line);
-    border-radius: 9px;
+    border-radius: var(--preset-corner, 9px);
     background: var(--surface);
   }
   .track-card.selected {
@@ -2298,7 +2275,7 @@ tr.spacer td {
     min-width: 0;
     padding: 16px;
     border: 1px solid var(--line);
-    border-radius: 12px;
+    border-radius: var(--preset-corner, 12px);
     box-shadow: 0 18px 60px #000b;
     overscroll-behavior: contain;
   }
@@ -2484,7 +2461,7 @@ tr.spacer td {
     min-width: 160px;
     padding: 7px;
     border: 1px solid var(--line);
-    border-radius: 9px;
+    border-radius: var(--preset-corner, 9px);
     background: var(--surface);
     box-shadow: 0 12px 34px #0009;
   }
@@ -2657,7 +2634,7 @@ select optgroup {
 .history-title { flex:1;min-width:0;text-align:left;display:flex;flex-direction:column;background:transparent; }
 .history-title strong { overflow-wrap:anywhere; }
 .history-title small,.history-row time { color:var(--muted);font-size:12px; }
-.queue-panel { position:fixed;z-index:45;right:12px;bottom:100px;width:min(430px,calc(100vw - 24px));max-height:65vh;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:0 15px 60px #0008;padding:12px; }
+.queue-panel { position:fixed;z-index:45;right:12px;bottom:100px;width:min(430px,calc(100vw - 24px));max-height:65vh;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:var(--preset-corner, 14px);box-shadow:0 15px 60px #0008;padding:12px; }
 .queue-panel header { display:flex;justify-content:space-between;padding:5px 0 12px; }
 .queue-panel article { display:flex;gap:5px;align-items:center;border-bottom:1px solid var(--line);padding:5px 0; }
 .queue-panel article>button:first-child { flex:1;min-width:0;display:flex;flex-direction:column;align-items:flex-start;text-align:left;background:transparent; }
@@ -2675,11 +2652,11 @@ select optgroup {
 .chapter-select { display:grid;gap:3px;min-width:0;padding:6px 0;border:0;background:transparent;color:var(--text);text-align:left; }
 .chapter-select strong,.chapter-select small { min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 .chapter-select strong { font-size:11px;font-weight:560; }.chapter-select small { color:var(--muted);font-size:9px; }
-.chapter-download-icon { display:grid;place-items:center;width:32px;height:32px;min-height:32px;padding:0;border-radius:8px;color:var(--accent);font-size:16px; }
+.chapter-download-icon { display:grid;place-items:center;width:32px;height:32px;min-height:32px;padding:0;border-radius:var(--preset-corner, 8px);color:var(--accent);font-size:16px; }
 .chapter-download-icon:hover { background:var(--raised); }
 .chapter-bulk-note { margin:7px 0;color:var(--muted);font-size:10px!important; }
 .download-selected-chapters { display:block;width:100%;min-height:34px;padding:7px 10px;border-color:color-mix(in srgb,var(--accent) 40%,var(--line));color:var(--accent);font-size:10px; }
-.focused-chapter { display:flex;align-items:center;justify-content:space-between;gap:9px;margin:6px 0 2px;padding:10px;border:1px solid color-mix(in srgb,var(--accent) 35%,var(--line));border-radius:8px;background:color-mix(in srgb,var(--raised) 75%,var(--accent) 6%); }
+.focused-chapter { display:flex;align-items:center;justify-content:space-between;gap:9px;margin:6px 0 2px;padding:10px;border:1px solid color-mix(in srgb,var(--accent) 35%,var(--line));border-radius:var(--preset-corner, 8px);background:color-mix(in srgb,var(--raised) 75%,var(--accent) 6%); }
 .focused-chapter>div { display:grid;gap:4px;min-width:0; }.focused-chapter strong,.focused-chapter small { overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }.focused-chapter strong { font-size:11px;font-weight:600; }.focused-chapter small { color:var(--muted);font-size:9px; }
 .sync-warning { font-size:12px;color:var(--muted); }
 .player { flex-wrap:wrap;gap:8px; }
@@ -2763,7 +2740,7 @@ select optgroup {
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--preset-corner, 12px);
   background: var(--surface);
   color: var(--text);
 }
@@ -2779,7 +2756,6 @@ select optgroup {
 
 /* Current recording remains visible while paused; selection is independent. */
 /* One row look on every layout: the playing row is a soft wash; a selected row is a stronger wash with a left accent bar. */
-:root { --row-current-bg: color-mix(in srgb, var(--accent) 12%, transparent); --row-selected-bg: color-mix(in srgb, var(--accent) 20%, transparent); --row-selected-bar: inset 3px 0 var(--accent); }
 .track-table tr.current,table tbody tr.current{background:var(--row-current-bg)}
 
 /* Keep the personal playlist table's compact play/status cues in step with TrackList. */
@@ -2976,14 +2952,14 @@ input[type="checkbox"].setting-switch:focus-visible { outline:2px solid var(--ac
 /* Playback bar: the art is its own button; title, artists and station are links on wide layouts. */
 .now-playing-open .np-info-open { display:flex; flex:none; padding:0; border:0; background:none; color:inherit; font:inherit; cursor:pointer; }
 .now-playing-open .np-info-open:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-.now-playing-open .playbar-link { display:inline; max-width:100%; min-height:0; height:auto; margin:0; padding:0; border:0; border-radius:2px; background:none; color:inherit; font:inherit; text-align:inherit; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:baseline; }
+.now-playing-open .playbar-link { display:inline; max-width:100%; min-height:0; height:auto; margin:0; padding:0; border:0; border-radius:var(--preset-corner, 2px); background:none; color:inherit; font:inherit; text-align:inherit; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:baseline; }
 .now-playing-open .playbar-link:hover { text-decoration:underline; }
 .now-playing-open .playbar-link:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
 
 /* Standard in-text link to an artist or album: accent colour, underline on hover/focus, visible focus ring. */
 button.entity-link, a.entity-link {
   background: none; border: 0; box-shadow: none; padding: 0; min-height: 0; min-width: 0; height: auto;
-  color: var(--accent); font: inherit; text-align: start; text-decoration: none; cursor: pointer; border-radius: 2px;
+  color: var(--accent); font: inherit; text-align: start; text-decoration: none; cursor: pointer; border-radius: var(--preset-corner, 2px);
 }
 button.entity-link:where(:hover:not(:disabled)), a.entity-link:hover { background: none; color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 button.entity-link:focus-visible, a.entity-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; text-decoration: underline; }
@@ -3017,71 +2993,78 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 
 /* Rave uses one paper per section. The lights-off preset uses that paper as ink. */
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) {
-  --button-radius: 2px;
-  --preset-corner: var(--button-radius);
+  /* Square: one radius for covers, cards, buttons, fields, chips, menus, sheets and panels. Circles stay circles. */
+  --button-radius: 0px;
+  --preset-corner: 0px; --cover-round: 0px;
+  --cover-shadow: none;
+  --wash: 0;
   --preset-player-art-shadow: none;
   --preset-focus: inset 0 0 0 2px var(--accent);
-  --button-edge: var(--line);
   --button-fill: var(--surface);
-  --button-hover: var(--raised);
-  --button-down: var(--base);
-  --context-menu-surface: var(--surface);
-  --context-menu-hover: var(--raised);
-  --context-menu-primary: var(--raised);
-  --context-menu-border: var(--line);
-  --context-menu-text: var(--text);
-  --context-menu-muted: var(--muted);
-  --rave-paper: #ffe94d;
+  --rave-paper: #fbe53a;
   --rave-rule: var(--accent);
 }
 .app-shell[data-theme="rave"] {
+  --ink: #000000;
   --base: var(--rave-paper);
-  --surface: color-mix(in srgb, var(--base) 48%, #fff);
-  --raised: color-mix(in srgb, var(--base) 78%, #fff);
-  --text: #000000;
-  --muted: #3b3022;
-  --line: #554628;
-  --accent: #000000;
-  --accent-ink: var(--base);
-  --danger: #650c18;
-  --warning: #4e2c00;
-  --success: #003615;
+  --surface: var(--rave-paper);
+  --raised: color-mix(in srgb, var(--ink) 7%, var(--rave-paper));
+  --line: color-mix(in srgb, var(--ink) 38%, var(--rave-paper));
+  --edge: var(--ink);
+  --text: var(--ink);
+  --muted: color-mix(in srgb, var(--ink) 78%, var(--rave-paper));
+  --accent: var(--ink);
+  --accent-ink: var(--rave-paper);
+  --success: var(--ink); --warning: var(--ink); --danger: var(--ink); --info: var(--ink); --heart: var(--ink); --party: var(--ink); --note: var(--ink); --cat-1: var(--ink); --cat-2: var(--ink); --cat-3: var(--ink); --cat-4: var(--ink); --cat-5: var(--ink); --cat-6: var(--ink);
+  --map-water: var(--rave-paper); --map-land: color-mix(in srgb, var(--ink) 24%, var(--rave-paper)); --map-coast: var(--ink);
+  --map-pin: var(--ink); --map-pin-ink: var(--rave-paper); --map-pin-edge: var(--ink);
+  --k-tracks: #fbe53a; --k-albums: #86d5f7; --k-artists: #ffb766; --k-playlists: #a2e8a8; --k-liked: #a2e8a8; --k-radio: #ff9f90; --k-history: #fbe53a;
   color-scheme: light;
 }
 .app-shell[data-theme="rave-dark"] {
+  --ink: var(--rave-paper);
   --base: #000000;
-  --surface: #141411;
-  --raised: #27251d;
-  --text: #fff8dd;
-  --muted: #c1b9a2;
-  --line: #93866b;
-  --accent: var(--rave-paper);
+  --surface: #000000;
+  --raised: color-mix(in srgb, var(--ink) 11%, #000000);
+  --line: color-mix(in srgb, var(--ink) 34%, #000000);
+  --edge: color-mix(in srgb, var(--ink) 80%, #000000);
+  --text: var(--ink);
+  --muted: color-mix(in srgb, var(--ink) 74%, #000000);
+  --accent: var(--ink);
   --accent-ink: #000000;
-  --danger: #ffaba2;
-  --warning: #ffcc76;
-  --success: #aee999;
+  --success: var(--ink); --warning: var(--ink); --danger: var(--ink); --info: var(--ink); --heart: var(--ink); --party: var(--ink); --note: var(--ink); --cat-1: var(--ink); --cat-2: var(--ink); --cat-3: var(--ink); --cat-4: var(--ink); --cat-5: var(--ink); --cat-6: var(--ink);
+  --map-water: #000000; --map-land: color-mix(in srgb, var(--ink) 26%, #000000); --map-coast: color-mix(in srgb, var(--ink) 70%, #000000);
+  --map-pin: var(--ink); --map-pin-ink: #000000; --map-pin-edge: var(--ink);
+  --k-tracks: #fbe53a; --k-albums: #86d5f7; --k-artists: #ffb766; --k-playlists: #a2e8a8; --k-liked: #a2e8a8; --k-radio: #ff9f90; --k-history: #fbe53a;
   color-scheme: dark;
 }
-.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.brand, main > header h1, main .page-heading > h1, main .page-heading .station-copy h1) {
-  font-family: var(--interface-font-family, "Roboto Condensed", "Arial Narrow", "Liberation Sans Narrow", "Aptos Narrow", system-ui, "Noto Sans Arabic", "Noto Naskh Arabic", sans-serif);
-  font-weight: 900;
-  letter-spacing: -.025em;
+/* One heading rule: the interface font (or the chosen one), heavier. */
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.brand, h1, h2) {
+  font-weight: 850;
+  letter-spacing: -.015em;
 }
-.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) > .sidebar {
-  border-inline-end-color: var(--rave-rule);
-  background: var(--raised);
+/* Bottom tabs and sidebar: a black bar lettered in the page's paper, both ways round. */
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.phone-tabs, .mobile-nav, .sidebar, .library-sidebar.library-sidebar) {
+  --base: #000000; --surface: #000000; --panel: #000000; --surface-2: color-mix(in srgb, var(--rave-paper) 14%, #000000);
+  --raised: var(--surface-2); --line: color-mix(in srgb, var(--rave-paper) 34%, #000000); --edge: var(--rave-paper);
+  --text: var(--rave-paper); --muted: color-mix(in srgb, var(--rave-paper) 74%, #000000); --accent: var(--rave-paper); --accent-ink: #000000; --heart: var(--rave-paper);
+  --button-fill: #000000; --button-edge: transparent; --button-hover: var(--surface-2); --border: var(--line); --list-bar-bg: #000000;
+  color: var(--text); background: #000000; border-color: var(--rave-paper); box-shadow: none;
 }
-.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) > :is(footer.player:not(.phone-np), .mobile-nav),
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) .library-sidebar .library-scroll { background: #000000; }
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"])[data-theme="rave-dark"] :is(.phone-tabs, .mobile-nav) { border-top: 1px solid var(--rave-paper); }
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) .phone-tabs .phone-tab.active { color: var(--accent-ink); background: var(--accent); }
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) > footer.player:not(.phone-np),
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) > main > header {
   border-block-color: var(--rave-rule);
 }
-.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.sidebar nav, .mobile-nav, .section-switcher, .radio-directory-options) > button:is(.active, [aria-pressed="true"], [aria-selected="true"], [aria-current="page"]):not(:disabled) {
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.sidebar nav, .mobile-nav, .section-switcher, .radio-directory-options, [role="tablist"], .directory-views) > button:is(.active, [aria-pressed="true"], [aria-selected="true"], [aria-current="page"]):not(:disabled) {
   color: var(--accent-ink);
   background: var(--accent);
   border-color: var(--accent);
   font-weight: 700;
 }
-.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.sidebar nav, .mobile-nav, .section-switcher, .radio-directory-options) > button:is(.active, [aria-pressed="true"], [aria-selected="true"], [aria-current="page"]):hover:not(:disabled) {
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.sidebar nav, .mobile-nav, .section-switcher, .radio-directory-options, [role="tablist"], .directory-views) > button:is(.active, [aria-pressed="true"], [aria-selected="true"], [aria-current="page"]):hover:not(:disabled) {
   box-shadow: inset 0 0 0 1px var(--accent-ink);
 }
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.sidebar nav, .mobile-nav) > button.active .dot {
@@ -3090,23 +3073,18 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.section-switcher, .settings) button:disabled {
   opacity: .65;
 }
-.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) .entity-card :is(.ec-copy, .ec-row) {
-  border-inline-start: 3px solid var(--rave-label, var(--rave-paper));
-  padding-inline-start: .45rem;
-}
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) .entity-card .ec-badge {
-  color: #000000;
-  background: var(--rave-label, var(--rave-paper));
-  border: 1px solid #000000;
-  border-radius: 2px;
+  color: var(--accent-ink);
+  background: var(--accent);
 }
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) .position-slot > .track-position {
-  border-radius: 2px;
+  border-radius: var(--preset-corner, 2px);
   box-shadow: inset 0 -1px var(--line);
   font-variant-numeric: tabular-nums;
 }
 /* Okabe–Ito follows the base light/dark choice. Keep the original colors available for accents. */
 .app-shell[data-theme="okabe-ito"] {
+  --wash: 0;
   --okabe-black: #000000;
   --okabe-orange: #e69f00;
   --okabe-sky-blue: #56b4e9;
@@ -3115,44 +3093,22 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
   --okabe-blue: #0072b2;
   --okabe-vermilion: #d55e00;
   --okabe-purple: #cc79a7;
-  --base: #171a1f;
-  --surface: #20252d;
-  --raised: #2b333f;
-  --line: #8191a6;
-  --text: #eef3f9;
-  --muted: #c1cbd9;
-  --accent: var(--okabe-sky-blue);
-  --accent-ink: var(--okabe-black);
-  --warning: var(--okabe-orange);
-  --success: color-mix(in srgb, var(--okabe-green) 70%, #fff);
-  --danger: color-mix(in srgb, var(--okabe-vermilion) 68%, #fff);
+  --base: #141414; --surface: #1d1d1d; --raised: #292929; --line: #3a3a3a; --edge: #7c7c7c;
+  --text: #f2f2f2; --muted: #bcbcbc; --accent: var(--okabe-sky-blue); --accent-ink: var(--okabe-black);
+  --success: var(--okabe-green); --warning: var(--okabe-orange); --danger: #f2f2f2; --info: var(--okabe-sky-blue); --heart: var(--okabe-vermilion); --party: var(--okabe-purple); --note: var(--okabe-yellow);
+  --cat-1: var(--okabe-orange); --cat-2: var(--okabe-sky-blue); --cat-3: var(--okabe-green); --cat-4: var(--okabe-yellow); --cat-5: var(--okabe-vermilion); --cat-6: var(--okabe-purple);
+  --map-water: #111111; --map-land: #4d4d4d; --map-coast: #8a8a8a; --map-pin: var(--okabe-green); --map-pin-ink: var(--okabe-black); --map-pin-edge: var(--text);
+  --k-tracks: var(--okabe-blue); --k-albums: var(--okabe-orange); --k-artists: var(--okabe-purple); --k-playlists: var(--okabe-yellow); --k-liked: var(--okabe-vermilion); --k-radio: var(--okabe-green); --k-history: #999999;
   --okabe-focus: var(--okabe-yellow);
-  --context-menu-surface: var(--surface);
-  --context-menu-hover: var(--raised);
-  --context-menu-primary: var(--raised);
-  --context-menu-border: var(--line);
-  --context-menu-text: var(--text);
-  --context-menu-muted: var(--muted);
-  --button-edge: var(--line);
-  --button-fill: var(--surface);
-  --button-hover: var(--raised);
-  --button-down: var(--base);
-  --row-current-bg: color-mix(in srgb, var(--accent) 10%, transparent);
-  --row-selected-bg: color-mix(in srgb, var(--accent) 18%, transparent);
-  --row-selected-bar: inset 3px 0 var(--accent);
+  --party-ink: var(--text);
 }
 .app-shell.light[data-theme="okabe-ito"] {
-  --base: #f5f7fa;
-  --surface: #ffffff;
-  --raised: #e7edf5;
-  --line: #677487;
-  --text: #182130;
-  --muted: #4b576b;
-  --accent: color-mix(in srgb, var(--okabe-blue) 84%, var(--okabe-black));
-  --accent-ink: #ffffff;
-  --warning: color-mix(in srgb, var(--okabe-orange) 55%, var(--okabe-black));
-  --success: color-mix(in srgb, var(--okabe-green) 62%, var(--okabe-black));
-  --danger: color-mix(in srgb, var(--okabe-vermilion) 66%, var(--okabe-black));
+  --base: #f7f7f5; --surface: #ffffff; --raised: #ececea; --line: #d6d6d2; --edge: #76767a;
+  --text: #17181a; --muted: #4d4f55; --accent: var(--okabe-blue); --accent-ink: #ffffff;
+  --success: #17181a; --warning: #17181a; --danger: #17181a; --info: var(--okabe-blue); --heart: var(--okabe-vermilion); --party: var(--okabe-purple); --note: #6b6b6b;
+  --cat-1: var(--okabe-orange); --cat-2: var(--okabe-sky-blue); --cat-3: var(--okabe-green); --cat-4: var(--okabe-yellow); --cat-5: var(--okabe-vermilion); --cat-6: var(--okabe-purple);
+  --map-water: #ffffff; --map-land: #c9c9c4; --map-coast: #77777a; --map-pin: var(--okabe-green); --map-pin-ink: var(--okabe-black); --map-pin-edge: var(--text);
+  --k-tracks: var(--okabe-sky-blue); --k-albums: var(--okabe-orange); --k-artists: var(--okabe-purple); --k-playlists: var(--okabe-yellow); --k-liked: var(--okabe-vermilion); --k-radio: var(--okabe-green); --k-history: #bbbbbb;
   --okabe-focus: var(--okabe-black);
 }
 .app-shell[data-theme="okabe-ito"] :is(button, a, summary, input, select, textarea):focus-visible {
@@ -3193,70 +3149,86 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 .app-shell:is([data-print-palette], [data-theme="rave"], [data-theme="rave-dark"]) .library-sidebar :is(.header-settings.active, .library-primary button.active, .playlist-card.active) {
   box-shadow: inset 0 0 0 1px var(--accent);
 }
-.app-shell:is([data-print-palette], [data-theme="rave"], [data-theme="rave-dark"]) .library-sidebar .playlist-glyph.liked {
-  background: var(--accent);
-  color: var(--accent-ink);
-}
-.app-shell:is([data-print-palette], [data-theme="rave"], [data-theme="rave-dark"]) .library-sidebar .source-mark {
-  color: var(--text);
-}
 
 /* Neutral interface colors. Artwork and video are still drawn in their original colors. */
 .app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) {
   /* Only blurred, decorative copies of artwork use this token. */
   --ambient-saturation: 0;
-  --base: #171717;
-  --surface: #202020;
-  --raised: #303030;
-  --line: #929292;
-  --text: #f3f3f3;
-  --muted: #c1c1c1;
-  --accent: #ffffff;
-  --accent-ink: #000000;
-  --danger: var(--text);
-  --warning: var(--text);
-  --success: var(--text);
-  --party-chrome: var(--accent);
-  --context-menu-surface: var(--surface);
-  --context-menu-hover: var(--raised);
-  --context-menu-primary: var(--raised);
-  --context-menu-border: var(--line);
-  --context-menu-text: var(--text);
-  --context-menu-muted: var(--muted);
-  --button-edge: var(--line);
-  --button-fill: var(--surface);
-  --button-hover: var(--raised);
-  --button-down: var(--base);
+  --wash: 0;
+  --preset-corner: var(--button-radius);
+  --base: #121212; --surface: #1b1b1b; --raised: #272727; --line: #383838; --edge: #808080;
+  --text: #f2f2f2; --muted: #b8b8b8; --accent: #ffffff; --accent-ink: #000000;
+  --success: #f2f2f2; --warning: #f2f2f2; --danger: #f2f2f2; --info: #f2f2f2; --heart: #f2f2f2; --party: #f2f2f2; --note: #f2f2f2;
+  --cat-1: #f2f2f2; --cat-2: #d6d6d6; --cat-3: #bdbdbd; --cat-4: #a6a6a6; --cat-5: #969696; --cat-6: #e6e6e6;
+  --map-water: #121212; --map-land: #454545; --map-coast: #8c8c8c; --map-pin: #ffffff; --map-pin-ink: #000000; --map-pin-edge: var(--map-pin);
+  --k-tracks: #f2f2f2; --k-albums: #f2f2f2; --k-artists: #f2f2f2; --k-playlists: #f2f2f2; --k-liked: #f2f2f2; --k-radio: #f2f2f2; --k-history: #f2f2f2;
 }
 .app-shell.light[data-theme="monochrome"] {
-  --base: #f7f7f7;
-  --surface: #ffffff;
-  --raised: #e7e7e7;
-  --line: #707070;
-  --text: #161616;
-  --muted: #505050;
-  --accent: #000000;
-  --accent-ink: #ffffff;
+  --base: #f5f5f5; --surface: #ffffff; --raised: #e9e9e9; --line: #d4d4d4; --edge: #757575;
+  --text: #141414; --muted: #4a4a4a; --accent: #000000; --accent-ink: #ffffff;
+  --success: #141414; --warning: #141414; --danger: #141414; --info: #141414; --heart: #141414; --party: #141414; --note: #141414;
+  --cat-1: #141414; --cat-2: #333333; --cat-3: #4d4d4d; --cat-4: #5f5f5f; --cat-5: #6e6e6e; --cat-6: #2a2a2a;
+  --map-water: #ffffff; --map-land: #bdbdbd; --map-coast: #6a6a6a; --map-pin: #000000; --map-pin-ink: #ffffff; --map-pin-edge: var(--map-pin);
+  --k-tracks: #141414; --k-albums: #141414; --k-artists: #141414; --k-playlists: #141414; --k-liked: #141414; --k-radio: #141414; --k-history: #141414;
 }
 .app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) .search-panel .explore button {
   --tint: var(--accent);
 }
-.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) :is(.provider-logo, .station-initials, .radio-station-map .map-viewport) {
+.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) :is(.provider-logo, .radio-station-map .map-viewport) {
   filter: grayscale(1);
-}
-.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) .library-sidebar .playlist-glyph.liked {
-  background: var(--accent);
-  color: var(--accent-ink);
-}
-.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) .library-sidebar .source-mark {
-  color: var(--text);
 }
 .app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) .notice.error {
   border-color: var(--line);
   border-inline-start: 4px solid var(--danger);
 }
 
+/* ---- Kinds of thing: one `data-kind` attribute, set by the shared components (lib/print-theme.ts sectionKind), colours
+   the section tiles, the tab marks, the result headings and covers that have no picture. Each theme says how a tile and an
+   empty cover are drawn; shape, icon and name always say it too, never the colour alone. ---- */
+[data-kind="tracks"] { --kind: var(--k-tracks); }
+[data-kind="albums"] { --kind: var(--k-albums); }
+[data-kind="artists"] { --kind: var(--k-artists); }
+[data-kind="playlists"] { --kind: var(--k-playlists); }
+[data-kind="liked"] { --kind: var(--k-liked); }
+[data-kind="radio"] { --kind: var(--k-radio); }
+[data-kind="history"] { --kind: var(--k-history); }
+.app-shell [data-kind] {
+  --tile-ink: var(--kind); --tile-fill: color-mix(in srgb, var(--kind) 20%, var(--surface)); --tile-edge: transparent;
+  --blank-ink: var(--kind); --blank-fill: color-mix(in srgb, var(--kind) 22%, var(--surface)); --blank-edge: transparent;
+}
+.app-shell[data-theme="okabe-ito"] [data-kind] { --tile-ink: #000000; --tile-fill: var(--kind); --tile-edge: var(--edge); --blank-fill: var(--surface); --blank-edge: var(--kind); }
+.app-shell[data-theme="okabe-ito"].light [data-kind] { --blank-ink: var(--text); }
+.app-shell[data-theme="okabe-ito"]:not(.light) [data-kind="tracks"] { --tile-ink: #ffffff; }
+.app-shell[data-theme="rave"] [data-kind] { --tile-ink: #000000; --tile-fill: var(--kind); --tile-edge: #000000; --blank-ink: #000000; --blank-fill: var(--kind); --blank-edge: #000000; }
+.app-shell[data-theme="rave-dark"] [data-kind] { --tile-ink: var(--kind); --tile-fill: #000000; --tile-edge: var(--kind); --blank-ink: var(--kind); --blank-fill: #000000; --blank-edge: var(--kind); }
+.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) [data-kind] { --tile-ink: var(--text); --tile-fill: var(--raised); --tile-edge: transparent; --blank-ink: var(--text); --blank-fill: var(--raised); }
+.app-shell [data-kind] :is(.phone-home-icon, .playlist-glyph, .phone-playlist-art) { --art-fill: transparent; color: var(--tile-ink); background: var(--tile-fill); box-shadow: inset 0 0 0 1.5px var(--tile-edge); }
+.app-shell [data-kind]:is(.phone-home-icon, .playlist-glyph, .phone-playlist-art) { --art-fill: transparent; color: var(--tile-ink); background: var(--tile-fill); box-shadow: inset 0 0 0 1.5px var(--tile-edge); }
+.app-shell [data-kind] :is(.phone-row-art:not(:has(img)), .image-frame:has(> .placeholder), .ec-art:not(:has(img))) { color: var(--blank-ink); background: var(--blank-fill); box-shadow: inset 0 0 0 1.5px var(--blank-edge); }
+.app-shell [data-kind] :is(.phone-row-art:not(:has(img)), .image-frame:has(> .placeholder), .ec-art:not(:has(img))) .placeholder { color: var(--blank-ink); }
+.app-shell [data-kind] :is(.phone-home-icon, .playlist-glyph, .phone-playlist-art) :is(.image-frame:has(> .placeholder), .placeholder) { color: var(--tile-ink); background: transparent; box-shadow: none; }
+.app-shell .station-initials { background: var(--initials-fill, var(--k-radio)); color: var(--initials-ink, var(--surface)); }
+.app-shell[data-theme="okabe-ito"] { --initials-ink: #000000; }
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) { --initials-fill: var(--text); --initials-ink: var(--base); }
+.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) { --initials-fill: var(--raised); --initials-ink: var(--text); }
+/* Result headings and tabs carry their kind; in Okabe–Ito the words stay neutral and the colour is a bar. */
+.app-shell .search-panel [data-kind] :is(h2, h3, h4) { color: var(--kind); }
+.app-shell[data-theme="okabe-ito"] .search-panel [data-kind] :is(h2, h3, h4) { color: var(--text); box-shadow: inset 0 -3px var(--kind); }
+.app-shell:not([data-theme^="monochrome"]):not([data-theme="rave"]):not([data-theme="rave-dark"]) [role="tab"][data-kind] { box-shadow: inset 0 -3px var(--kind); }
+.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) [role="tab"][aria-selected="true"] { box-shadow: inset 0 -3px var(--text); font-weight: 750; }
+/* On Rave paper the kind colours are the papers themselves: headings stay in ink. */
+.app-shell[data-theme="rave"] .search-panel [data-kind] :is(h2, h3, h4) { color: var(--text); }
+.app-shell[data-theme="okabe-ito"] .phone-tab.active { box-shadow: inset 0 3px var(--accent); }
+/* ---- States without hue: a symbol and an outline say it as well. ---- */
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) { --missing-fill: transparent; --missing-edge: 2px solid var(--text); --globe-shade: 0; }
+.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) { --missing-fill: transparent; --missing-edge: 2px solid var(--text); --globe-shade: 0; }
+.app-shell[data-theme="okabe-ito"] { --missing-fill: transparent; --missing-edge: 1px solid var(--warning); }
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) .notice.error { border: 2px solid var(--text); }
+
 .app-shell[data-interface-font] { font-family: var(--interface-font-family); }
+.app-shell[data-interface-font="easy"] {
+  --interface-font-family: "Atkinson Hyperlegible Next", system-ui, -apple-system, "Segoe UI", "Noto Sans Arabic", "Noto Naskh Arabic", sans-serif;
+}
 .app-shell[data-interface-font="system"] {
   --interface-font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans Arabic", "Noto Naskh Arabic", sans-serif;
 }

@@ -103,16 +103,16 @@
 </section>
 
 <style>
-  .artist-credit-editor{display:grid;gap:12px;min-width:0;padding:14px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--text);font-size:13px}
+  .artist-credit-editor{display:grid;gap:12px;min-width:0;padding:14px;border:1px solid var(--line);border-radius:var(--preset-corner, 10px);background:var(--surface);color:var(--text);font-size:13px}
   header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
   header>div{min-width:0}
   h2{margin:0 0 4px;font-size:15px}
   p{margin:0;color:var(--muted);font-size:12px;line-height:1.45}
   .credit-list{display:grid;gap:8px;min-width:0;container-type:inline-size;container-name:artist-credits}
-  .credit-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(120px,.6fr) auto;align-items:end;gap:8px;min-width:0;margin:0;padding:9px;border:1px solid var(--line);border-radius:8px}
+  .credit-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(120px,.6fr) auto;align-items:end;gap:8px;min-width:0;margin:0;padding:9px;border:1px solid var(--line);border-radius:var(--preset-corner, 8px)}
   legend{padding:0 4px;color:var(--muted);font-size:11px}
   label{display:grid;gap:4px;min-width:0;font-size:11px;color:var(--muted)}
-  input{box-sizing:border-box;width:100%;min-width:0;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--base);color:var(--text);font:inherit;font-size:13px}
+  input{box-sizing:border-box;width:100%;min-width:0;padding:8px;border:1px solid var(--line);border-radius:var(--preset-corner, 6px);background:var(--base);color:var(--text);font:inherit;font-size:13px}
   input:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   
   button:disabled{opacity:.5;cursor:not-allowed}

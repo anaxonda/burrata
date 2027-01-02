@@ -18,5 +18,5 @@
 </div>
 <style>
   .language-picker{min-width:0}.language-trigger{display:flex;align-items:center;gap:10px;width:100%;text-align:left;white-space:normal}.language-picker + :global(.language-picker){margin-top:8px}.language-trigger strong{margin-left:auto;text-align:right;min-width:0;font-weight:500;color:var(--text)}
-  button{box-sizing:border-box;border:1px solid var(--line,#454a50);border-radius:7px;background:var(--raised,#ffffff08);color:var(--text,#e5ebe7);font:inherit;padding:8px 10px;cursor:pointer}button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  button{box-sizing:border-box;border:1px solid var(--line,#454a50);border-radius:var(--preset-corner, 7px);background:var(--raised,#ffffff08);color:var(--text,#e5ebe7);font:inherit;padding:8px 10px;cursor:pointer}button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 </style>

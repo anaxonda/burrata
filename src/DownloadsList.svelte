@@ -291,8 +291,10 @@
   :global(.app-shell.phone) .download-list-bar button:last-of-type:nth-of-type(odd) { grid-column: 1 / -1; }
   .download-rows { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
   .download-row-status { font-size: 12px; font-weight: 600; }
-  .download-row-status[data-status="failed"], .download-row-status[data-status="missing"] { color: #d14; }
-  .download-row-status[data-status="done"] { color: #2e9e5b; }
+  .download-row-status[data-status="failed"], .download-row-status[data-status="missing"] { color: var(--danger); }
+  .download-row-status[data-status="failed"]::before, .download-row-status[data-status="missing"]::before { content: "✕ "; }
+  .download-row-status[data-status="done"] { color: var(--success); }
+  .download-row-status[data-status="done"]::before { content: "✓ "; }
   progress { width: 100%; height: 5px; }
   .download-row-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .download-row-actions button { min-height: 32px; padding-inline: .6rem; font-size: 12px; }

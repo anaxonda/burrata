@@ -69,11 +69,11 @@
   .station-info summary{display:inline-flex;align-items:center;gap:.35rem;max-width:100%;list-style:none;cursor:pointer}
   .station-info summary::-webkit-details-marker{display:none}
   .station-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .station-info-icon{display:inline-grid;place-items:center;flex:0 0 20px;width:20px;height:20px;border-radius:4px;color:var(--muted,#a3a8ae);transition:color .12s,background .12s}
+  .station-info-icon{display:inline-grid;place-items:center;flex:0 0 20px;width:20px;height:20px;border-radius:var(--preset-corner, 4px);color:var(--muted,#a3a8ae);transition:color .12s,background .12s}
   .station-info-icon :global(svg){width:14px;height:14px}
-  .station-info summary:hover .station-info-icon,.station-info summary:focus-visible .station-info-icon{color:var(--text,#eee);background:var(--hover,rgba(255,255,255,.06))}
-  .station-info summary:focus-visible{outline:2px solid var(--accent,#80bfff);outline-offset:2px;border-radius:3px}
-  .station-info-popover{position:fixed;z-index:1000;left:var(--station-info-left,8px);top:var(--station-info-top,8px);display:grid;gap:.65rem;width:min(320px,calc(100vw - 1rem));max-width:calc(100vw - 1rem);padding:.7rem .8rem;border:1px solid var(--line,#484d54);border-radius:9px;background:var(--surface,#202328);color:var(--text,#eee);box-shadow:0 10px 32px #0009;font-size:.75rem}
+  .station-info summary:hover .station-info-icon,.station-info summary:focus-visible .station-info-icon{color:var(--text,#eee);background:var(--raised)}
+  .station-info summary:focus-visible{outline:2px solid var(--accent,#80bfff);outline-offset:2px;border-radius:var(--preset-corner, 3px)}
+  .station-info-popover{position:fixed;z-index:1000;left:var(--station-info-left,8px);top:var(--station-info-top,8px);display:grid;gap:.65rem;width:min(320px,calc(100vw - 1rem));max-width:calc(100vw - 1rem);padding:.7rem .8rem;border:1px solid var(--line,#484d54);border-radius:var(--preset-corner, 9px);background:var(--surface,#202328);color:var(--text,#eee);box-shadow:0 10px 32px #0009;font-size:.75rem}
   .station-info-popover>div{display:grid;gap:.25rem;min-width:0}
   .station-info-popover strong{color:var(--muted,#a3a8ae);font-size:.68rem;font-weight:650}
   .station-info-popover a{min-width:0;overflow-wrap:anywhere;color:var(--accent,#80bfff);text-decoration:underline;text-underline-offset:2px}

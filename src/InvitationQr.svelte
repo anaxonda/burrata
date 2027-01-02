@@ -10,7 +10,7 @@
 </div>
 
 <style>
-  .share-qr-code { position: relative; flex: none; width: min(58vmin, 420px); aspect-ratio: 1; background: #fff; border-radius: 12px; overflow: hidden; }
+  .share-qr-code { position: relative; flex: none; width: min(58vmin, 420px); aspect-ratio: 1; background: #fff; border-radius: var(--preset-corner, 12px); overflow: hidden; }
   .share-qr-code p { color: #222; padding: 1rem; }
   .share-qr-code :global(svg) { width: 100%; height: 100%; display: block; }
   .share-qr-code.expired :global(svg) { opacity: 0.08; }

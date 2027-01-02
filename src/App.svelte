@@ -780,7 +780,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { cachedPageTheme, setPageControls, setPageTheme, systemPrefersLight } from "./lib/page-tone";
   import { loadSidebarHidden, saveSidebarHidden, sidebarStorageChange } from "./lib/sidebar-visibility";
   import { loadInterfaceFont, saveInterfaceFont, type InterfaceFont } from "./lib/interface-font";
-  import { isMonochromePreset, isRavePreset, loadPrintTheme, palettePrefersLight, ravePaperColor, ravePaperForView, savePrintTheme, type PrintTheme } from "./lib/print-theme";
+  import { coverWash, isMonochromePreset, isRavePreset, loadPrintTheme, pageKind, sectionKind, palettePrefersLight, ravePaperColor, ravePaperFor, savePrintTheme, type PrintTheme } from "./lib/print-theme";
   import { highResArtworkSources } from "./lib/artwork-url";
   import { createWaveformDemand } from "./lib/waveform-demand";
   import { coverTintKey, loadCoverTintMode, parseCoverTintMode, type CoverTintMode } from "./lib/cover-tint";
@@ -1496,7 +1496,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   const printPalette = $derived(printTheme.enabled ? printTheme.palette : null);
   const appearancePalette = $derived(printPalette ?? printTheme.preset ?? null);
-  const ravePaper = $derived(isRavePreset(printTheme.preset) ? ravePaperForView(view) : undefined);
   const appearanceLight = $derived(palettePrefersLight(appearancePalette, settings.theme === "light" || settings.theme === "system" && systemLight));
   function setPrintTheme(next: PrintTheme) {
     printTheme = next;
@@ -14250,6 +14249,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return { destroy() { cancelAnimationFrame(frame); node.removeEventListener("scroll", save); } };
   }
   const phoneHomeShown = $derived(phone && phoneHome && phoneRoot !== null);
+  const shownKind = $derived(phoneHomeShown ? "history" as const : pageKind(view, libraryBrowser.tab,
+    view === "library" ? libraryBrowser.entity?.kind : view === "search" && searchRelease ? "album" : null, phone ? phoneRoot : null));
+  const ravePaper = $derived(isRavePreset(printTheme.preset) ? ravePaperFor(shownKind) : undefined);
   // These views repeat the compact shell's identity in their detail banner.
   // Keep generic route labels and provider context when they differ.
   const detailBannerName = $derived(
@@ -15132,7 +15134,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     onImport={() => void createNewPlaylist()} onSettings={() => phone ? void phoneSettings() : void phoneOpen("settings", () => navigate("settings"))} settingsBadge={ytSupportBadge} onDownloads={() => { openPlayerPanel("downloads"); void refreshJobs(); }}
     activeJobs={runningDownloads} />
   {/if}
-  <main id="main-content" bind:this={mainElement} onblur={() => mainElement?.removeAttribute("data-skipped")} data-view={view} style:--party-bar-height={guestPartyBar || remoteParty ? `${partySpeaker ? partyBarHeight : 0}px` : null} tabindex="-1" inert={showFullNowPlaying}>
+  <main id="main-content" bind:this={mainElement} onblur={() => mainElement?.removeAttribute("data-skipped")} data-view={view} data-page-kind={shownKind} style:--party-bar-height={guestPartyBar || remoteParty ? `${partySpeaker ? partyBarHeight : 0}px` : null} tabindex="-1" inert={showFullNowPlaying}>
     {#snippet partyButton()}
       {#if !phoneHomeShown}{@render partyTrigger()}{/if}
     {/snippet}
@@ -15150,7 +15152,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {#snippet discoveryTabs(active: DiscoveryDestination)}
       {#if discoveryDestinations.includes(active)}
         <Tabs class={active === "radio" ? "radio-discovery-types" : "live-discovery-types"} label="Result type" value={active}
-          items={adjacentDiscoveryTypes} onchange={id => {
+          items={adjacentDiscoveryTypes.map(item => ({ ...item, kind: sectionKind(item.id) }))} onchange={id => {
             if (isDiscoveryDestination(id)) chooseDiscoveryDestination(id, adjacentDiscoveryDraft());
             else void openSearchFromDiscovery(id as SearchKind);
           }} />
@@ -15358,7 +15360,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </dialog>
     {/if}
     {#if view === "library" && !phone}
-      <Tabs class="library-view-tabs" label="Library views" value={libraryBrowser.tab} items={pageViews.map(({ id, label }) => ({ id, label }))} onchange={tab => switchLibraryTab(tab as LibraryBrowserState["tab"])} />
+      <Tabs class="library-view-tabs" label="Library views" value={libraryBrowser.tab} items={pageViews.map(({ id, label }) => ({ id, label, kind: sectionKind(id) }))} onchange={tab => switchLibraryTab(tab as LibraryBrowserState["tab"])} />
     {/if}
     {#if autotagReviewId && currentTagJob && currentTagAsset}<section class="autotag-page"><button onclick={()=>{autotagReviewId=null;autotagReviewAsset=null;}}>← Back</button><AutotagReview job={currentTagJob} asset={currentTagAsset} onReview={(assetId,providerId)=>call<AutotagJob>("review_autotag_candidate",{assetId,providerId})} onApply={async(assetId,fieldKeys)=>{await call("apply_autotag_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onApplyRecognition={async(assetId,fieldKeys)=>{await call("apply_recognition_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onRepairSource={desktop()?recoverDownloadSourceTags:undefined} onRetry={async(assetId)=>{await call("retry_autotag",{assetId});await loadAutotagState();}} /></section>
     {:else if view === "library" && !hostTools && !pageViews.length}
@@ -15375,7 +15377,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {@const listed = [...ownCollections.map(item => item.name), ...organizedPhonePlaylists.folders.map(folder => folder.name), ...phonePlaylistGroups.groups.flatMap(group => group.rows.map(row => row.imported?.title ?? row.collection?.name ?? ""))]}
       {#snippet playlistRow(id: string, title: string, count: number | null)}
         {@const collection = namedCollections.find(item => item.id === id)}
-        <ListRow class="phone-playlist-row" {title} meta={count !== null ? String(count) : ""} active={!phone && collectionId === id && view === "collections"}
+        <ListRow class="phone-playlist-row" kind={id === "history" || id === DOWNLOADS_PLAYLIST_ID ? "history" : id === favoritesRowId ? "liked" : "playlists"} {title} meta={count !== null ? String(count) : ""} active={!phone && collectionId === id && view === "collections"}
           onclick={() => { if (id === DOWNLOADS_PLAYLIST_ID && webDownloads) { openPlayerPanel("downloads"); void refreshJobs(); } else void openPlaylist(id); }} menuLabel={`More actions for ${title}`}
           onmenu={point => { playlistActions = { collection: collection ?? { id, name: title, trackCount: 0 }, anchor: { x: point.x, y: point.y } }; }}>
           {#snippet art()}<span class="phone-playlist-art"><PlaylistArtwork coverUrl={(collection as { artworkUrl?: string | null } | undefined)?.artworkUrl} urls={phonePlaylistArtwork[id] ?? []} fallback={id === favoritesRowId ? "♥︎" : id === "history" ? "◷" : id === DOWNLOADS_PLAYLIST_ID ? "↓" : "♫"} /></span>{/snippet}
@@ -15429,12 +15431,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {@const showRadioEntry = Boolean(guestRadioHttp && page.views?.includes("radio") && shows("Saved stations"))}
           <div class="playlist-page-rows">
             {#if showRadioEntry}
-              <ListRow class="phone-playlist-row" title="Saved stations" meta={String(guestRadioFavorites.length)} onclick={() => openGuestRadioFavorites(true)}>
+              <ListRow class="phone-playlist-row" kind="radio" title="Saved stations" meta={String(guestRadioFavorites.length)} onclick={() => openGuestRadioFavorites(true)}>
                 {#snippet art()}<span class="phone-playlist-art"><PlaylistArtwork urls={[]} fallback="◉" /></span>{/snippet}
               </ListRow>
             {/if}
             {#each personal as entry (entry.id)}
-              <ListRow class="phone-playlist-row" title={entry.name} meta={entry.meta} onclick={() => void openPlaylist(entry.id)}>
+              <ListRow class="phone-playlist-row" kind={entry.id === "history" ? "history" : "liked"} title={entry.name} meta={entry.meta} onclick={() => void openPlaylist(entry.id)}>
                 {#snippet art()}<span class="phone-playlist-art"><PlaylistArtwork urls={[]} fallback={entry.glyph} /></span>{/snippet}
               </ListRow>
             {/each}
@@ -16892,7 +16894,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <p class="lazy-view-status" role="status">Loading Now Playing…</p>
       </div>
     {:then NowPlayingView}
-    <NowPlayingView monochromeBackdrop={isMonochromePreset(appearancePalette)} onStation={stationPlaying} {radioLyrics} onRadioLyricsShown={radioLyricsShown} playlistOrigin={playingPlaylistOrigin} onOpenPlaylistOrigin={openPlayingPlaylist} outputDelayMs={visualDelayMs} playbackIdentity={lyricsClockIdentity} sample={visualSample} onOpenDisplay={(rect) => openDisplayMenu(rect)} beat={{ track: npBeatGrid.track, pulse: beatDetectionOn ? npBeatPulse : "off", ring: beatDetectionOn ? npBeatRing : "off", latencyMs: visualDelayMs, live: npBeatLive?.estimate ?? null, liveAtMs: npBeatLive?.atMs ?? 0 }} ambientBackground={npBackground === "ambient"} artworkStyle={npArtworkStyle} recordLabel={npRecordLabel} spinSeconds={npSpinSeconds} spinLock={spinLockFor(npSpinSpeed, npSpinMultiplier)} backgroundMovement={npMovement} sideBySide={(!remoteParty || page.lyrics) && sideBySideActive(npSideLyrics, phone, screenWidth)} onNoLyrics={none => npNoLyrics = none} playing={!paused && !bufferingAudio} artworkGestures={phone ? { onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), onSwipeDown: closePhonePlayer, threshold: 64 } : undefined} notesPlaylistId={nowPlayingNotesSource.playlistId} notesPosition={nowPlayingNotesSource.position} notesOccurrenceId={nowPlayingNotesSource.occurrenceId} {artworkTrack} {musicVideoVersion} {showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} setTrack={nowPlayingTrack} onSeek={remoteParty ? undefined : seekChapter} track={expandedPlayingTrack ?? nowPlayingTrack} lyricsTrack={currentLyricsTrack ?? nowPlayingTrack} absolutePosition={position} loadLyrics={remoteParty && !page.lyrics ? undefined : loadCurrentLyrics} findLyrics={page.lyrics ? ()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()}) : undefined} chooseLyrics={chooseCurrentLyrics} saveLyrics={canEmbedLyrics ? embedCurrentLyrics : undefined} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} translationOthers={lyricsTranslationOthers} changeTranslationLanguage={hostTools ? rememberLyricsTranslationLanguage : undefined} translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} {translationFallbackAvailable} translateLyrics={hostTools ? translateCurrentTrackLyrics : null} wordLookup={remoteParty ? null : { manage: hostTools, translate: hostTools, explain: hostTools && wordExplanationAvailable, words: hostTools && !lyricsTranslationByModel, ai: hostTools ? lyricsTranslationModel : null, reload: async () => setLyricsTranslation(await call<LyricsTranslationStatus>("get_connections")) }} openTranslationSettings={hostTools ? openTranslationSettings : undefined} syncLyrics={hostTools && canIdentifyPlaying ? (playingTrack && currentLyricsTrack?.id === playingTrack.id && nativeSnapshot?.status === "playing" && !paused && !playingRadioStation && !playingTrack.playbackRange && !nativeSnapshot?.chapter ? () => syncLyricsWithAudio(playingTrack!.id) : undefined) : undefined} syncScope={JSON.stringify([playingTrack?.id??null,nativeSnapshot?.generation??null,seekSerial,nativeSnapshot?.entryId??null])} title={playerDisplayText.title} displayArtist={showSetTitleChoice ? playerDisplayText.artist : undefined}
+    <NowPlayingView monochromeBackdrop={isMonochromePreset(appearancePalette)} onStation={stationPlaying} {radioLyrics} onRadioLyricsShown={radioLyricsShown} playlistOrigin={playingPlaylistOrigin} onOpenPlaylistOrigin={openPlayingPlaylist} outputDelayMs={visualDelayMs} playbackIdentity={lyricsClockIdentity} sample={visualSample} onOpenDisplay={(rect) => openDisplayMenu(rect)} beat={{ track: npBeatGrid.track, pulse: beatDetectionOn ? npBeatPulse : "off", ring: beatDetectionOn ? npBeatRing : "off", latencyMs: visualDelayMs, live: npBeatLive?.estimate ?? null, liveAtMs: npBeatLive?.atMs ?? 0 }} ambientBackground={npBackground === "ambient" && coverWash(appearancePalette) > 0} artworkStyle={npArtworkStyle} recordLabel={npRecordLabel} spinSeconds={npSpinSeconds} spinLock={spinLockFor(npSpinSpeed, npSpinMultiplier)} backgroundMovement={npMovement} sideBySide={(!remoteParty || page.lyrics) && sideBySideActive(npSideLyrics, phone, screenWidth)} onNoLyrics={none => npNoLyrics = none} playing={!paused && !bufferingAudio} artworkGestures={phone ? { onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), onSwipeDown: closePhonePlayer, threshold: 64 } : undefined} notesPlaylistId={nowPlayingNotesSource.playlistId} notesPosition={nowPlayingNotesSource.position} notesOccurrenceId={nowPlayingNotesSource.occurrenceId} {artworkTrack} {musicVideoVersion} {showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} setTrack={nowPlayingTrack} onSeek={remoteParty ? undefined : seekChapter} track={expandedPlayingTrack ?? nowPlayingTrack} lyricsTrack={currentLyricsTrack ?? nowPlayingTrack} absolutePosition={position} loadLyrics={remoteParty && !page.lyrics ? undefined : loadCurrentLyrics} findLyrics={page.lyrics ? ()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()}) : undefined} chooseLyrics={chooseCurrentLyrics} saveLyrics={canEmbedLyrics ? embedCurrentLyrics : undefined} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} translationOthers={lyricsTranslationOthers} changeTranslationLanguage={hostTools ? rememberLyricsTranslationLanguage : undefined} translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} {translationFallbackAvailable} translateLyrics={hostTools ? translateCurrentTrackLyrics : null} wordLookup={remoteParty ? null : { manage: hostTools, translate: hostTools, explain: hostTools && wordExplanationAvailable, words: hostTools && !lyricsTranslationByModel, ai: hostTools ? lyricsTranslationModel : null, reload: async () => setLyricsTranslation(await call<LyricsTranslationStatus>("get_connections")) }} openTranslationSettings={hostTools ? openTranslationSettings : undefined} syncLyrics={hostTools && canIdentifyPlaying ? (playingTrack && currentLyricsTrack?.id === playingTrack.id && nativeSnapshot?.status === "playing" && !paused && !playingRadioStation && !playingTrack.playbackRange && !nativeSnapshot?.chapter ? () => syncLyricsWithAudio(playingTrack!.id) : undefined) : undefined} syncScope={JSON.stringify([playingTrack?.id??null,nativeSnapshot?.generation??null,seekSerial,nativeSnapshot?.entryId??null])} title={playerDisplayText.title} displayArtist={showSetTitleChoice ? playerDisplayText.artist : undefined}
       titleMode={playbackDisplay.title} onTitleModeChange={showSetTitleChoice ? title => setPlaybackDisplay({ title }) : undefined}
       artworkFailed={Boolean(artworkTrack.artworkUrl && failedArtwork[artworkTrack.artworkUrl])}
       onArtworkError={url => void recoverDisplayArtwork(artworkTrack, url)}
@@ -17216,8 +17218,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   .player-panel-status button { min-height: 44px; }
   .party-ended { display: grid; gap: 1rem; grid-area: 1 / 1 / -1 / -1; margin: auto; padding: 1rem; text-align: center; }
   .party-ended h1 { margin: 0; color: var(--party); font-size: 1.4rem; }
-  .app-shell { --party: var(--party-chrome, #e879f9); }
-  .app-shell.light { --party: var(--party-chrome, #a21caf); }
   .party-button { position: relative; flex: none; order: 4; margin-inline-start: auto; width: 34px; height: 34px; padding: 0; display: grid; place-items: center; }
   .phone-library-heading > .party-button { order: 0; }
   .party-button.waiting::after { content: ""; position: absolute; top: 3px; right: 3px; width: 8px; height: 8px; border-radius: 50%; background: var(--party); }
@@ -17228,9 +17228,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   .party-rename { display: flex; max-width: 100%; }
   .party-rename input { min-width: 0; }
   .party-vote { position: relative; }
-  .party-vote span { position: absolute; bottom: 0; right: 0; padding: 1px 3px; border-radius: 8px; background: var(--raised); color: var(--text); font-size: 10px; line-height: 1; }
+  .party-vote span { position: absolute; bottom: 0; right: 0; padding: 1px 3px; border-radius: var(--preset-corner, 8px); background: var(--raised); color: var(--text); font-size: 10px; line-height: 1; }
   .app-shell:not(.phone) .party-vote span { right: -11px; bottom: -4px; }
-  .player-scrubber progress { flex: 1; width: 0; height: 4px; border: none; border-radius: 2px; overflow: hidden; appearance: none; background: color-mix(in srgb, var(--text) 24%, transparent); }
+  .player-scrubber progress { flex: 1; width: 0; height: 4px; border: none; border-radius: var(--preset-corner, 2px); overflow: hidden; appearance: none; background: color-mix(in srgb, var(--text) 24%, transparent); }
   .player-scrubber progress::-webkit-progress-bar { background: transparent; }
   .player-scrubber progress::-webkit-progress-value { background: var(--accent); }
   .player-scrubber progress::-moz-progress-bar { background: var(--accent); }

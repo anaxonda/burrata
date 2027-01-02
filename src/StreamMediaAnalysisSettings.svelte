@@ -61,7 +61,7 @@
 <style>
   .stream-media-analysis-control{display:flex;align-items:center;gap:.65rem;flex-wrap:wrap;margin:.35rem 0 .65rem}
   .stream-media-analysis-control small{color:var(--muted,#aeb8b3);font-size:.82rem}
-  .local-waveform-analysis-control{display:grid;gap:.55rem;margin:.75rem 0 .65rem;padding:.7rem .8rem;border:1px solid var(--line,#35413c);border-radius:8px;background:color-mix(in srgb,var(--surface,#1a211e) 72%,transparent)}
+  .local-waveform-analysis-control{display:grid;gap:.55rem;margin:.75rem 0 .65rem;padding:.7rem .8rem;border:1px solid var(--line,#35413c);border-radius:var(--preset-corner, 8px);background:color-mix(in srgb,var(--surface,#1a211e) 72%,transparent)}
   .local-waveform-analysis-copy{display:grid;gap:.25rem;max-width:60rem}
   .local-waveform-analysis-copy strong{font-size:.9rem}
   .local-waveform-analysis-copy small,.local-waveform-analysis-action small{color:var(--muted,#aeb8b3);font-size:.82rem;line-height:1.45}

@@ -4,7 +4,7 @@
   import SettingRow from "./SettingRow.svelte";
   import SettingsDisclosure from "./SettingsDisclosure.svelte";
   import type { Snippet } from "svelte";
-  import { INTERFACE_FONTS, type InterfaceFont } from "./lib/interface-font";
+  import { INTERFACE_FONTS, interfaceFontChoices, type InterfaceFont } from "./lib/interface-font";
   import { readName, saveName } from "./lib/device-name";
   import { APPEARANCE_PRESETS, DEFAULT_PRINT_THEME, PRINT_CORNERS, PRINT_PALETTES, type PrintTheme } from "./lib/print-theme";
 
@@ -68,7 +68,7 @@
   {/if}
   {#if onInterfaceFont}
     <SettingRow label="Interface font" wrap={false}>
-      <SettingChoice id="appearance-font" label="Interface font" wrapValue value={interfaceFont} options={INTERFACE_FONTS}
+      <SettingChoice id="appearance-font" label="Interface font" wrapValue value={interfaceFont} options={interfaceFontChoices(interfaceFont)}
         onchange={value => {
           const choice = INTERFACE_FONTS.find(option => option.value === value);
           if (choice) onInterfaceFont?.(choice.value);

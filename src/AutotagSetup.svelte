@@ -82,7 +82,7 @@
 {#if onSave}<div class="actions"><button class="primary" type="button" disabled={busy} onclick={onSave}>{busy ? "Saving…" : "Save tagging settings"}</button></div>{/if}
 
 <style>
-  .autotag-note { margin:0 0 6px; color:#e6a38f; font-size:11px; }
+  .autotag-note { margin:0 0 6px; color:var(--warning); font-size:11px; }
   .dependencies { padding:10px 0 0; color:var(--muted); }
   .dependencies summary { cursor:pointer; font-size:12px; }
   .dependencies ul { display:grid; gap:10px; margin:12px 0 0; padding:0; list-style:none; }
@@ -90,9 +90,9 @@
   .dependencies li>span:nth-child(2) { display:grid; gap:2px; min-width:0; }
   .dependencies li strong { color:var(--text); font-weight:550; }
   .dependencies li small { color:var(--muted); }
-  .indicator { color:var(--accent); font-size:13px; }.missing .indicator,.missing .dependency-status { color:#e6a38f; }
+  .indicator { color:var(--accent); font-size:13px; }.missing .indicator,.missing .dependency-status { color:var(--warning); }
   .dependency-status { font-size:10px; }
-  .error { color:#e6a38f; font-size:11px; }
+  .error { color:var(--danger); font-size:11px; }
   .actions { display:flex; justify-content:flex-end; margin-top:13px; }
   .actions button { min-height:36px; padding:8px 12px; }
 </style>

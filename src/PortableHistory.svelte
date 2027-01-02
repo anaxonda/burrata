@@ -96,7 +96,7 @@
   .actions { display:flex; justify-content:flex-start; margin:18px 0 12px; }
   .primary { background:var(--accent,#7aa2ff); color: var(--accent-ink); font-weight:650; }
   .parts { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 12px; }
-  .preview { display:grid; gap:4px; margin:12px 0 18px; padding:12px; border:1px solid var(--line,#444); border-radius:8px; }
+  .preview { display:grid; gap:4px; margin:12px 0 18px; padding:12px; border:1px solid var(--line,#444); border-radius:var(--preset-corner, 8px); }
   .preview span { color:var(--muted); font-size:.9rem; }
   .advanced,.privacy-details { border-top:1px solid var(--line,#444); padding-top:12px; margin-top:12px; }
   summary { cursor:pointer; font-weight:600; }

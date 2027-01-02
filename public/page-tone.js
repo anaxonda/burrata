@@ -17,18 +17,18 @@
       colour = printTheme.palette === "rose" ? "#ffdce6" : printTheme.palette === "blue" ? "#d9edff" : "#fff2ad";
     } else if (preset === "rave" || preset === "rave-dark") {
       var dark = preset === "rave-dark";
-      colour = dark ? "#000000" : "#ffe94d";
+      colour = dark ? "#000000" : "#fbe53a";
       document.documentElement.style.colorScheme = dark ? "dark" : "light";
     } else if (preset === "okabe-ito") {
       var light = prefersLight();
-      colour = light ? "#f5f7fa" : "#171a1f";
+      colour = light ? "#f7f7f5" : "#141414";
       document.documentElement.style.colorScheme = light ? "light" : "dark";
     } else if (preset === "monochrome" || preset === "monochrome-dark") {
       var darkMono = preset === "monochrome-dark";
-      colour = darkMono ? "#171717" : "#f7f7f7";
+      colour = darkMono ? "#121212" : "#f5f5f5";
       document.documentElement.style.colorScheme = darkMono ? "dark" : "light";
     } else if (prefersLight()) {
-      colour = "#f6f8f4";
+      colour = "#f2f5ef";
     }
     if (!colour) return;
     document.documentElement.style.backgroundColor = colour;

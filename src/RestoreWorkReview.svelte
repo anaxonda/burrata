@@ -184,7 +184,7 @@
   .restore-work-review .snapshot { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
   .restore-work-review fieldset { display: grid; gap: 8px; border: 0; border-top: 1px solid var(--line); padding: 12px 0 0; }
   .restore-work-review legend { padding: 0 8px 0 0; font-size: 13px; font-weight: 650; }
-  .work-category { display: grid; grid-template-columns: 18px minmax(0,1fr) auto; align-items: start; gap: 10px; padding: 10px; border: 1px solid var(--line); border-radius: 9px; cursor: pointer; }
+  .work-category { display: grid; grid-template-columns: 18px minmax(0,1fr) auto; align-items: start; gap: 10px; padding: 10px; border: 1px solid var(--line); border-radius: var(--preset-corner, 9px); cursor: pointer; }
   .work-category input { margin: 3px 0 0; }
   .work-copy { display: grid; gap: 4px; }
   .work-copy small { color: var(--muted); line-height: 1.4; }

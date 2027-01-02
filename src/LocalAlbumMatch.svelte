@@ -43,5 +43,5 @@
   {/if}
 </Dialog>
 <style>
-  footer{display:flex;align-items:start;justify-content:space-between;gap:12px}p{color:var(--muted);font-size:.9rem;line-height:1.4}label{display:grid;gap:6px;margin:12px 0}.folder{font-size:.8rem;overflow-wrap:anywhere}.candidates{display:grid;gap:10px}article{display:flex;align-items:start;justify-content:space-between;gap:12px;padding:12px;border:1px solid var(--line);border-radius:8px}article p{margin:5px 0}article button{flex:none}a{color:var(--accent)}.linked{color:var(--accent)}footer{margin-top:16px}button,input,select{font:inherit}button{cursor:pointer}@media(max-width:600px){article{flex-direction:column}}
+  footer{display:flex;align-items:start;justify-content:space-between;gap:12px}p{color:var(--muted);font-size:.9rem;line-height:1.4}label{display:grid;gap:6px;margin:12px 0}.folder{font-size:.8rem;overflow-wrap:anywhere}.candidates{display:grid;gap:10px}article{display:flex;align-items:start;justify-content:space-between;gap:12px;padding:12px;border:1px solid var(--line);border-radius:var(--preset-corner, 8px)}article p{margin:5px 0}article button{flex:none}a{color:var(--accent)}.linked{color:var(--accent)}footer{margin-top:16px}button,input,select{font:inherit}button{cursor:pointer}@media(max-width:600px){article{flex-direction:column}}
 </style>

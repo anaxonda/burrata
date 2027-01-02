@@ -132,7 +132,7 @@ it.each([[true, 1024], [false, 320]] as const)("uses one local preset choice (ho
     expect(loadPrintTheme().corners).toBe("round");
     expect(loadInterfaceFont()).toBe("serif");
     await chooseFont("theme");
-    expect(fontButton.getAttribute("aria-label")).toBe("Interface font: Theme default");
+    expect(fontButton.getAttribute("aria-label")).toBe("Interface font: App default");
     expect(localStorage.getItem(INTERFACE_FONT_KEY)).toBeNull();
 
     const reset = target.querySelector<HTMLButtonElement>('button[aria-label="Reset print theme"]')!;

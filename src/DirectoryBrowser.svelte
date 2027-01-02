@@ -738,7 +738,7 @@
   .directory-add-path input { flex:1 1 200px; min-width:0; min-height:34px; }
   .phone .directory-scan-note,.phone .directory-error,.phone .directory-scan-status { padding:4px 12px; }
   .directory-error { color:var(--danger); }.directory-scan-note { color:var(--muted); }
-  .directory-scan-status { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:8px 10px; background:var(--raised); border-radius:6px; font-size:.85rem; }
+  .directory-scan-status { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:8px 10px; background:var(--raised); border-radius:var(--preset-corner, 6px); font-size:.85rem; }
   @container folder-pane (max-width:600px) {
   }
   @media(max-width:600px) { .directory-browser { padding:8px; }.directory-toolbar { align-items:center; }.directory-view-tools > input { flex:1 1 100%; min-width:0; max-width:none; } }

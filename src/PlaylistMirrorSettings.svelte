@@ -139,7 +139,7 @@ import { compareTrackText } from "./lib/track-sort";
 </dialog>
 
 <style>
-  .playlist-mirror-dialog { margin:auto; width: min(480px, calc(100vw - 32px)); max-height: min(80vh, 680px); overflow: auto; border: 1px solid var(--line); border-radius: 14px; padding: 20px; color: var(--text); background: var(--panel); box-shadow: 0 20px 70px #0008; }
+  .playlist-mirror-dialog { margin:auto; width: min(480px, calc(100vw - 32px)); max-height: min(80vh, 680px); overflow: auto; border: 1px solid var(--line); border-radius: var(--preset-corner, 14px); padding: 20px; color: var(--text); background: var(--panel); box-shadow: 0 20px 70px #0008; }
   .playlist-mirror-dialog::backdrop { background:#0009; }
   header, footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   header h2 { margin: 0; font-size: 18px; }
@@ -148,7 +148,7 @@ import { compareTrackText } from "./lib/track-sort";
   .settings-option { display: flex; flex-direction:row; gap: 10px; align-items: flex-start; padding: 12px 0; }
   .settings-option span { display: grid; gap: 4px; }
   .settings-option small, .playlist-mirror-metadata-note { color: var(--muted); }
-  .playlist-mirror-metadata-note { padding: 10px; border-radius: 8px; background: var(--raised); }
+  .playlist-mirror-metadata-note { padding: 10px; border-radius: var(--preset-corner, 8px); background: var(--raised); }
   footer { justify-content: flex-end; margin-top: 18px; }
-  select { color: inherit; background: var(--raised); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  select { color: inherit; background: var(--raised); border: 1px solid var(--line); border-radius: var(--preset-corner, 8px); padding: 8px 10px; }
 </style>

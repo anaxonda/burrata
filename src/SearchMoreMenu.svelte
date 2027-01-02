@@ -44,7 +44,7 @@
   .search-more-switches label { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; margin: 0; text-align: left; line-height: 1.3; }
   .search-more-switches label.search-more-row { min-height: 36px; padding: 4px 8px; font-size: 13px; }
   .search-more-switches label.sheet-row { min-height: 48px; }
-  input { appearance: none; -webkit-appearance: none; flex: none; display: grid; place-items: center; width: 18px; height: 18px; min-height: 0; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 5px; background: var(--base); }
+  input { appearance: none; -webkit-appearance: none; flex: none; display: grid; place-items: center; width: 18px; height: 18px; min-height: 0; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--preset-corner, 5px); background: var(--base); }
   input:checked { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
   input:checked::after { content: ""; width: 9px; height: 5px; margin-top: -2px; border-left: 2px solid var(--accent-ink); border-bottom: 2px solid var(--accent-ink); transform: rotate(-45deg); }
 </style>
