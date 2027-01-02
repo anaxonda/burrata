@@ -922,7 +922,7 @@ describe("ArtistPage", () => {
   it.each([
     ["not configured", "Connect Last.fm in Settings to load top tracks."],
     ["unavailable", "Unavailable right now"],
-    ["available", "No Last.fm top tracks to display for this artist."],
+    ["available", ""],
   ])("shows the specific Last.fm empty state for %s", async (status, message) => {
     const ref = artist("lastfm-coverage-artist", "Fixture Artist");
     const getArtistProfile = vi.fn(async () => ({
@@ -933,7 +933,9 @@ describe("ArtistPage", () => {
       initialArtistRef: ref.artist, initialSection: "overview", getArtistProfile,
     });
     await settle();
-    expect(target.querySelector(".top-tracks")?.textContent).toContain(message);
+    // Nothing to list, nothing to do and nothing failed: no section at all.
+    if (!message) expect(target.querySelector(".top-tracks")).toBeNull();
+    else expect(target.querySelector(".top-tracks")?.textContent).toContain(message);
     const retry = [...target.querySelectorAll<HTMLButtonElement>(".top-tracks button")]
       .find(button => button.textContent === "Retry");
     if (status === "unavailable") {
