@@ -2890,7 +2890,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     open: release => void openSearchAlbum(release),
     // Only the latest Play starts: an earlier album that answers late stays quiet.
     play: release => { const request = ++albumRowPlay; return withAlbumTracks(release, tracks => request === albumRowPlay ? playReleaseAlbum(tracks, null) : undefined); },
-    openArtist: release => { const credit = release.credits[0]; if (credit?.artist) void discoverArtistRef(credit.artist, "overview", [], credit.name, true); },
+    openArtist: release => { const credit = release.credits[0]; if (credit?.artist) void discoverArtistRef(credit.artist, "overview", [], credit.name); },
     actions: release => ({
       play: { run: () => void popularAlbumRows.play(release) },
       next: { ariaLabel: `Play album ${release.title} next`, run: () => void withAlbumTracks(release, tracks => queueArtistTracks(tracks, "next")) },
@@ -9405,10 +9405,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (granted && (!granted.includes("musicbrainz") || !granted.includes(artist.provider))) return;
     let current = true;
     let retry: ReturnType<typeof setTimeout> | undefined;
-    const lookup = (retryOnEmpty: boolean) => call<ArtistRef[]>("catalog_artist_crosswalk", { artist, name: name || untrack(() => activeArtistName.trim()) }).then(links => {
+    const again = () => { retry = setTimeout(() => void lookup(false), 6000); };
+    const lookup = (first: boolean): Promise<void> => call<ArtistRef[]>("catalog_artist_crosswalk", { artist, name: name || untrack(() => activeArtistName.trim()) }).then(links => {
       if (!current || grantKey !== guestArtistGrantKey) return;
-      // A transient provider error also yields an empty answer; ask once more shortly (proven misses are cached).
-      if ((!Array.isArray(links) || !links.length) && retryOnEmpty && artist.provider !== "musicbrainz") { retry = setTimeout(() => void lookup(false), 6000); return; }
+      // A provider error also yields an empty answer, so ask once more shortly. A proven "no links" is answered from
+      // the cache then, without another provider request.
+      if ((!Array.isArray(links) || !links.length) && first) { again(); return; }
       if (!Array.isArray(links) || !links.length) return;
       const merged = new Map(linkedArtistRefs.map(ref => [`${ref.provider}:${ref.id}`, ref]));
       for (const ref of links) merged.set(`${ref.provider}:${ref.id}`, ref);
@@ -9422,7 +9424,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         return;
       }
       linkedArtistRefs = visible;
-    }).catch(() => {});
+    }).catch(() => { if (current && first) again(); });
     void lookup(true);
     return () => { current = false; if (retry) clearTimeout(retry); };
   });
@@ -13467,7 +13469,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
               if(searchRelease?.release.provider!==releaseRef.provider||searchRelease.release.id!==releaseRef.id||searchReleaseBusy||!searchReleaseTracks.length)throw new Error("Catalog release did not finish loading");
             } else if (target.kind === "spotify_artist") {
               if (!/^[A-Za-z0-9]{22}$/.test(target.spotifyArtistId)) throw new Error("invalid target");
-              await discoverArtistRef({ provider: "spotify", id: target.spotifyArtistId }, "overview", [], "", true, null, true);
+              await discoverArtistRef({ provider: "spotify", id: target.spotifyArtistId }, "overview", [], "", false, null, true);
             } else if (target.kind === "spotify_profile") {
               const profileUrl = normalizeSpotifyUserProfileUrl(`https://open.spotify.com/user/${encodeURIComponent(target.spotifyProfileId)}`);
               if (!profileUrl) throw new Error("invalid target");
@@ -14919,7 +14921,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           if (view !== "library") await navigate("library", false);
           break;
         }
-        case "artist": await discoverArtistRef({ provider: target.provider, id: target.id } as ArtistRef, "overview", [], "", target.provider === "spotify"); break;
+        case "artist": await discoverArtistRef({ provider: target.provider, id: target.id } as ArtistRef); break;
         case "spotifyAlbum": await openSpotifyAlbum(target.id, ""); break;
         case "playlist":
           if (target.id === DOWNLOADS_PLAYLIST_ID || collections.some(item => item.id === target.id)) await openPlaylist(target.id);
@@ -16022,7 +16024,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             allowPopularity: artistPlacesPopularityAllowed, allowChart: regionalChartAllowed === true,
             albumRows: popularAlbumsAllowed ? popularAlbumRows : undefined,
             onModeChange: (mode: "artists" | "charts" | "popular") => placesMode = mode,
-            onOpenArtist: (item: ArtistPlace) => void discoverArtistRef(item.artist, "overview", [], item.name, true),
+            onOpenArtist: (item: ArtistPlace) => void discoverArtistRef(item.artist, "overview", [], item.name),
             onOpenChartSong: (song: RegionalChartEntry) => void openChartSong(song),
           }} />
       {/key}
@@ -16035,7 +16037,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             if (worksDiscovery?.key === active.key) worksViewInstance = (instance ?? undefined) as typeof worksViewInstance;
           }}
           componentProps={{ call, phoneNav: phone && discoveryDestinations.includes("works") ? { back: mobileListBack, party: partyButton, types: adjacentDiscoveryTypes, type: "works", onType: chooseAdjacentType } : undefined, initialDraft: active.draft, initialState: active.state, allowLibrary: worksLibraryAllowed,
-            onPlayTrack: playArtistTrack, onOpenArtist: (artist: ArtistRef, name: string) => void discoverArtistRef(artist, "overview", [], name, true),
+            onPlayTrack: playArtistTrack, onOpenArtist: (artist: ArtistRef, name: string) => void discoverArtistRef(artist, "overview", [], name),
             allowPublic: worksPublicAllowed, searchComposers: searchWorksComposers, onNavigate: rememberRoute,
             onBack: backFromWorks, onOpenLibrary: openLibraryWorks }} />
       {/key}
