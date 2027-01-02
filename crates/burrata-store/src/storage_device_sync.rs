@@ -6401,7 +6401,7 @@ impl Store {
         if !unchanged {
             for (_, _, track) in &entries {
                 ensure_track(&tx, track)?;
-                promote_track(&tx, &track.id)?;
+                promote_replicated_track(&tx, &track.id)?;
             }
         }
         for (key, listing) in observations {

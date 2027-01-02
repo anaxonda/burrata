@@ -954,8 +954,15 @@ impl DownloadService {
             ctx
         };
         workers.1.retain(|handle| !handle.is_finished());
+        // The worker acts for whoever asked; a restored job has only what its songs recorded.
+        let marks = crate::handlers::CallerMarks::capture();
         workers.1.push(tokio::spawn(async move {
-            service.run(ctx, op, indices, rx).await;
+            let _ = marks
+                .scope(Box::pin(async move {
+                    service.run(ctx, op, indices, rx).await;
+                    Ok(Value::Null)
+                }))
+                .await;
         }));
     }
 
@@ -1762,6 +1769,10 @@ impl DownloadService {
             }
             inner.cancelled = false;
             inner.matching = true;
+            // A retry by someone who may not spend keeps it so; the mark only ever adds.
+            for entry in &mut inner.tracks {
+                entry.track = download_caller(std::mem::take(&mut entry.track));
+            }
             if let Some(tx) = &inner.cancel {
                 tx.send_replace(true);
             }
@@ -2374,6 +2385,7 @@ impl CtxSourceOps {
 /// Keep the caller's spending restrictions when the download moves to a worker.
 pub(crate) fn download_caller(mut track: Track) -> Track {
     if !crate::dispatch::may_spend()
+        || burrata_store::storage::is_non_owner_call()
         || !crate::device_sync::CALLER
             .try_with(|caller| caller.owner)
             .unwrap_or(true)

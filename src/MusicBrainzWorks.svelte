@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from "svelte";
   import PageError from "./PageError.svelte";
+  import { scrollPage } from "./lib/auto-page";
   import ListHeader from "./ListHeader.svelte";
   import { matchesListFilter } from "./lib/list-filter";
   import { webDevice } from "./lib/web-device.svelte";
@@ -167,14 +168,15 @@
   }
 
   async function loadWorks() {
-    if (worksBusy || worksOffset === null || !composerId) return;
+    if (!canBrowse || worksBusy || worksOffset === null || !composerId) return;
+    const artistMbid = composerId;
     const offset = worksOffset;
     const generation = panelGeneration;
     worksError = false;
     worksBusy = true;
     try {
-      const page = await call<WorkPage<WorkSummary>>("list_composer_works", { artistMbid: composerId, offset, limit: pageSize });
-      if (generation !== panelGeneration) return;
+      const page = await call<WorkPage<WorkSummary>>("list_composer_works", { artistMbid, offset, limit: pageSize });
+      if (!canBrowse || generation !== panelGeneration || composerId !== artistMbid) return;
       works = appendUnique(works, page.items);
       worksOffset = nextOffset(page, offset);
     } catch {
@@ -222,7 +224,7 @@
   }
 
   async function loadRecordings() {
-    if (!detail || recordingsBusy || recordingOffset === null) return;
+    if (!canBrowse || !detail || recordingsBusy || recordingOffset === null) return;
     const generation = detailGeneration;
     const offset = recordingOffset;
     const mbid = detail.mbid;
@@ -231,7 +233,7 @@
     recordingsError = false;
     try {
       const page = await call<WorkPage<WorkRecording>>("list_work_recordings", { workMbid: mbid, offset, limit: pageSize });
-      if (generation !== detailGeneration) return;
+      if (!canBrowse || generation !== detailGeneration) return;
       recordings = appendUnique(recordings, page.items);
       recordingOffset = nextOffset(page, offset);
     } catch {
@@ -362,7 +364,9 @@
             <p>{recordingOffset === null ? "MusicBrainz lists no recordings for this work." : "This page has no performance links."}</p>
           {/if}
           {#if recordingOffset !== null}
-            <button type="button" disabled={recordingsBusy} onclick={() => void loadRecordings()}>{recordingsError ? "Retry recordings" : recordingsOpened ? "Load more recordings" : "Show linked recordings"}</button>
+            <button type="button" use:scrollPage={{ key: `${detail.mbid}:${visibleRecordings.length}`,
+              enabled: canBrowse && recordingsOpened && visibleRecordings.length > 0 && !recordingsBusy && !recordingsError, onMore: loadRecordings }}
+              disabled={recordingsBusy} onclick={() => void loadRecordings()}>{recordingsError ? "Retry recordings" : recordingsOpened ? "Load more recordings" : "Show linked recordings"}</button>
           {/if}
         {/if}
       {:else}
@@ -390,7 +394,9 @@
           <p>{worksOffset === null ? "MusicBrainz lists no composed works for this artist." : "No composer credits matched on this page."}</p>
         {/if}
         {#if worksOffset !== null}
-          <button type="button" disabled={worksBusy} onclick={() => void loadWorks()}>{worksError ? "Retry works" : "Load more works"}</button>
+          <button type="button" use:scrollPage={{ key: `${composerId}:${works.length}`,
+            enabled: canBrowse && works.length > 0 && !worksBusy && !worksError, onMore: loadWorks }}
+            disabled={worksBusy} onclick={() => void loadWorks()}>{worksError ? "Retry works" : "Load more works"}</button>
         {/if}
       {/if}
     {/if}

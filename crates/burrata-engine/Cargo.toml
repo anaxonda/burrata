@@ -44,7 +44,7 @@ symphonia-experiment = { package = "symphonia", version = "=0.5.5", default-feat
 symphonia-opus-adapter = { package = "symphonia-adapter-libopus", version = "=0.2.9", default-features = false, features = ["bundled"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
 burrata-store = { workspace = true, features = ["test-support"] }

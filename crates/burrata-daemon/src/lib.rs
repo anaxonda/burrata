@@ -32,7 +32,6 @@ pub mod http;
 mod lan;
 mod local_files_host;
 pub mod net_policy;
-mod own_networks;
 pub mod party;
 pub mod plain_http;
 pub mod playback;

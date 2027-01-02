@@ -279,7 +279,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { QueueRadioController, queueRadioSeedKey } from "./lib/queue-radio";
   import { onPlaybackTakeover } from "./lib/playback-claim";
   import { globalQueueIndex, localQueueIndex, queuePageOffsetForSnapshot } from "./lib/queue-page";
-  import { broadcast, broadcastWrite, observationKey, isStationPlaybackTrack, webRadioTrack, radioSongTrackFromSnapshot } from "./lib/radio-song-identity";
+  import { broadcast, broadcastWrite, observationKey, isStationPlaybackTrack, isTemporaryStation, webRadioTrack, radioSongTrackFromSnapshot } from "./lib/radio-song-identity";
   import { previousRadioDetections } from "./lib/radio-queue";
   import { sameTrackIdentity } from "./lib/track-identity";
   import { PendingSortAvailabilityRefresh, sortAvailabilityIsPending } from "./lib/pending-sort-availability";
@@ -3733,7 +3733,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   type RecognitionTimingAnchor = { shazamMatchOffsetSeconds:number; capturedAudioStartPositionSeconds:number; capturedAudioDurationSeconds:number; sourceGeneration:number; seekSerial:number; trackId:string; entryId:string };
   type PlayingTrackIdentification = { trackId:string; title?:string|null; artist?:string|null; note?:string; timingAnchor?:RecognitionTimingAnchor|null };
   /** The server listens to its own player: a song that plays in this browser cannot be identified there. Radio has its own path. */
-  const canIdentifyPlaying = $derived.by(() => !capabilities().browserAudio || (Boolean(playingRadioStation) && !capabilities().guest));
+  const canIdentifyPlaying = $derived.by(() => !isTemporaryStation(playingTrack) && (!capabilities().browserAudio || (Boolean(playingRadioStation) && !capabilities().guest)));
   async function identifyPlayingTrack(): Promise<PlayingTrackIdentification|null> {
     if (playingRadioStation) { await identifyPlayingRadio(); return null; }
     if (!playingTrack || radioRecognizing) return null;
@@ -4900,12 +4900,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!playerController.supports(command)) return false;
     const restoresReplacement = command.action === "restore_queue" && nativeSnapshot?.queueUndo?.token === command.token
       && Boolean(nativeSnapshot?.queueUndo?.droppedCount);
-    const claims = ["play", "select", "pause", "resume", "stop", "next", "previous", "restore"].includes(command.action)
+    const claims = ["play", "play_directory_radio", "select", "pause", "resume", "stop", "next", "previous", "restore"].includes(command.action)
       || restoresReplacement
       || (command.action === "queue" && command.mode === "replace");
     if (claims || command.action === "seek") cancelPendingArtistPlayback();
     const intent = claims ? claimPlayback() : playbackIntent;
-    if (command.action === "play") {
+    if (command.action === "play" || command.action === "play_directory_radio") {
       // What queue radio prepared belongs to the song before this Play.
       preparedRadioKey = ""; queueRadio.cancel();
       unansweredPlay = intent;
@@ -6196,7 +6196,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         if (!hostTools && guestRadioCanSearch) {
           const restored = route.radioDiscovery?.stationSearch ?? emptyStationSearch();
           const found = restored.found?.filter(station => guestMayTune(station.id)) ?? null;
-          stationSearch = { ...restored, found };
+          stationSearch = { ...guestStations(restored), found };
           radioStations = [...(found ?? []), ...radioStations.filter(station =>
             (station.id === playingRadioStationId || station.id === selectedRadioStationId) && !found?.some(item => item.id === station.id))];
         }
@@ -8270,6 +8270,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       clearTimeout(autoTimer); setAutomationPlaybackOwner(automationRequestId); systemPausedTrack=false;
       const list = displayedTracks ?? (fromQueue ? queueTracks : view === "history" ? historyItems.map(item => item.track) : sorted.some(item => item.id === t.id) ? [...sorted] : [t]);
       const index = displayedIndex ?? (fromQueue ? queueTracks.findIndex(item => item.id === t.id) : list.findIndex(item => item.id === t.id));
+      // A native engine takes an unsaved station by its ID only, and looks up the address itself.
+      // The browser player's row is signed by ID on the server.
+      if (!fromQueue && isTemporaryStation(t) && (!capabilities().browserAudio || inAndroidApp())) {
+        // The Android app never plays through the WebView.
+        if (capabilities().browserAudio) error = "This phone’s player isn’t ready yet. Try again in a moment.";
+        else await nativeCommand({ action: "play_directory_radio", stationId: t.providerId });
+        return;
+      }
       // Native resolves the reviewed portable identity itself under its queue
       // ownership, so a failed lookup can advance the occurrence safely.
       const candidate = !portablePlaybackSource(t) && sourceIsAuthoritative(t) ? candidateForQueue(t) ?? importedAudioCandidate(t) ?? undefined : undefined;
@@ -8526,6 +8534,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   async function appendPlaylistItems(args: { collectionId: string; tracks: Track[] }) {
     const target = args.collectionId;
+    if (args.tracks.some(isTemporaryStation)) throw new Error("Save the station first, then add it to a playlist.");
     const unique = target === "favorites" || target === "history" || target === DOWNLOADS_PLAYLIST_ID || target === playlistPreferences.favoritesPlaylistId;
     // The host takes a guest's additions as track ids only.
     const http = !hostTools && !isGuestCollection(target) ? webDevice.active?.http : undefined;
@@ -8550,6 +8559,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return (playlistPreferences.shortcutBindings??Array.from({length:9},(_,i)=>`Alt+${i+1}`)).indexOf(parts);
   }
   async function favorite(track: Track) {
+    if (isTemporaryStation(track)) { setNotice("Save the station to keep it."); return; }
     const key = favoriteKey(track);
     // Unliking on the Liked Songs page takes a song off a list: it goes the way that Undo can put back.
     if (key === track.id && collectionId === playlistPreferences.favoritesPlaylistId && isFavorite(track) && !isGuestCollection(collectionId) && await removeAllCopies([track.id])) { await refreshFavorites(); return; }
@@ -11138,7 +11148,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     ...trackListSpec({ id: "history", sorts: trackSortChoices({ id: "sourceOrder", label: "Play order" }, historySortAvailability, (field, label) => trackSortOptionLabel(historySortAvailability, field as never, label)), downloads: hostTools, length: true, defaultSort: "sourceOrder" }),
     defaultDir: "desc",
     extras: [
-      { id: "source", label: "Source", section: "source", none: "", choices: HISTORY_SOURCES },
+      // The section heading already says "Source".
+      { id: "source", label: "Source", section: "source", none: "", unlabelled: true, choices: HISTORY_SOURCES },
       ...(historyProvider === "radio" && hostTools ? [{ id: "station", label: "Station", section: "source" as const, none: "", choices: [{ id: "", label: "All stations" }, ...radioStations.map(station => ({ id: station.id, label: station.name }))] }] : []),
     ],
   });
@@ -11963,7 +11974,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const playingRadioStationName = $derived.by(() => {
     if (!liveRadioPlayback) return "";
     const provenance = playingTrack?.provenance as {radioStationName?:string} | undefined;
-    return playingRadioStation?.name || provenance?.radioStationName || nativeSnapshot?.radioNowPlaying?.stationName || "Radio";
+    return playingRadioStation?.name || provenance?.radioStationName || (isTemporaryStation(playingTrack) ? playingTrack!.title : "")
+      || nativeSnapshot?.radioNowPlaying?.stationName || "Radio";
   });
   function radioStationTrack(station: RadioStation): Track {
     const guest = !hostTools;
@@ -11992,8 +12004,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       void navigate("radio");
     }
   }
-  const canPlayUnsavedRadio = $derived(Boolean(hostTools && webDevice.active?.http &&
-    capabilities().browserAudio && !capabilities().tauri));
+  const canPlayUnsavedRadio = $derived(Boolean(hostTools && !remoteParty));
   function showOwnerRadioDiscovery(show: boolean) {
     if (!hostTools || (ownerRadioDiscoveryOpen === show && !selectedRadioStationId)) return;
     rememberRoute();
@@ -12020,7 +12031,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     openOwnerDirectoryStation(station);
     const track = {
       ...radioStationTrack({ id: station.id, name: station.name, streamUrl: "", sourceUrl: "" }),
-      provenance: { stationId: station.id, sourceKind: "radio", temporaryRadioDirectory: true },
+      provenance: { stationId: station.id, sourceKind: "radio", temporaryRadio: true },
     };
     void startPreview(track, false, false, [track], 0);
   }
@@ -14149,10 +14160,25 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     stationSearch = emptyStationSearch();
     radioStations = [];
   });
+  /** The kept worldwide list follows the guest's current radio permission too. */
+  function guestStations<T extends StationSearchDraft>(search: T): T {
+    const world = search.worldwide;
+    if (!world || world.found.every(station => guestMayTune(station.id))) return search;
+    return { ...search, worldwide: { ...world, found: world.found.filter(station => guestMayTune(station.id)) } };
+  }
+  // Results never carry over to another guest sign-in.
+  let stationSearchSession: HttpTransport | null = null;
+  $effect(() => {
+    const http = guestRadioHttp;
+    if (http === stationSearchSession) return;
+    if (stationSearchSession) stationSearch = emptyStationSearch();
+    stationSearchSession = http;
+  });
   const radioViewProps = $derived({
     onExploreStationPlace: artistPlacesAllowed ? (entry: ArtistPlacesEntry) => void openArtistPlaces(entry) : undefined,
     ownerDiscovery: hostTools ? {
       show: ownerRadioDiscoveryOpen,
+      browseAllowed: discoveryRadioAllowed,
       search: ownerStationSearch,
       onShow: showOwnerRadioDiscovery,
       onDraft: (draft: StationSearchDraft) => { ownerStationSearch = { ...draft, found: ownerStationSearch.found }; },
@@ -14166,7 +14192,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       onSave: saveOwnerDirectoryStation,
     } : undefined,
     directory: hostTools ? undefined : {
-      canSearch: guestRadioCanSearch, search: stationSearch, onOpen: openRadioStation, resolveLogo: guestStationLogo,
+      canSearch: guestRadioCanSearch, browseAllowed: discoveryRadioAllowed, session: guestRadioHttp ?? undefined,
+      search: stationSearch, onOpen: openRadioStation, resolveLogo: guestStationLogo,
       shared: sharedStationFeedback,
       favorites: guestRadioHttp ? {
         stations: guestRadioFavorites, onToggle: toggleGuestRadioFavorite, show: showRadioFavorites, onShow: openGuestRadioFavorites,
@@ -14174,17 +14201,19 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       onDraft: (draft: StationSearchDraft) => untrack(() => {
         if (!guestRadioCanSearch) return;
         const { query, country, tag, region, mapOpen, mapView, found } = stationSearch;
-        if (draft.query !== query || draft.country !== country || draft.tag !== tag
+        if (draft.query !== query || draft.country !== country || draft.tag !== tag || draft.tagMatch !== stationSearch.tagMatch
           || draft.region !== region || draft.mapOpen !== mapOpen || draft.mapView !== mapView
           || draft.manualMapView !== stationSearch.manualMapView || draft.mapProjection !== stationSearch.mapProjection
-          || draft.selectedResultId !== stationSearch.selectedResultId || draft.sort !== stationSearch.sort) {
-          stationSearch = { ...draft, found };
+          || draft.selectedResultId !== stationSearch.selectedResultId || draft.sort !== stationSearch.sort
+          || draft.worldwide !== stationSearch.worldwide || draft.resultFromWorldwide !== stationSearch.resultFromWorldwide
+          || draft.visibleStations !== stationSearch.visibleStations) {
+          stationSearch = { ...guestStations(draft), found };
         }
       }),
       onSearch: (search: StationSearchState) => {
         if (!guestRadioCanSearch) return;
         const found = (search.found ?? []).filter(station => guestMayTune(station.id));
-        stationSearch = { ...search, found };
+        stationSearch = { ...guestStations(search), found };
         radioStations = [...found, ...radioStations.filter(station =>
           (station.id === playingRadioStationId || station.id === selectedRadioStationId) && !found.some(item => item.id === station.id))];
       },
