@@ -695,13 +695,13 @@ describe("RadioView", () => {
     favicon.dispatchEvent(new Event("error"));
     await tick();
     expect(document.querySelector(".station-favicon")).toBeNull();
-    expect(document.querySelector('[aria-label="Main Mix station artwork"]')?.textContent).toBe("♫");
+    expect(document.querySelector('[aria-label="Main Mix station artwork"] [data-icon]')?.getAttribute("data-icon")).toBe("music");
 
     const cover = document.querySelector<HTMLImageElement>('.radio-track-card img[alt="Album artwork for Live Song"]')!;
     cover.dispatchEvent(new Event("error"));
     await tick();
     expect(document.querySelector('.radio-track-card img[alt="Album artwork for Live Song"]')).toBeNull();
-    expect(document.querySelector('[aria-label="No artwork available for Live Song"]')?.textContent).toBe("♫");
+    expect(document.querySelector('[aria-label="No artwork available for Live Song"] [data-icon]')?.getAttribute("data-icon")).toBe("music");
 
     document.querySelectorAll<HTMLButtonElement>('[aria-label="Radio stations"] .station-card :is(.ec-title, .phone-row-main)')[1]!.click();
     await tick();

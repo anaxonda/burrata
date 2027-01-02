@@ -2198,7 +2198,13 @@ fn unverified_facts(candidate: &burrata_core::models::Candidate) -> Option<serde
     use burrata_providers::{album_fallback, playback_sources::ai_match, radio_song};
     let short = |text: &str| text.chars().take(300).collect::<String>();
     let mut origin = serde_json::json!({ radio_song::PLAYBACK_ONLY_KEY: true });
-    if ai_match::is_ai_match(candidate) {
+    let other_version = candidate
+        .source_metadata
+        .as_ref()
+        .and_then(|metadata| burrata_core::other_version::guest_notice(&metadata["matching"]));
+    if let Some(notice) = other_version {
+        origin["matching"] = notice;
+    } else if ai_match::is_ai_match(candidate) {
         origin["aiMatched"] = serde_json::json!(true);
     } else {
         let source = album_fallback::album_source(candidate)?;

@@ -285,8 +285,9 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
 .app-shell.phone > footer.player .player-track-copy .player-source,
 .app-shell.phone > footer.player .player-track-copy .player-status,
 .app-shell.phone > footer.player .player-track-copy .playback-quality,
-.app-shell.phone > footer.player .player-track-copy .alternative-source-notice,
 .app-shell.phone > footer.player > .now-playing > .station-info { display: none; }
+/* The small player has no third line; Now Playing says which version it is. */
+.app-shell.phone:not(.phone-np) > footer.player .player-track-copy .alternative-source { display: none; }
 .app-shell.phone > footer.player > .player-center { grid-column: 2; grid-row: 1; display: flex; align-items: center; min-width: 0; padding: 0; }
 .app-shell.phone > footer.player .player-scrubber,
 .app-shell.phone > footer.player .player-live-pill,
@@ -675,7 +676,9 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone > main:has(> .search-panel) > header > div:nth-child(2) { display: none; }
 .app-shell.phone > main > header .header-actions { margin-inline-start: auto; }
 .app-shell.phone .search-panel .source-results { gap: 4px; padding-block: 0; }
-.app-shell.phone .search-panel .source-group > header { padding-block: 3px; }
+.app-shell.phone .search-panel .source-group > header { padding-block: 0; }
+.app-shell.phone .search-panel { padding-block-start: 0; }
+.app-shell.phone .search-panel .search-content > .search-form { padding-block: 2px; }
 
 /* The hero scrolls away with the content. Playback controls stay pinned. */
 .app-shell.phone .album-detail { gap: 4px; padding-inline: 8px; }

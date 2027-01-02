@@ -2788,7 +2788,7 @@ describe("directory browser navigation and playback", () => {
     const history=document.querySelector<HTMLInputElement>('[aria-label="Search playback history"]')!;
     history.value="new-history-filter";history.dispatchEvent(new Event("input",{bubbles:true}));await settle();
     finish({tracks:[],total:0,offset:0,limit:200});await settle();await settle();
-    expect(document.querySelector("main h1")?.textContent).toBe("Listening history");
+    expect(document.querySelector("main h1")?.textContent).toBe("History");
     expect(document.querySelector<HTMLInputElement>('[aria-label="Search playback history"]')?.value).toBe("new-history-filter");
     expect(document.querySelector('[aria-label="Filter tracks"]')).toBeNull();
   });
@@ -15145,7 +15145,7 @@ describe("native playback frontend", () => {
     const liveReads = () => mocks.call.mock.calls.filter(([command]) =>
       command === "search_live_artists" || command === "list_live_venues").length;
     expect(liveReads()).toBe(0);
-    document.querySelector<HTMLButtonElement>(".search-panel .intent")!.click();
+    document.querySelector<HTMLButtonElement>(".search-panel .intent button")!.click();
     await waitFor(() => expect(document.querySelector(".concert-view input")?.getAttribute("type")).toBe("search"));
     expect(document.querySelector(".concert-view h1")?.textContent?.trim()).toBe("Concerts");
     expect(document.querySelector<HTMLInputElement>(".concert-view input")?.value).toBe(artist.name);
@@ -15174,7 +15174,7 @@ describe("native playback frontend", () => {
     input.value = draft;
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
-    const shortcut = document.querySelector<HTMLButtonElement>(".search-panel .intent")!;
+    const shortcut = document.querySelector<HTMLButtonElement>(".search-panel .intent button")!;
     expect(shortcut.textContent).toContain("Browse radio stations in Canada");
     shortcut.click();
     await waitFor(() => expect(document.querySelector<HTMLSelectElement>('[aria-label="Station country filter"]')?.value).toBe("CA"));
@@ -15284,7 +15284,7 @@ describe("native playback frontend", () => {
     search()!.value = draft;
     search()!.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
-    document.querySelector<HTMLButtonElement>(".search-panel .intent")!.click();
+    document.querySelector<HTMLButtonElement>(".search-panel .intent button")!.click();
     const place = () => document.querySelector<HTMLInputElement>('section.places .place-query input');
     await waitFor(() => expect(place()?.value).toBe("Chile"));
     const genre = () => document.querySelector<HTMLButtonElement>('section.places [aria-label="Remove genre folk"]');
@@ -19152,7 +19152,7 @@ describe("narrow phone navigation", () => {
     await mountPhone();
     await openHome("Playlists");
     await settle();
-    expect([...document.querySelectorAll(".phone-page-list .phone-playlist-art .fallback")].map(node => node.textContent)).toContain("♥︎");
+    expect([...document.querySelectorAll(".phone-page-list .phone-playlist-art .fallback [data-icon]")].map(node => node.getAttribute("data-icon"))).toContain("heart-fill");
     const rows = [...document.querySelectorAll(".phone-page-list .phone-playlist-row")];
     expect(rows.length).toBeGreaterThan(1);
     // Every saved playlist with tracks shows its collage, not a bare text row.

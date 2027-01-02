@@ -142,6 +142,7 @@ const UI_SETTINGS_SEARCH_TARGETS: &[(&str, &str)] = &[
     ("audio-quality-settings-title", "playback"),
     ("streaming-quality-setting", "playback"),
     ("recording-matching", "playback"),
+    ("other-version", "playback"),
     ("ai-matching-setting", "playback"),
     ("crossfade-settings", "playback"),
     ("soft-next-setting", "playback"),
@@ -11416,7 +11417,7 @@ mod tests {
         store.save_track(&track).unwrap();
 
         let options = FlexibleMatchingOptions {
-            allow_other_performances: true,
+            allow_other_mixes: true,
             allow_different_lengths: true,
             max_shorter_by_seconds: 10,
             max_longer_by_seconds: 60,
@@ -11433,12 +11434,12 @@ mod tests {
             id: "monochrome:1234567".into(),
             provider: "monochrome".into(),
             url: "https://tracks.monochrome.st/track/1234567".into(),
-            title: "Song (Live)".into(),
+            title: "Song (Extended Mix)".into(),
             duration_seconds: Some(250.0),
             source_metadata: Some(json!({
                 "provider":"monochrome",
                 "trackId":"1234567",
-                "catalogTitle":"Song (Live)",
+                "catalogTitle":"Song (Extended Mix)",
                 "artistNames":["Main Artist"],
                 "artistCount":1,
                 "performerCreditsComplete":true,
@@ -11470,17 +11471,14 @@ mod tests {
             MatchRelationship::Alternative,
             "{accepted:?}"
         );
-        assert_eq!(
-            accepted.alternative_kind,
-            Some(AlternativeKind::Performance)
-        );
+        assert_eq!(accepted.alternative_kind, Some(AlternativeKind::Remix));
         assert_eq!(
             accepted.dimensions.runtime,
             crate::recording_match::Comparison::Conflict
         );
 
         let mut disabled_options = options;
-        disabled_options.allow_other_performances = false;
+        disabled_options.allow_other_mixes = false;
         store
             .save_settings(&Settings {
                 flexible_matching: disabled_options,
@@ -11509,9 +11507,25 @@ mod tests {
             "{duration_outside_saved_limit:?}"
         );
 
+        // Another performance is never taken for a download, whatever is saved.
+        let mut performances = options;
+        performances.allow_other_performances = true;
+        store
+            .save_settings(&Settings {
+                flexible_matching: performances,
+                ..settings.clone()
+            })
+            .unwrap();
+        let mut live = candidate.clone();
+        live.title = "Song (Live)".into();
+        live.source_metadata.as_mut().unwrap()["catalogTitle"] = json!("Song (Live)");
+        let live = assess_download_source_with_saved_settings(&store, &track.id, &live)
+            .expect("saved track and settings are available");
+        assert_ne!(live.action, MatchAction::Accept, "{live:?}");
+
         store.save_settings(&settings).unwrap();
         let mut wrong_artist = candidate.clone();
-        wrong_artist.title = "Wrong Artist - Song (Live)".into();
+        wrong_artist.title = "Wrong Artist - Song (Extended Mix)".into();
         wrong_artist.source_metadata.as_mut().unwrap()["artistNames"] = json!(["Wrong Artist"]);
         let wrong_artist =
             assess_download_source_with_saved_settings(&store, &track.id, &wrong_artist)
