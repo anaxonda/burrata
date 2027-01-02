@@ -958,10 +958,10 @@
       <section class="album-detail concert-detail" aria-label={`${current.show.venue?.name ?? "Concert"} concert`}>
         <AlbumHeader {compact} back={mobileBack} title={current.show.venue?.name ?? "Concert"} artists={[current.artist.name]}
           onArtist={tracks.onArtist && songs[0] ? () => void tracks.onArtist!(songs[0]!) : undefined}
-          meta={[concertDate(current.show.date), current.show.venue?.location, (compact || sources.length < 2) && tapeName]}
+          meta={[concertDate(current.show.date), current.show.venue?.location, (mobileBack || sources.length < 2) && tapeName]}
           artworkUrl={songs[0]?.artworkUrl} ariaLabel="Concert overview" disabled={!songs.length} onPlay={() => play(songs)} onShuffle={shuffle}
           onSave={saveConcert} moreLabel="More concert actions" moreExpanded={menuOpen} onMore={openMenu}>
-          {#if !compact && sources.length > 1}
+          {#if !mobileBack && sources.length > 1}
             <label class="tape-choice">Recording
               <select value={current.sourceId ?? ""} onchange={event => chooseTape(event.currentTarget.value)}>
                 {#each sources as source (source.id)}<option value={source.id}>{source.name}</option>{/each}
@@ -974,7 +974,7 @@
           <ActionSheet class="album-menu" label="Concert actions" title={current.show.venue?.name ?? "Concert"} subtitle={current.artist.name} closeLabel="Close concert actions"
             anchorRect={menuAnchor} groups={menuGroups(link)} onClose={() => menuOpen = false}>
             {#snippet extra()}
-              {#if compact && sources.length > 1}
+              {#if mobileBack && sources.length > 1}
                 <div role="group" aria-label="Recording">
                   {#each sources as source (source.id)}
                     <button type="button" class="sheet-row" aria-pressed={source.id === current.sourceId} onclick={() => { menuOpen = false; chooseTape(source.id); }}><MenuIcon name={source.id === current.sourceId ? "check" : "album"} /><span>{source.name}</span></button>

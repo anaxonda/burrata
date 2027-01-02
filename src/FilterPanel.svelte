@@ -292,6 +292,8 @@
   section:has(> .fp-half) { display: flex; flex-wrap: wrap; align-items: center; column-gap: 12px; }
   section:has(> .fp-half) > :global(*) { flex: 1 0 100%; }
   section:has(> .fp-half) > .fp-half { display: flex; flex: 0 1 auto; align-items: center; gap: 6px; }
+  /* The phone sheet gives its selects no least width, which cut a year off. */
+  .fp-half select { min-width: 6.5em !important; }
   .fp-short { width: 7rem; }
   .fp-add { display: flex; gap: 6px; }
   .fp-add .fp-input { flex: 1; }
