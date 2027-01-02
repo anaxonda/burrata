@@ -95,8 +95,12 @@ fn seed(daemon: &RunningDaemon, root: &Path) {
     std::fs::create_dir_all(&music).unwrap();
     let mut settings = store.settings().unwrap();
     settings.music_directory = music.to_string_lossy().into_owned();
+    // Only the player watches the playlist folders here: with copies on, it would add
+    // playlists of its own while the two sides are being compared.
+    settings.playlist_mirroring_enabled = false;
     store.save_settings(&settings).unwrap();
     std::fs::write(music.join("made-up.m3u8"), "#EXTM3U\none.wav\ntwo.wav\n").unwrap();
+    std::fs::write(music.join("import.wav"), silent_wav()).unwrap();
     for (id, title) in [("one", "First Song"), ("two", "Second Song")] {
         let path = music.join(format!("{id}.wav"));
         std::fs::write(&path, b"made up").unwrap();
@@ -115,6 +119,27 @@ fn seed(daemon: &RunningDaemon, root: &Path) {
             })
             .unwrap();
     }
+}
+
+/// A tenth of a second of silence.
+fn silent_wav() -> Vec<u8> {
+    let data = 1600_u32;
+    let mut bytes = b"RIFF".to_vec();
+    bytes.extend((36 + data).to_le_bytes());
+    bytes.extend(b"WAVEfmt ");
+    bytes.extend(16_u32.to_le_bytes());
+    for field in [1_u16, 1] {
+        bytes.extend(field.to_le_bytes());
+    }
+    bytes.extend(8000_u32.to_le_bytes());
+    bytes.extend(16000_u32.to_le_bytes());
+    for field in [2_u16, 16] {
+        bytes.extend(field.to_le_bytes());
+    }
+    bytes.extend(b"data");
+    bytes.extend(data.to_le_bytes());
+    bytes.resize(bytes.len() + data as usize, 0);
+    bytes
 }
 
 /// `$LIB` in a case's arguments names a file of the side that is asked.
@@ -232,6 +257,11 @@ async fn the_window_gets_the_answers_the_app_gets() {
 
     // Nine reads and writes in order, then the write that is checked for its event. A write is
     // followed by the read that shows its effect.
+    // An imported file's track is named by the hash of its bytes.
+    let imported_id = format!(
+        "local:{:x}",
+        <sha2::Sha256 as sha2::Digest>::digest(silent_wav())
+    );
     let cases = [
         ("count_assets", json!({})),
         ("list_assets", json!({})),
@@ -261,6 +291,11 @@ async fn the_window_gets_the_answers_the_app_gets() {
             "get_analysis_status_for_assets",
             json!({"assetIds": ["made-up-asset"]}),
         ),
+        (
+            "import_local_file",
+            json!({"path": "$LIB/music/import.wav"}),
+        ),
+        ("get_tracks", json!({"ids": [imported_id]})),
     ];
     let mut differences = Vec::new();
     for (tool, arguments) in cases {

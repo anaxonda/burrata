@@ -94,6 +94,9 @@ impl ServiceCtx {
             tags.shutdown().await;
         }
         self.analysis.shutdown().await;
+        if let Some(files) = &self.local_files {
+            files.shutdown().await;
+        }
     }
 
     /// Deliver a UI event through the sink.

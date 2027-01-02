@@ -7,6 +7,7 @@ use burrata_core::{
 };
 use burrata_store::storage::Store;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 mod identity;
@@ -57,6 +58,69 @@ pub fn file_seal(path: &Path) -> Result<LocalAudioFileSeal> {
         modified_ns,
         file_identity,
     })
+}
+
+/// What the review shows before an import.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalAudioImportPreview {
+    pub tracks: Vec<Track>,
+    pub seals: Vec<LocalAudioFileSeal>,
+}
+
+const SELECTION: &str = "Select between 1 and 1,000 audio files";
+
+/// Read the selected files without changing anything.
+pub async fn preview(store: &Store, paths: Vec<String>) -> Result<LocalAudioImportPreview> {
+    if paths.is_empty() || paths.len() > MAX_IMPORT_FILES {
+        return Err(SELECTION.into());
+    }
+    let settings = store.settings()?;
+    let mut tracks = Vec::with_capacity(paths.len());
+    let mut seals = Vec::with_capacity(paths.len());
+    let mut seen = std::collections::HashSet::new();
+    for selected in paths {
+        let seal = file_seal(Path::new(&selected))?;
+        let path = PathBuf::from(&seal.path);
+        if !is_supported_import_audio(&path) {
+            continue;
+        }
+        let path_identity = format!("{:x}", Sha256::digest(seal.path.as_bytes()));
+        if !seen.insert(path_identity.clone()) {
+            continue;
+        }
+        let mut track = burrata_providers::media::inspect_local_file(&path, &settings).await?;
+        track.provider = "local".into();
+        track.provider_id = path_identity.clone();
+        track.id = format!("local-preview:{path_identity}");
+        track.local_path = Some(path.to_string_lossy().into_owned());
+        track.source_url.clear();
+        tracks.push(track);
+        seals.push(seal);
+    }
+    Ok(LocalAudioImportPreview { tracks, seals })
+}
+
+/// Import the reviewed files; none if any of them changed since. `imported` is told each path.
+pub async fn apply(
+    store: &Store,
+    seals: &[LocalAudioFileSeal],
+    mut imported: impl FnMut(&str) -> Result<()>,
+) -> Result<Vec<Track>> {
+    if seals.is_empty() || seals.len() > MAX_IMPORT_FILES {
+        return Err(SELECTION.into());
+    }
+    for seal in seals {
+        if file_seal(Path::new(&seal.path))? != *seal {
+            return Err("A selected audio file changed after preview. Choose it again and review a fresh preview.".into());
+        }
+    }
+    let mut tracks = Vec::with_capacity(seals.len());
+    for seal in seals {
+        tracks.push(import_file(store, &seal.path, Some(seal)).await?);
+        imported(&seal.path)?;
+    }
+    Ok(tracks)
 }
 
 /// Scratch audio may have valid tags and extensions but is never library content.
@@ -238,7 +302,7 @@ pub async fn inspect(path: &Path, store: &Store) -> Result<Track> {
     burrata_providers::media::inspect_local_file(path, &settings).await
 }
 
-pub(super) fn imported_asset(path: &Path, hash: String, mut t: Track) -> LocalAsset {
+pub(crate) fn imported_asset(path: &Path, hash: String, mut t: Track) -> LocalAsset {
     t.provider = "local".into();
     t.provider_id = hash.clone();
     t.id = format!("local:{hash}");

@@ -69,7 +69,6 @@ mod import_drop;
 pub use burrata_core::imports;
 pub use burrata_providers::import_metadata;
 pub mod install_integration;
-pub(crate) use burrata_providers::isrc_crosswalk;
 pub use burrata_providers::jellyfin_client;
 mod legacy_discogs_credit;
 pub use burrata_providers::library_files;
@@ -145,12 +144,12 @@ use playing_track_detections::{detection_resource_key, saved_track_detection_key
 #[cfg(test)]
 mod acquisition_split_tests;
 pub(crate) use burrata_engine::playing_track_identification;
-mod playlist_enrichment;
 use burrata_engine::playlist_incremental;
 pub use burrata_engine::playlist_sync;
+pub use burrata_engine::playlist_watch;
 pub use burrata_engine::{playlist_files, playlist_hierarchy, playlist_mirror_options};
 pub use burrata_providers::playlist_preferences;
-pub mod playlist_watch;
+pub(crate) use burrata_service::playlist_enrichment;
 #[cfg(test)]
 mod provider_split_tests;
 pub use burrata_core::portable_playlist;
@@ -171,7 +170,6 @@ pub use burrata_providers::recording_verification;
 pub use burrata_providers::remote_playlists;
 pub mod restore_work_policy;
 pub(crate) mod search_plan;
-pub(crate) use burrata_providers::search_result_preparation;
 mod shutdown_signal;
 pub use burrata_providers::sidebar_layout;
 pub use burrata_providers::slskd;
@@ -7598,50 +7596,14 @@ pub(crate) use burrata_core::file_identity::is_supported_import_audio;
 use burrata_service::local_files::asset_presence_for_paths as registered_asset_presence_for_paths;
 use burrata_service::local_files::{asset_presence_for_paths, TrackInfoFile};
 use burrata_service::local_import::{
-    collect_audio_files as collect_import_audio_files, file_seal as local_audio_file_seal,
-    LocalAudioFileSeal,
+    collect_audio_files as collect_import_audio_files, LocalAudioFileSeal, LocalAudioImportPreview,
 };
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct LocalAudioImportPreview {
-    tracks: Vec<Track>,
-    seals: Vec<LocalAudioFileSeal>,
-}
 #[tauri::command]
 async fn preview_local_audio_import(
     paths: Vec<String>,
     state: State<'_, AppState>,
 ) -> Result<LocalAudioImportPreview> {
-    if paths.is_empty() || paths.len() > 1000 {
-        return Err("Select between 1 and 1,000 audio files".into());
-    }
-    let settings = state.store.settings()?;
-    let mut tracks = Vec::with_capacity(paths.len());
-    let mut seals = Vec::with_capacity(paths.len());
-    let mut seen = std::collections::HashSet::new();
-    for selected in paths {
-        let seal = local_audio_file_seal(std::path::Path::new(&selected))?;
-        let path = std::path::PathBuf::from(&seal.path);
-        if !is_supported_import_audio(&path) {
-            continue;
-        }
-        let path_identity = format!(
-            "{:x}",
-            <sha2::Sha256 as sha2::Digest>::digest(seal.path.as_bytes())
-        );
-        if !seen.insert(path_identity.clone()) {
-            continue;
-        }
-        let mut track = media::inspect_local_file(&path, &settings).await?;
-        track.provider = "local".into();
-        track.provider_id = path_identity.clone();
-        track.id = format!("local-preview:{path_identity}");
-        track.local_path = Some(path.to_string_lossy().into_owned());
-        track.source_url.clear();
-        tracks.push(track);
-        seals.push(seal);
-    }
-    Ok(LocalAudioImportPreview { tracks, seals })
+    burrata_service::local_import::preview(&state.store, paths).await
 }
 #[tauri::command]
 async fn apply_local_audio_import(
@@ -7649,20 +7611,7 @@ async fn apply_local_audio_import(
     state: State<'_, AppState>,
     seals: Vec<LocalAudioFileSeal>,
 ) -> Result<Vec<Track>> {
-    if seals.is_empty() || seals.len() > 1000 {
-        return Err("Select between 1 and 1,000 audio files".into());
-    }
-    for seal in &seals {
-        let current = local_audio_file_seal(std::path::Path::new(&seal.path))?;
-        if current != *seal {
-            return Err("A selected audio file changed after preview. Choose it again and review a fresh preview.".into());
-        }
-    }
-    let mut tracks = Vec::with_capacity(seals.len());
-    for seal in &seals {
-        tracks.push(import_local_file_inner(&app, &state, &seal.path, Some(seal)).await?);
-    }
-    Ok(tracks)
+    burrata_service::local_import::apply(&state.store, &seals, |path| allow_asset(&app, path)).await
 }
 #[tauri::command]
 async fn search_tracks(
@@ -8627,70 +8576,16 @@ async fn save_current_track_lyrics_to_file(
     visible_track: Option<lyrics::LyricsRequestInput>,
     source_hash: String,
 ) -> Result<serde_json::Value> {
-    let snapshot = current_lyrics_snapshot(&state);
-    let visible_track = authorize_detected_lyrics_input(&state, &snapshot, visible_track)?;
-    if lyrics::detected_request(visible_track.as_ref()).is_some() {
-        return Err(
-            "Export detected song lyrics as text; they do not belong to the full recording file"
-                .into(),
-        );
-    }
-    let (scope, _, id) = lyrics_discovery::context(&snapshot, visible_track.clone())
-        .ok_or("No current lyrics scope")?;
-    let visible_path = visible_track.as_ref().and_then(|t| t.local_path.clone());
-    let current = lyrics_discovery::current(
-        &snapshot,
-        visible_track.clone(),
+    let visible_track =
+        authorize_detected_lyrics_input(&state, &current_lyrics_snapshot(&state), visible_track)?;
+    burrata_service::lyrics_file::save_shown_lyrics(
         &state.store,
         &state.artists,
+        &|| current_lyrics_snapshot(&state),
+        visible_track,
+        &source_hash,
     )
-    .await;
-    if lyrics_discovery::context(&current_lyrics_snapshot(&state), visible_track)
-        .map(|v| v.0)
-        .as_deref()
-        != Some(scope.as_str())
-    {
-        return Err("Playback changed before saving lyrics".into());
-    }
-    if current.document.source_hash.as_deref() != Some(source_hash.as_str())
-        || !matches!(current.document.status.as_str(), "synced" | "unsynced")
-    {
-        return Err("Displayed lyrics changed; reload before saving".into());
-    }
-    let id = id.ok_or("No current track")?;
-    let track = state
-        .store
-        .get_track(&id)?
-        .ok_or("Current track unavailable")?;
-    let path = snapshot["track"]["localPath"]
-        .as_str()
-        .filter(|_| {
-            snapshot["engine"] == "native"
-                && matches!(
-                    snapshot["status"].as_str(),
-                    Some("playing" | "paused" | "buffering")
-                )
-        })
-        .or(visible_path.as_deref())
-        .or(track.local_path.as_deref())
-        .ok_or("Download this song before saving lyrics")?;
-    let asset = state
-        .store
-        .get_asset_by_path(path)?
-        .ok_or("Registered local file unavailable")?;
-    if asset.recording_id != id || track.playback_range.is_some() {
-        return Err("Lyrics must belong to the full selected audio file".into());
-    }
-    let text =
-        lyrics::embedding_text(&current.document).ok_or("No source lyrics available to embed")?;
-    let settings = state.store.settings()?;
-    let _writer_lease = state.store.try_library_write()?;
-    let updated=media::embed_lyrics(&asset,&settings,&text,serde_json::json!({"sourceHash":source_hash,"provider":current.document.provider,"credit":current.document.matched,"selectionNotice":current.selection_notice})).await?;
-    state.store.save_lyric_asset(&updated, &asset.hash)?;
-    if let Some(id) = updated.track.provenance["retagJournalId"].as_str() {
-        media::acknowledge_retag_journal(&settings, id)?;
-    }
-    Ok(serde_json::json!({"saved":true,"assetId":updated.id}))
+    .await
 }
 #[tauri::command]
 async fn translate_current_track_lyrics(
@@ -8737,82 +8632,12 @@ async fn export_playback_diagnostics(
 ) -> Result<serde_json::Value> {
     use tauri_plugin_dialog::DialogExt;
     let settings = state.store.settings()?;
-    let diagnostics = playback_diagnostics::export();
-    let mut playback_context = playback_diagnostics_context::project(
+    let (report, count) = burrata_service::playback_report::playback_report(
+        &settings,
         &state.playback.snapshot_page(0, 1),
-        tools::target_triple(),
-    );
-    if let Some(observations) = tester_observations
-        .as_ref()
-        .and_then(serde_json::Value::as_object)
-    {
-        let mut safe = serde_json::Map::new();
-        for (key, allowed) in [
-            ("browserPlayback", &["not_tested", "works", "fails"][..]),
-            (
-                "alternateNetworkPlayback",
-                &["not_tested", "works", "fails"][..],
-            ),
-            ("vpn", &["unknown", "enabled", "disabled"][..]),
-        ] {
-            if let Some(value) = observations
-                .get(key)
-                .and_then(serde_json::Value::as_str)
-                .filter(|value| allowed.contains(value))
-            {
-                safe.insert(key.into(), serde_json::json!(value));
-            }
-        }
-        if let Some(context) = playback_context.as_object_mut() {
-            context.insert("testerObservations".into(), serde_json::Value::Object(safe));
-        }
-    }
-    let count = diagnostics.status.event_count + diagnostics.status.native_event_count;
-    let binary_identity =
-        tauri::async_runtime::spawn_blocking(playback_diagnostics::current_executable_fingerprint)
-            .await
-            .unwrap_or_else(
-                |_| serde_json::json!({"status":"unavailable","reason":"worker_unavailable"}),
-            );
-    #[cfg(target_os = "macos")]
-    let os_version = {
-        let mut command = tokio::process::Command::new("/usr/bin/sw_vers");
-        command.arg("-productVersion").kill_on_drop(true);
-        tokio::time::timeout(std::time::Duration::from_secs(2), command.output())
-            .await
-            .ok()
-            .and_then(|output| output.ok())
-            .filter(|output| output.status.success())
-            .and_then(|output| String::from_utf8(output.stdout).ok())
-            .and_then(|value| playback_diagnostics_context::safe_os_version(&value))
-    };
-    #[cfg(not(target_os = "macos"))]
-    let os_version: Option<String> = None;
-    let helpers = acquisition::check_dependencies(&settings).await.into_iter().map(|dependency| {
-        let version = dependency.version.as_deref().and_then(playback_diagnostics::numeric_helper_version);
-        serde_json::json!({"availabilityState":if dependency.name == "yt-dlp-ejs" { "unknown" } else if dependency.available { "available" } else { "unavailable" },"name":dependency.name,"available":if dependency.name == "yt-dlp-ejs" { None } else { Some(dependency.available) },"version":version})
-    }).collect::<Vec<_>>();
-    let configured = |names: &[&str]| {
-        names
-            .iter()
-            .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
-    };
-    let network_environment = serde_json::json!({
-        "httpProxyConfigured":configured(&["HTTP_PROXY", "http_proxy"]),
-        "httpsProxyConfigured":configured(&["HTTPS_PROXY", "https_proxy"]),
-        "allProxyConfigured":configured(&["ALL_PROXY", "all_proxy"]),
-        "noProxyConfigured":configured(&["NO_PROXY", "no_proxy"]),
-        "customCaConfigured":configured(&["SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"]),
-        "systemProxyChecked":false, "streamProbesUseProxy":false
-    });
-    let mut report = serde_json::json!({"diagnosticRevision":4,"networkEnvironment":network_environment,"diagnosticCoverage":{"publicSourcePages":true,"redactedExtractorErrors":true,"streamAuthorizationIndicators":true,"externalComparisons":"not_run"},"appVersion":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS,"osVersion":os_version,"architecture":std::env::consts::ARCH,"targetTriple":tools::target_triple(),"runtimePlayback":playback_context,"helpers":helpers,"settings":{"matchingLevel":settings.matching_level,"primaryStreamingSource":(["youtube","soundcloud","monochrome"].into_iter().find(|provider| *provider == settings.preferred_streaming_source)),"fallbackEnabled":settings.streaming_fallback_enabled,"fallbackSources":settings.streaming_fallback_sources.iter().filter(|provider| matches!(provider.as_str(),"youtube"|"soundcloud"|"monochrome")).take(3).collect::<Vec<_>>(),"fallbackDelayMs":settings.streaming_fallback_delay_ms,"startupTimeoutSeconds":settings.playback_startup_timeout_seconds,"bandcampFallbackEnabled":settings.bandcamp_fallback_enabled,"overridePlaylistTrackUrls":settings.override_playlist_track_urls},"playback":diagnostics});
-    report["buildProvenance"] = serde_json::json!({"executable":binary_identity});
-    report["settings"]["flexibleMatching"] =
-        serde_json::to_value(settings.flexible_matching).unwrap_or(serde_json::Value::Null);
-    report["diagnosticCoverage"]["nativeTimeline"] = serde_json::json!(true);
-    report["diagnosticCoverage"]["physicalAudio"] = serde_json::json!("not_captured");
-    report["diagnosticCoverage"]["deviceIdentity"] = serde_json::json!("not_collected");
-    report["diagnosticCoverage"]["powerSleepWakeEvents"] = serde_json::json!("not_collected");
+        tester_observations.as_ref(),
+    )
+    .await;
     tauri::async_runtime::spawn_blocking(move || {
         let picked = app
             .dialog()
@@ -9744,22 +9569,16 @@ async fn import_local_file(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<Track> {
-    import_local_file_inner(&app, &state, &path, None).await
+    let track = burrata_service::local_import::import_file(&state.store, &path, None).await?;
+    allow_asset(&app, &path)?;
+    Ok(track)
 }
-async fn import_local_file_inner(
-    app: &tauri::AppHandle,
-    state: &AppState,
-    selected_path: &str,
-    expected_seal: Option<&LocalAudioFileSeal>,
-) -> Result<Track> {
-    let track =
-        burrata_service::local_import::import_file(&state.store, selected_path, expected_seal)
-            .await?;
-    let path = std::fs::canonicalize(selected_path).map_err(|e| e.to_string())?;
+/// Let the webview read an imported file.
+fn allow_asset(app: &tauri::AppHandle, path: &str) -> Result<()> {
+    let path = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
     app.asset_protocol_scope()
         .allow_file(path)
-        .map_err(|e| e.to_string())?;
-    Ok(track)
+        .map_err(|e| e.to_string())
 }
 #[tauri::command]
 async fn export_mp3(state: State<'_, AppState>, asset_id: String) -> Result<LocalAsset> {
@@ -10791,7 +10610,7 @@ pub fn run() {
                     }).await;
                 });
             }
-            playlist_enrichment::start(acquisition.clone());
+            tauri::async_runtime::spawn(playlist_enrichment::run(acquisition.clone()));
             {
                 let (store, playback, handle) = (store.clone(), playback.clone(), app.handle().clone());
                 let (downloads_store, setting_store) = (store.clone(), store.clone());

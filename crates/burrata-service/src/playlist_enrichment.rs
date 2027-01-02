@@ -13,13 +13,14 @@
 //! online account (remote playlist bindings) and playlists created by imports
 //! are excluded. The job is pausable through the restore work policy
 //! (`AutomaticWorkKind::PlaylistEnrichment`) and has its own on/off setting.
-use crate::{
-    acquisition::AcquisitionManager,
-    models::Track,
-    restore_work_policy::{AutomaticWorkKind, AutomaticWorkProgress},
-    storage::Store,
+use burrata_core::playlist_enrichment::EnrichmentFields;
+use burrata_core::{matching, models::Track, recording_identity, recording_match};
+use burrata_engine::restore_work_policy::{self, AutomaticWorkKind, AutomaticWorkProgress};
+use burrata_providers::{
+    acquisition::AcquisitionManager, artist_alias_discovery, discogs_duration_orchestration,
+    isrc_crosswalk, search_result_preparation,
 };
-pub(crate) use burrata_core::playlist_enrichment::EnrichmentFields;
+use burrata_store::storage::Store;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -61,7 +62,7 @@ fn manual(track: &Track, field: &str) -> bool {
 pub(crate) fn needs(track: &Track) -> Option<Needs> {
     if track.title.trim().is_empty()
         || track.artist.trim().is_empty()
-        || crate::recording_identity::placeholder_title(&track.title)
+        || recording_identity::placeholder_title(&track.title)
         || track.playback_range.is_some()
         || matches!(track.provider.as_str(), "radio" | "subsonic" | "jellyfin")
         || track.provenance["chapters"]
@@ -70,7 +71,7 @@ pub(crate) fn needs(track: &Track) -> Option<Needs> {
     {
         return None;
     }
-    let credits_present = crate::recording_identity::declared_credit_names(track).is_some()
+    let credits_present = recording_identity::declared_credit_names(track).is_some()
         || track.provenance["artistCredits"]
             .as_array()
             .is_some_and(|rows| !rows.is_empty())
@@ -126,9 +127,9 @@ pub(crate) enum Outcome {
 }
 
 fn title_key(value: &str) -> String {
-    crate::matching::normalize(
-        &crate::matching::normalize_title_ignoring_intraword_apostrophes(value),
-    )
+    matching::normalize(&matching::normalize_title_ignoring_intraword_apostrophes(
+        value,
+    ))
 }
 
 fn requested_title_key(track: &Track) -> String {
@@ -148,11 +149,11 @@ fn runtime_agrees(saved: f64, observed: f64) -> bool {
 }
 
 fn artist_agrees(track: &Track, candidate: &CatalogCandidate) -> bool {
-    let expected = crate::matching::normalize_single_artist_name(&track.artist);
+    let expected = matching::normalize_single_artist_name(&track.artist);
     if expected.is_empty() {
         return false;
     }
-    if crate::matching::normalize_single_artist_name(&candidate.artist) == expected {
+    if matching::normalize_single_artist_name(&candidate.artist) == expected {
         return true;
     }
     !candidate.credits.is_empty() && credit_rows(track, &candidate.credits).is_some()
@@ -179,7 +180,7 @@ fn credit_rows(track: &Track, credits: &[(String, Option<String>)]) -> Option<Ve
         provenance: json!({"artistCredits": rows}),
         ..Track::default()
     };
-    crate::recording_identity::declared_credit_names(&probe).map(|_| rows)
+    recording_identity::declared_credit_names(&probe).map(|_| rows)
 }
 
 /// Choose the single exact match among a source's candidates.
@@ -239,7 +240,7 @@ pub(crate) fn pick_exact(
             candidate
                 .isrc
                 .as_deref()
-                .and_then(crate::recording_identity::normalize_isrc)
+                .and_then(recording_identity::normalize_isrc)
         },
         str::to_owned,
     );
@@ -306,9 +307,9 @@ pub(crate) enum TrackOutcome {
 fn outcome_key(track: &Track) -> String {
     let identity = json!([
         track.id,
-        crate::matching::normalize(&track.title),
-        crate::matching::normalize(&track.artist),
-        track.version.as_deref().map(crate::matching::normalize),
+        matching::normalize(&track.title),
+        matching::normalize(&track.artist),
+        track.version.as_deref().map(matching::normalize),
     ]);
     format!("{:x}", Sha256::digest(identity.to_string().as_bytes()))
 }
@@ -393,7 +394,7 @@ pub(crate) async fn enrich_track(
 const COUNT_BATCH: usize = 50;
 
 /// Done / remaining / skipped over the in-scope tracks.
-pub(crate) fn progress(store: &Store) -> AutomaticWorkProgress {
+pub fn progress(store: &Store) -> AutomaticWorkProgress {
     count(store, &store.user_playlist_track_ids().unwrap_or_default())
 }
 
@@ -446,7 +447,7 @@ pub(crate) fn status(store: &Store) -> Status {
     let progress = count(store, &ids);
     Status {
         enabled: enabled(store),
-        paused: crate::restore_work_policy::is_paused(store, AutomaticWorkKind::PlaylistEnrichment),
+        paused: restore_work_policy::is_paused(store, AutomaticWorkKind::PlaylistEnrichment),
         running: RUNNING.load(std::sync::atomic::Ordering::Relaxed),
         playlists: store.user_created_playlist_ids().map_or(0, |ids| ids.len()),
         tracks: ids.len(),
@@ -465,8 +466,8 @@ fn notify() -> &'static tokio::sync::Notify {
 
 /// Re-check settings and the queue now (setting toggled, review saved).
 /// Service-layer view of the status and toggle (automation tools).
-pub(crate) struct ServiceHost;
-impl burrata_service::PlaylistEnrichmentHost for ServiceHost {
+pub struct ServiceHost;
+impl crate::PlaylistEnrichmentHost for ServiceHost {
     fn status(&self, store: &Store) -> Value {
         json!(status(store))
     }
@@ -478,21 +479,20 @@ impl burrata_service::PlaylistEnrichmentHost for ServiceHost {
 /// Whether songs are being worked through right now.
 static PASS_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub(crate) fn pass_active() -> bool {
+pub fn pass_active() -> bool {
     PASS_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Set by `wake`: songs refused before may be wanted again.
 static CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub(crate) fn wake() {
+pub fn wake() {
     CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
     notify().notify_one();
 }
 
 fn allowed(store: &Store) -> bool {
-    enabled(store)
-        && !crate::restore_work_policy::is_paused(store, AutomaticWorkKind::PlaylistEnrichment)
+    enabled(store) && !restore_work_policy::is_paused(store, AutomaticWorkKind::PlaylistEnrichment)
 }
 
 /// The songs still to look at in this pass over the playlists.
@@ -526,60 +526,54 @@ fn next_pending(store: &Store, pass: &mut Option<Pass>) -> Option<Track> {
     next
 }
 
-/// Start the background job once per process.
-pub(crate) fn start(acquisition: Arc<AcquisitionManager>) {
-    static STARTED: OnceLock<()> = OnceLock::new();
-    if STARTED.set(()).is_err() {
-        return;
-    }
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(STARTUP_DELAY).await;
-        let sources: Vec<Arc<dyn EnrichmentSource>> = vec![
-            Arc::new(CatalogIdentitySource {
-                acquisition: acquisition.clone(),
-            }),
-            Arc::new(DeezerSearch),
-            Arc::new(MusicBrainzSearch),
-        ];
-        let mut pass = None;
-        loop {
-            let store = acquisition.alias_store();
-            let next = {
-                let store = store.clone();
-                let mut songs = pass.take();
-                let found = tokio::task::spawn_blocking(move || {
-                    let next = allowed(&store)
-                        .then(|| next_pending(&store, &mut songs))
-                        .flatten();
-                    (next, songs)
-                })
-                .await
-                .ok();
-                let (next, songs) = found.unwrap_or_default();
-                pass = songs;
-                next
-            };
-            PASS_ACTIVE.store(next.is_some(), std::sync::atomic::Ordering::Relaxed);
-            let Some(track) = next else {
-                let _ = tokio::time::timeout(RESCAN_INTERVAL, notify().notified()).await;
-                continue;
-            };
-            // Never compete with a foreground source lookup.
-            while crate::search_result_preparation::foreground_loading() {
-                tokio::time::sleep(Duration::from_millis(750)).await;
-            }
-            RUNNING.store(true, std::sync::atomic::Ordering::Relaxed);
-            let outcome = enrich_track(&store, &track, &sources).await;
-            RUNNING.store(false, std::sync::atomic::Ordering::Relaxed);
-            if outcome == TrackOutcome::Failed {
-                // Transient provider failure: back off before the next track
-                // and retry this one on a later scan.
-                remember_transient(&track);
-                tokio::time::sleep(PER_TRACK_SPACING * 8).await;
-            }
-            tokio::time::sleep(PER_TRACK_SPACING).await;
+/// The background job. Never returns: the host spawns it once and drops it to stop it.
+pub async fn run(acquisition: Arc<AcquisitionManager>) {
+    tokio::time::sleep(STARTUP_DELAY).await;
+    let sources: Vec<Arc<dyn EnrichmentSource>> = vec![
+        Arc::new(CatalogIdentitySource {
+            acquisition: acquisition.clone(),
+        }),
+        Arc::new(DeezerSearch),
+        Arc::new(MusicBrainzSearch),
+    ];
+    let mut pass = None;
+    loop {
+        let store = acquisition.alias_store();
+        let next = {
+            let store = store.clone();
+            let mut songs = pass.take();
+            let found = tokio::task::spawn_blocking(move || {
+                let next = allowed(&store)
+                    .then(|| next_pending(&store, &mut songs))
+                    .flatten();
+                (next, songs)
+            })
+            .await
+            .ok();
+            let (next, songs) = found.unwrap_or_default();
+            pass = songs;
+            next
+        };
+        PASS_ACTIVE.store(next.is_some(), std::sync::atomic::Ordering::Relaxed);
+        let Some(track) = next else {
+            let _ = tokio::time::timeout(RESCAN_INTERVAL, notify().notified()).await;
+            continue;
+        };
+        // Never compete with a foreground source lookup.
+        while search_result_preparation::foreground_loading() {
+            tokio::time::sleep(Duration::from_millis(750)).await;
         }
-    });
+        RUNNING.store(true, std::sync::atomic::Ordering::Relaxed);
+        let outcome = enrich_track(&store, &track, &sources).await;
+        RUNNING.store(false, std::sync::atomic::Ordering::Relaxed);
+        if outcome == TrackOutcome::Failed {
+            // Transient provider failure: back off before the next track
+            // and retry this one on a later scan.
+            remember_transient(&track);
+            tokio::time::sleep(PER_TRACK_SPACING * 8).await;
+        }
+        tokio::time::sleep(PER_TRACK_SPACING).await;
+    }
 }
 
 /// Transient failures are skipped for the rest of this session.
@@ -619,9 +613,9 @@ impl EnrichmentSource for CatalogIdentitySource {
             .acquisition
             .prepare_catalog_duration_track(
                 track,
-                crate::discogs_duration_orchestration::CatalogDurationPolicy {
-                    matching_level: crate::recording_match::MatchLevel::Exact,
-                    flexible_options: crate::recording_match::FlexibleMatchingOptions::default(),
+                discogs_duration_orchestration::CatalogDurationPolicy {
+                    matching_level: recording_match::MatchLevel::Exact,
+                    flexible_options: recording_match::FlexibleMatchingOptions::default(),
                 },
                 cancel,
                 deadline,
@@ -704,7 +698,7 @@ impl EnrichmentSource for DeezerSearch {
             search_text(&track.artist),
             search_text(&track.title)
         );
-        let body = crate::isrc_crosswalk::fetch_path(
+        let body = isrc_crosswalk::fetch_path(
             "/search",
             &[("q", query), ("limit", MAX_CANDIDATES.to_string())],
             deadline,
@@ -720,14 +714,14 @@ impl EnrichmentSource for DeezerSearch {
         // The track endpoint adds the ISRC and ordered contributors.
         if let Some(id) = found.matched_id.strip_prefix("deezer:") {
             if let Ok(detail) =
-                crate::isrc_crosswalk::fetch_path(&format!("/track/{id}"), &[], deadline).await
+                isrc_crosswalk::fetch_path(&format!("/track/{id}"), &[], deadline).await
             {
                 let returned = detail["id"].as_u64().map(|value| value.to_string());
                 if returned.as_deref() == Some(id) {
                     found.fields.isrc = found.fields.isrc.or_else(|| {
                         detail["isrc"]
                             .as_str()
-                            .and_then(crate::recording_identity::normalize_isrc)
+                            .and_then(recording_identity::normalize_isrc)
                     });
                     let credits = detail["contributors"]
                         .as_array()
@@ -777,7 +771,7 @@ pub(crate) fn parse_musicbrainz_search(body: &Value) -> Vec<CatalogCandidate> {
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
-                .filter_map(crate::recording_identity::normalize_isrc)
+                .filter_map(recording_identity::normalize_isrc)
                 .collect::<std::collections::BTreeSet<_>>();
             let releases = row["releases"]
                 .as_array()
@@ -820,7 +814,7 @@ impl EnrichmentSource for MusicBrainzSearch {
             search_text(&track.title),
             search_text(&track.artist)
         );
-        let body = crate::artist_alias_discovery::fetch(
+        let body = artist_alias_discovery::fetch(
             "https://musicbrainz.org/ws/2/recording/",
             &[
                 ("fmt", "json".into()),
@@ -844,7 +838,8 @@ mod tests {
 
     fn store() -> (tempfile::TempDir, Store) {
         let directory = tempfile::tempdir().unwrap();
-        let store = crate::storage_open::open_store(&directory.path().join("library.db")).unwrap();
+        let store =
+            burrata_engine::storage_open::open_store(&directory.path().join("library.db")).unwrap();
         (directory, store)
     }
 
@@ -1154,7 +1149,7 @@ mod tests {
         set_enabled(&store, false).unwrap();
         assert!(!allowed(&store));
         set_enabled(&store, true).unwrap();
-        crate::restore_work_policy::pause_all_after_restore(&store, "snapshot").unwrap();
+        restore_work_policy::pause_all_after_restore(&store, "snapshot", &progress).unwrap();
         assert!(!allowed(&store), "restore review pauses it");
     }
 }

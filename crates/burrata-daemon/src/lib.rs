@@ -1085,7 +1085,10 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             }
         });
     }
-    let local_files = Arc::new(local_files_host::DaemonLocalFiles::default());
+    let local_files = Arc::new(local_files_host::DaemonLocalFiles::new(subsonic.clone()));
+    // A daemon that stands in for the desktop app does its background library work: the
+    // playlist folder watcher and the playlist enrichment. A server or a phone does not.
+    let as_desktop = (config.window_access || desktop) && config.own_device_label.is_none();
     let ctx = ServiceCtx {
         caller: Default::default(),
         store,
@@ -1106,7 +1109,10 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         provider_session: Some(provider_session_host),
         autotag: Some(autotag),
         browser: None,
-        playlist_enrichment: None,
+        playlist_enrichment: as_desktop.then(|| {
+            Arc::new(burrata_service::playlist_enrichment::ServiceHost)
+                as Arc<dyn burrata_service::PlaylistEnrichmentHost>
+        }),
         collection_imports: Some(Arc::new(burrata_service::collection_imports::ServiceHost)),
         artist_links: None,
         playlist_edit: Some(Arc::new(burrata_service::PlaylistEdit)),

@@ -2119,6 +2119,70 @@
     "explain_lyrics_word": {
       "reason": "",
       "status": "supported"
+    },
+    "list_jobs": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_diagnostics": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_assets_for_paths": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_asset_presence_for_paths": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_analysis_status_for_assets": {
+      "reason": "",
+      "status": "supported"
+    },
+    "cancel_playback_resolution": {
+      "reason": "",
+      "status": "supported"
+    },
+    "remove_playback_history_entry": {
+      "reason": "",
+      "status": "supported"
+    },
+    "export_playback_diagnostics": {
+      "reason": "",
+      "status": "supported"
+    },
+    "export_portable_playlist": {
+      "reason": "",
+      "status": "supported"
+    },
+    "playlist_watcher_running": {
+      "reason": "",
+      "status": "supported"
+    },
+    "cancel_remote_read": {
+      "reason": "",
+      "status": "supported"
+    },
+    "preview_local_audio_import": {
+      "reason": "",
+      "status": "supported"
+    },
+    "apply_local_audio_import": {
+      "reason": "",
+      "status": "supported"
+    },
+    "import_local_file": {
+      "reason": "",
+      "status": "supported"
+    },
+    "seed_subsonic": {
+      "reason": "",
+      "status": "supported"
+    },
+    "save_current_track_lyrics_to_file": {
+      "reason": "",
+      "status": "supported"
     }
   }
 }

@@ -24,6 +24,7 @@ x.....xxxxx.. analyze_library
 x...xxxxxxx.. append_playlist_entries
 x.....xxxxx.. apply_autotag_review
 x.....xxxxx.. apply_collection_import
+............. apply_local_audio_import
 x.....xxxxx.. apply_playlist_sync_preview
 x.....xxxxx.. apply_portable_playlist_import
 x.....xxxxx.. apply_selected_analysis
@@ -46,9 +47,11 @@ x...xxxxxxx.. cancel_download_operation
 x...xxxxxxx.. cancel_loudness_analysis
 x.....xxxxx.. cancel_organize_downloads
 x...xxxxxxx.. cancel_playback_operation
+............. cancel_playback_resolution
 x...xxxxxxx.. cancel_playing_track_identification
 x...xxxxxxx.. cancel_public_spotify_duration_repair
 x...xxxxxxx.. cancel_remote_playlist_import
+............. cancel_remote_read
 x...xxxxxxx.. cancel_selected_analysis
 xxxxxxxxxxx.. cancel_slskd_search
 x...xxxxxxx.. cancel_waveform_analysis
@@ -117,6 +120,8 @@ xxxxxxxxxxx.. explain_playback_failure
 x.....xxxxx.. export_lyrics
 x.....xxxxx.. export_mixxx_playlist
 x.....xxxxx.. export_mp3
+............. export_playback_diagnostics
+............. export_portable_playlist
 x............ factory_reset
 xxxxxxxxxxx.. filter_owned_for_download
 x.....xxxxx.. find_album_sources
@@ -238,6 +243,7 @@ xxxxxxxxxxx.. get_youtube_transcript
 x.....xxxxx.. give_guest_lasting_access
 x...xxxxxxx.. identify_playing_track
 xxxxxxxxxxx.. identify_radio_station
+............. import_local_file
 x.....xxxxx.. import_local_playlist
 x.....xxxxx.. import_onetagger_discogs
 x.....xxxxx.. import_provider_session
@@ -345,6 +351,7 @@ x...xxxxxxx.. play_tracks
 x...xxxxxxx.. play_tracks_queued
 x...xxxxxxx.. playback_command
 xxxxxxxxxxxxx playback_state
+............. playlist_watcher_running
 xxxxxxxxxxx.. poll_music_search
 xxxxxxxxxxx.. poll_radio_station
 xxxxxxxxxxx.. poll_search_source
@@ -359,6 +366,7 @@ x...xxxxxxx.. preview_browser_snapshot
 x...xxxxxxx.. preview_collection_import
 xxxxxxxxxxx.. preview_history_playlist_export
 xxxxxxxxxxx.. preview_import_tracks
+............. preview_local_audio_import
 xxxxxxxxxxx.. preview_organize_downloads
 xxxxxxxxxxx.. preview_portable_playlist_export
 x...xxxxxxx.. preview_portable_playlist_import
@@ -391,6 +399,7 @@ x.......xxx.. remove_library_entity_save
 x.......xxx.. remove_managed_slskd_share
 x.......xxx.. remove_missing_downloads
 x.......xxx.. remove_missing_track_file_record
+............. remove_playback_history_entry
 x.......xxx.. remove_playlist_entries
 x.......xxx.. remove_radio_station
 x.......xxx.. remove_saf_library_folder
@@ -441,6 +450,7 @@ x.....xxxxx.. revoke_paired_device
 x.....xxxxx.. rollback_youtube_support
 x.....xxxxx.. save_autotag_settings
 x.....xxxxx.. save_connections
+............. save_current_track_lyrics_to_file
 x...xxxxxxx.. save_library_album
 x...xxxxxxx.. save_library_artist
 x.....xxxxx.. save_library_connectors
@@ -465,6 +475,7 @@ xxxxxxxxxxx.. search_remote_playlists
 xxxxxxxxxxxxx search_source
 xxxxxxxxxxxxx search_tracks
 ............. search_ui
+............. seed_subsonic
 x...xxxxxxx.. seek_playback
 x...xxxxxxx.x select_lyric_candidate
 x...xxxxxxx.. session_get

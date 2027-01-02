@@ -356,9 +356,18 @@ pub(super) fn call<'a>(
                 }))
             }
             "import_local_playlist" => {
-                let id = str_arg(&a, "playlistId", 64)?;
                 let refresh = a.get("refresh").and_then(Value::as_bool).unwrap_or(false);
-                let path = local_playlist_path(ctx, &id)?;
+                // The window names the file by its path, as the desktop command does; others by id.
+                let given =
+                    optional_str_arg(&a, "path", 4096)?.filter(|_| ctx.caller.shows_host_paths());
+                let (id, path) = match given {
+                    Some(path) => (playlist_file_id(&path), path),
+                    None => {
+                        let id = str_arg(&a, "playlistId", 64)?;
+                        let path = local_playlist_path(ctx, &id)?;
+                        (id, path)
+                    }
+                };
                 if dry_run_requested(&a)? {
                     return Ok(planned_change(
                         name,
@@ -489,19 +498,51 @@ pub(super) fn call<'a>(
                 if !only_changes {
                     guard = Some(ctx.mutations.lock().await);
                 }
+                // The window asks the person about a DJ XML file that another app changed, as
+                // the desktop command does. Without an answer that file stays as it is.
+                let ask = !only_changes && ctx.caller.shows_host_paths();
+                let choice = match optional_str_arg(&a, "djChoice", 16)?.as_deref() {
+                    None => None,
+                    Some("replace") => Some(true),
+                    Some("keepBoth") => Some(false),
+                    Some(_) => {
+                        return Err(CommandError::invalid_argument(
+                            "djChoice must be replace or keepBoth",
+                        ))
+                    }
+                };
                 let store = ctx.store.clone();
                 let history = ctx.history.clone();
-                let (status, folder_id, changed) = blocking(move || {
+                let (status, folder_id, changed, conflict) = blocking(move || {
                     let settings = store.settings().map_err(|e| e.to_string())?;
                     let before = store.playlist_sync_revisions()?.generation;
-                    let sync = if only_changes {
-                        playlist_sync::sync_playlists_with_history
+                    let conflict = std::cell::RefCell::new(None);
+                    let status = if ask {
+                        playlist_sync::sync_interactive(&store, &settings, &history, &|file| {
+                            use playlist_sync::DjChoice;
+                            match choice {
+                                Some(true) => DjChoice::Replace,
+                                Some(false) => DjChoice::KeepBoth,
+                                None => {
+                                    *conflict.borrow_mut() = Some(file.to_owned());
+                                    DjChoice::Cancel
+                                }
+                            }
+                        })?
+                    } else if only_changes {
+                        playlist_sync::sync_playlists_with_history(&store, &settings, &history)?
                     } else {
-                        playlist_sync::force_sync_playlists_with_history
+                        playlist_sync::force_sync_playlists_with_history(
+                            &store, &settings, &history,
+                        )?
                     };
-                    let status = sync(&store, &settings, &history)?;
                     let changed = store.playlist_sync_revisions()?.generation != before;
-                    Ok((status, settings.playlist_folder_id.clone(), changed))
+                    Ok((
+                        status,
+                        settings.playlist_folder_id.clone(),
+                        changed,
+                        conflict.into_inner(),
+                    ))
                 })
                 .await?;
                 // Pages answer this event with another sync where no watcher runs: one that changed nothing
@@ -511,6 +552,9 @@ pub(super) fn call<'a>(
                 }
                 let mirrors = status.mirrors_directory.clone();
                 let mut value = encode(ctx, &status)?;
+                if let Some(file) = conflict {
+                    value["djConflict"] = json!(file);
+                }
                 // Android: copy the managed playlist files into the chosen granted folder, one way.
                 if !folder_id.is_empty() {
                     if let (Some(host), Some(dir)) = (crate::saf_library::host(), mirrors) {

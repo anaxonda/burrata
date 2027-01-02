@@ -3,10 +3,9 @@
 //! Filesystem events are only a prompt to rescan. A periodic sync remains enabled for
 //! network filesystems and platforms that do not report all changes reliably.
 
-use crate::{
-    app_context::EventSink, models::Settings, playback_history::PlaybackHistory, playlist_sync,
-    storage::Store,
-};
+use crate::{playback_history::PlaybackHistory, playlist_files, playlist_sync};
+use burrata_core::{event_sink::EventSink, models::Settings};
+use burrata_store::storage::Store;
 use notify::{event::ModifyKind, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use std::{
@@ -37,10 +36,11 @@ struct SyncEvent {
     watcher_warnings: Vec<String>,
 }
 
-/// Owns the synchronization thread. Dropping it requests shutdown and waits for its short
-/// receive timeout to finish, so the file watcher is always released promptly.
+/// Owns the synchronization thread. Dropping it wakes the thread and waits for it, so the
+/// file watcher and the library are released at once.
 pub struct PlaylistWatcher {
     stop: Arc<AtomicBool>,
+    wake: mpsc::SyncSender<notify::Result<Event>>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -59,6 +59,7 @@ impl PlaylistWatcher {
         history: Arc<PlaybackHistory>,
     ) -> Result<Self, String> {
         let (tx, rx) = mpsc::sync_channel::<notify::Result<Event>>(MAX_DRAINED_EVENTS);
+        let wake = tx.clone();
         let mut watcher = notify::recommended_watcher(move |event| {
             // Bursts are coalesced; metadata fallback covers a saturated event queue.
             let _ = tx.try_send(event);
@@ -95,6 +96,7 @@ impl PlaylistWatcher {
 
         Ok(Self {
             stop,
+            wake,
             worker: Some(worker),
         })
     }
@@ -103,6 +105,8 @@ impl PlaylistWatcher {
 impl Drop for PlaylistWatcher {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        // An event of no interest ends the wait; a full queue has woken the thread already.
+        let _ = self.wake.try_send(Ok(Event::new(EventKind::Other)));
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -381,7 +385,7 @@ fn effective_watch_roots(settings: &Settings) -> Vec<PathBuf> {
     if !settings.playlist_mirroring_enabled {
         return Vec::new();
     }
-    deduplicate_roots(crate::playlist_files::effective_directories(settings))
+    deduplicate_roots(playlist_files::effective_directories(settings))
 }
 
 /// Canonicalize existing roots, normalize missing absolute paths, and remove children of
@@ -529,15 +533,22 @@ mod tests {
 
     #[test]
     fn sync_payload_is_emitted_once_per_change() {
-        let sink = crate::app_context::RecordingEventSink::new();
+        #[derive(Default)]
+        struct Recording(std::sync::Mutex<Vec<(String, serde_json::Value)>>);
+        impl EventSink for Recording {
+            fn emit_json(&self, event: &str, payload: serde_json::Value) {
+                self.0.lock().unwrap().push((event.to_owned(), payload));
+            }
+        }
+        let sink = Recording::default();
         let mut previous = None;
         let first = serde_json::json!({"ok":true,"status":{"scanned":2}});
         let second = serde_json::json!({"ok":true,"status":{"scanned":3}});
-        publish_sync_payload(sink.as_ref(), first.clone(), &mut previous);
-        publish_sync_payload(sink.as_ref(), first.clone(), &mut previous);
-        publish_sync_payload(sink.as_ref(), second.clone(), &mut previous);
+        publish_sync_payload(&sink, first.clone(), &mut previous);
+        publish_sync_payload(&sink, first.clone(), &mut previous);
+        publish_sync_payload(&sink, second.clone(), &mut previous);
         assert_eq!(
-            sink.events(),
+            *sink.0.lock().unwrap(),
             vec![
                 ("playlist-sync".to_owned(), first),
                 ("playlist-sync".to_owned(), second)

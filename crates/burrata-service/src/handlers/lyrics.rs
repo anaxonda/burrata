@@ -463,32 +463,8 @@ async fn export(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError> {
     let (scope, _, id) = lyrics_discovery::context(&snapshot, None)
         .ok_or_else(|| CommandError::failed("No current lyrics scope"))?;
     let id = id.ok_or_else(|| CommandError::failed("No current track"))?;
-    let track = ctx
-        .store
-        .get_track(&id)
-        .map_err(CommandError::failed)?
-        .ok_or_else(|| CommandError::failed("Current track unavailable"))?;
-    let path = snapshot["track"]["localPath"]
-        .as_str()
-        .filter(|_| {
-            snapshot["engine"] == "native"
-                && matches!(
-                    snapshot["status"].as_str(),
-                    Some("playing" | "paused" | "buffering")
-                )
-        })
-        .or(track.local_path.as_deref())
-        .ok_or_else(|| CommandError::failed("Download this song before saving lyrics"))?;
-    let asset = ctx
-        .store
-        .get_asset_by_path(path)
-        .map_err(CommandError::failed)?
-        .ok_or_else(|| CommandError::failed("Registered local file unavailable"))?;
-    if asset.recording_id != id || track.playback_range.is_some() {
-        return Err(CommandError::failed(
-            "Lyrics must belong to the full selected audio file",
-        ));
-    }
+    let asset = crate::lyrics_file::target_file(&ctx.store, &snapshot, &id, None)
+        .map_err(CommandError::failed)?;
     let text = lyrics::embedding_text(&current.document)
         .ok_or_else(|| CommandError::failed("No source lyrics available to embed"))?;
     if dry {
@@ -506,25 +482,14 @@ async fn export(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError> {
             "Playback changed before saving lyrics",
         ));
     }
-    let settings = ctx.store.settings().map_err(CommandError::failed)?;
-    let _writer_lease = ctx
-        .store
-        .try_library_write()
-        .map_err(CommandError::failed)?;
-    let updated = burrata_providers::media::embed_lyrics(
+    let updated = crate::lyrics_file::write_into_file(
+        &ctx.store,
         &asset,
-        &settings,
         &text,
         json!({"sourceHash":source_hash,"provider":current.document.provider,"credit":current.document.matched,"selectionNotice":current.selection_notice}),
     )
     .await
     .map_err(failed)?;
-    ctx.store
-        .save_lyric_asset(&updated, &asset.hash)
-        .map_err(CommandError::failed)?;
-    if let Some(id) = updated.track.provenance["retagJournalId"].as_str() {
-        burrata_providers::media::acknowledge_retag_journal(&settings, id).map_err(failed)?;
-    }
     ctx.notify_library();
     Ok(json!({"saved":true,"assetId":updated.id}))
 }
