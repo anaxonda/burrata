@@ -692,5 +692,15 @@ its own).
 | Functions lost in split mode | State |
 | --- | --- |
 | Monochrome and the browser companion need an open window | Agreed |
-| Remote playlist operations through the extension | Open: needs the player-to-window request |
-| Library and download server linking from tools | Open: to move to service code |
+| Remote playlist operations through the extension | Player asks the window (`companion.providerOperation`, claude-69-split-c-remote); the window must answer it |
+| Library and download server linking, linked downloads | Moved to service code (claude-69-split-c-remote) |
+
+Left for whoever wires the window:
+
+- On `window-app-request` of kind `companion.providerOperation`, call
+  `provider_operation(provider, operation, args)` on the app's
+  `ManagedProviderSession` and answer with `window_reply`.
+- Give the browser bridge a `CompanionLibrary` that calls the four tools.
+- Hand a finished sign-in to `import_provider_session` and keep nothing: the
+  player alone writes the keyring.
+- Without a window the companion's native host answers "Open Burrata".
