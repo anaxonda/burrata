@@ -531,3 +531,128 @@ async fn a_tune_left_for_half_a_day_has_to_be_searched_again() {
         assert_eq!(player.inner.state.lock().unwrap().index, index);
     }
 }
+
+fn songs(n: usize) -> Vec<Track> {
+    (0..n)
+        .map(|i| Track {
+            id: format!("local:{i}"),
+            provider: "local".into(),
+            provider_id: i.to_string(),
+            title: i.to_string(),
+            ..Default::default()
+        })
+        .collect()
+}
+
+#[test]
+fn nothing_moves_onto_a_station_by_itself() {
+    let mut queue = songs(3);
+    queue.insert(1, display_track(&public()));
+    // A song ending, a failure or the paused successor passes the station.
+    assert_eq!(next_on_its_own(&queue, 0, 0, "off", true), Some(2));
+    assert_eq!(next_on_its_own(&queue, 0, 0, "all", false), Some(2));
+    // Repeat-one stays on the current row, which is not a move.
+    assert_eq!(next_on_its_own(&queue, 1, 1, "one", true), Some(1));
+    assert_eq!(next_on_its_own(&queue, 0, 0, "one", true), Some(0));
+    // At the end of the queue, and around it with repeat-all.
+    queue.swap(1, 3);
+    assert_eq!(next_on_its_own(&queue, 2, 2, "off", true), None);
+    assert_eq!(next_on_its_own(&queue, 2, 2, "all", true), Some(0));
+    assert_eq!(
+        next_on_its_own(&[display_track(&public())], 0, 0, "all", true),
+        Some(0)
+    );
+}
+
+/// The station sits between two songs and the first one ends.
+fn before_the_station() -> State {
+    let mut state = tuned_state();
+    state.index = 0;
+    state.status = "playing".into();
+    state
+}
+
+#[tokio::test]
+async fn a_song_that_ends_passes_the_station_by() {
+    let data = tempfile::tempdir().unwrap();
+    let (_, player) = service(data.path());
+    *player.inner.state.lock().unwrap() = before_the_station();
+    // No caller mark, as in the engine's own output task.
+    player.advance(1, true);
+    assert_eq!(player.inner.state.lock().unwrap().index, 2);
+}
+
+#[tokio::test]
+async fn pause_after_this_song_does_not_select_the_station() {
+    let data = tempfile::tempdir().unwrap();
+    let (_, player) = service(data.path());
+    *player.inner.state.lock().unwrap() = before_the_station();
+    let mut state = player.inner.state.lock().unwrap();
+    for repeat in ["off", "one"] {
+        state.repeat = repeat.into();
+        state.pause_after_entry_id = Some("one".into());
+        assert_eq!(super::super::take_pause_successor(&mut state), Some(2));
+    }
+}
+
+#[test]
+fn a_failed_song_is_not_followed_by_the_station() {
+    let mut state = before_the_station();
+    assert_eq!(
+        super::super::failed_track_successor(&mut state),
+        Ok(Some(2))
+    );
+    assert!(!state.failed_occurrence_ids.contains("station"));
+}
+
+fn unmarked() -> Track {
+    let mut copy = display_track(&public());
+    copy.provenance = Value::Null;
+    copy
+}
+
+#[tokio::test]
+async fn an_unmarked_station_row_is_refused_dropped_and_never_saved() {
+    let data = tempfile::tempdir().unwrap();
+    let (store, player) = service(data.path());
+    for command in [
+        json!({"action":"play","tracks":[unmarked()],"index":0}),
+        json!({"action":"queue","mode":"replace","tracks":[unmarked()]}),
+        json!({"action":"queue","mode":"append","tracks":[unmarked()]}),
+    ] {
+        assert!(player.execute(command).await.is_err());
+    }
+    assert!(player.inner.state.lock().unwrap().queue.is_empty());
+    // Restart and engine switch: an old file holds the row.
+    let mut saved =
+        json!({"tracks":[unmarked()],"position":3.0,"volume":1.0,"repeat":"off","shuffle":false});
+    let mut restored = State::default();
+    super::super::restore_view_state(&mut restored, &saved, &store).unwrap();
+    assert!(restored.queue.is_empty());
+    // A row that got in some other way is left out of what is written.
+    {
+        let mut state = player.inner.state.lock().unwrap();
+        state.queue = vec![songs(1).remove(0), unmarked()];
+        state.entries = vec!["one".into(), "two".into()];
+    }
+    assert_eq!(player.snapshot_queue().unwrap()["queueTotal"], 1);
+    saved = player.checkpoint_for_backup().unwrap().queue.unwrap();
+    assert_eq!(saved["tracks"].as_array().unwrap().len(), 1);
+    // Saved, it is an ordinary station of the owner's.
+    burrata_providers::radio::add_radio_station(public(), &store).unwrap();
+    assert!(!unmarked_station(&store, &unmarked()));
+}
+
+#[tokio::test]
+async fn removing_the_current_row_forgets_the_reconnect_count() {
+    let data = tempfile::tempdir().unwrap();
+    let (_, player) = service(data.path());
+    let mut state = tuned_state();
+    state.recovery = 2;
+    *player.inner.state.lock().unwrap() = state;
+    player
+        .execute(json!({"action":"remove","index":1}))
+        .await
+        .unwrap();
+    assert_eq!(player.inner.state.lock().unwrap().recovery, 0);
+}

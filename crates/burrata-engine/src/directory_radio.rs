@@ -1,6 +1,6 @@
 //! Native tuning of recent directory results. Only a completed host search
 //! supplies addresses. A queue row is display data, never a stream grant.
-use super::{PlaybackService, RadioStation, State, Track};
+use super::{PlaybackService, RadioStation, State, Store, Track};
 use burrata_core::audio_source::{AudioSource, AudioSourceDecodePolicy, AudioSourceDecoderHint};
 use burrata_providers::{
     playback_sources::{ResolvedSource, ResolvedSourceOrigin},
@@ -148,6 +148,51 @@ pub(super) fn surviving_selection(
 
 pub(super) fn temporary(track: &Track) -> bool {
     burrata_store::storage::is_temporary_station(&track.provenance)
+}
+
+/// A row that is a directory station the owner has not saved, by the station's identity, and
+/// lacks the mark: a row a caller, an old file or another device wrote. The row the server made
+/// for a tune carries the mark and is not one of these.
+pub(super) fn unmarked_station(store: &Store, track: &Track) -> bool {
+    track.id.starts_with("radio:rb:")
+        && !temporary(track)
+        && store.is_unsaved_station(&track.id).unwrap_or(true)
+}
+
+/// Before a queue is written out: gives such rows the mark, which every writer leaves out.
+pub(super) fn mark_unsaved(store: &Store, state: &mut State) {
+    let rows: Vec<usize> = (0..state.queue.len())
+        .filter(|&i| unmarked_station(store, &state.queue[i]))
+        .collect();
+    for i in rows {
+        let provenance = &mut state.queue[i].provenance;
+        if !provenance.is_object() {
+            *provenance = json!({});
+        }
+        provenance["temporaryRadio"] = json!(true);
+    }
+}
+
+/// The row playback moves to when nobody pointed at it: a song ending, a failure, "pause after
+/// this song" or preparing what comes next. Every such path asks here. A temporary station is
+/// never moved to; only its owner's own choice starts it. Staying on the current row (repeat)
+/// is not a move.
+pub(super) fn next_on_its_own(
+    queue: &[Track],
+    current: usize,
+    from: usize,
+    repeat: &str,
+    mut ended: bool,
+) -> Option<usize> {
+    let mut at = from;
+    for _ in 0..queue.len() {
+        let next = super::queue_next(queue.len(), at, repeat, 1, ended)?;
+        if next == current || !temporary(&queue[next]) {
+            return Some(next);
+        }
+        (at, ended) = (next, false);
+    }
+    None
 }
 
 pub(super) fn display_track(station: &RadioStation) -> Track {
