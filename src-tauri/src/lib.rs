@@ -11026,6 +11026,12 @@ pub fn run() {
                 let trace_start = trace.then(|| {
                     (invoke.message.command().to_owned(), std::time::Instant::now())
                 });
+                // A start that could not take the profile has no state; commands that
+                // look it up would panic.
+                if invoke.message.webview_ref().try_state::<AppState>().is_none() {
+                    invoke.resolver.reject("Burrata has not opened your library");
+                    return true;
+                }
                 let handled = handler(invoke);
                 if handled {
                     startup_phases::mark_ipc_served();
