@@ -704,3 +704,22 @@ Left for whoever wires the window:
 - Hand a finished sign-in to `import_provider_session` and keep nothing: the
   player alone writes the keyring.
 - Without a window the companion's native host answers "Open Burrata".
+
+## The window so far (claude-69-thin-window, not compiled yet)
+
+`src-tauri/src/player_window/`, only with `BURRATA_SEPARATE_PLAYER=1`: attaches to the library's
+player or starts one (`player_command` is the one place that names the program), passes the SAME
+commands and `call_shared_tool` to `/v1/window/call`, relays `/v1/window/events`, and asks the
+player to quit when the window process ends. The table of passed commands is written by
+`scripts/dev/player_split_functions.py --rust`; `--check` fails when it is out of date.
+
+Not yet there: ADAPTED and UI-only commands, the window tools of groups A–D, the failure screen,
+restart of a dead player, the version rule after an update, artwork file access (the asset scope is
+empty until paths are granted), network sharing from the window, media keys, tray and
+keep-playing, second launch focusing the window.
+
+## Before shipped programs drop their symbols
+
+Agreed 2 Jan 2027: `strip = "symbols"` with the unstripped programs kept as a build artifact. The
+slow-query log's `callers=` (`burrata-store` `list_tracks`) reads function names from a backtrace,
+which will then be empty: give each caller a short static name first.

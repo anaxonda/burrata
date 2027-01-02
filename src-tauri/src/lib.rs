@@ -222,6 +222,8 @@ pub use burrata_store::track_sort_sql;
 pub use burrata_store::track_sort_text;
 mod monochrome_check;
 mod monochrome_relay;
+#[cfg(not(target_os = "android"))]
+mod player_window;
 mod webview_audio_transcode;
 mod webview_audio_transport;
 pub mod webview_identification;
@@ -9941,6 +9943,10 @@ fn attach_main_window(window: &tauri::WebviewWindow) {
 pub fn player_main(arguments: Vec<String>) -> i32 {
     #[cfg(not(target_os = "android"))]
     {
+        // The window that started this player says where the bundled helpers are.
+        if let Some(resources) = std::env::var_os(player_window::RESOURCES_VARIABLE) {
+            tools::initialize(provider_env(PathBuf::from(resources)));
+        }
         let code = burrata_daemon::cli::run(arguments);
         i32::from(code != std::process::ExitCode::SUCCESS)
     }
@@ -9976,6 +9982,10 @@ pub fn run() {
     {
         // Windows keeps native drag/drop disabled so HTML file reordering remains available.
         main_window.drag_drop_enabled = !cfg!(target_os = "windows");
+    }
+    #[cfg(not(target_os = "android"))]
+    if player_window::wanted() {
+        return player_window::run(context);
     }
     app_builder()
         .append_invoke_initialization_script(webview_media_event_trace_script())
