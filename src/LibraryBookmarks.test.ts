@@ -104,3 +104,20 @@ it("shows no count and no empty state when bookmarks cannot be loaded", async ()
   expect(document.body.textContent).not.toContain("0 of 0");
   expect(document.body.textContent).not.toContain("No bookmarks yet");
 });
+
+it("loads the next bookmarks when the end of the list comes into view", async () => {
+  const seen: Element[] = [];
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(private readonly found: (entries: { isIntersecting: boolean }[]) => void) {}
+    observe(node: Element) { seen.push(node); queueMicrotask(() => this.found([{ isIntersecting: true }])); }
+    disconnect() {}
+  });
+  const track = { id: "t1", title: "Long Mix", artist: "Artist", provider: "youtube", providerId: "x" };
+  const row = (id: string) => ({ id, sourceKey: "k", recordingId: "t1", track, positionSeconds: 5, name: id, note: "", createdAt: "", updatedAt: "" });
+  const call = vi.fn(async (_command: string, args?: Record<string, unknown>) => ({ items: [row(args?.offset ? "b2" : "b1")], total: 2 }));
+  instance = mount(LibraryBookmarks, { target: document.body, props: { call: call as never, query: "", onQuery: vi.fn(), onPlayBookmark: vi.fn() } });
+  await settle(); await settle();
+  expect(seen.length).toBeGreaterThan(0);
+  expect(call).toHaveBeenCalledWith("list_all_track_bookmarks", { query: null, limit: 500, offset: 1 });
+  expect(document.querySelectorAll(".bookmark-row")).toHaveLength(2);
+});

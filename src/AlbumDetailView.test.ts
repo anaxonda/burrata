@@ -372,3 +372,24 @@ it("keeps ambiguous recordings unmarked even when a duplicate is filtered out", 
   await settle();
   expect(target.querySelector("li.current")).toBeNull();
 });
+
+describe("an album already in the library", () => {
+  it("shows the check after saving and offers Remove from Library, which removes it", async () => {
+    let saved = false;
+    vi.mocked(call).mockImplementation(async (command: string) => {
+      if (command === "remove_library_entity_save") { saved = false; return {} as never; }
+      return (command === "get_library_entity" ? { explicitlySaved: saved } : { status: "running", completed: 0, total: 2 }) as never;
+    });
+    vi.spyOn(webDevice, "hostTool").mockReturnValue(true);
+    const target = render({ libraryRelease: { provider: "spotify", id: "al1" }, onSaveAlbum: () => { saved = true; window.dispatchEvent(new Event("library-changed")); } });
+    await settle();
+    expect(target.querySelector('[aria-label="Remove from Library"]')).toBeNull();
+    await menuAction(target, "save");
+    expect(call).toHaveBeenCalledWith("get_library_entity", expect.anything());
+    expect(target.querySelector('[aria-label="Remove from Library"]')).not.toBeNull();
+    await menuAction(target, "save");
+    expect(call).toHaveBeenCalledWith("remove_library_entity_save", { id: "album:ref:spotify:al1" });
+    expect(target.querySelector('[aria-label="Remove from Library"]')).toBeNull();
+    vi.mocked(call).mockImplementation(async () => ({ status: "running", completed: 0, total: 2 }) as never);
+  });
+});

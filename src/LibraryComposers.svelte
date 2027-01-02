@@ -325,8 +325,7 @@ import { compareTrackText } from "./lib/track-sort";
   {#if loading && !snapshot}
     <p role="status">Loading composers…</p>
   {:else if loadFailed && !snapshot}
-    <PageError message="Could not load composers." />
-    <button type="button" onclick={() => void load()}>Retry</button>
+    <PageError message="Could not load composers." onRetry={() => void load()} />
   {:else if membershipUnavailable && (workKey || composerKey !== null)}
     <div class="controls">{@render sourceControls()}</div>
     {@render membershipStatus()}

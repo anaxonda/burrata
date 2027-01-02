@@ -986,8 +986,8 @@ describe("the setting", () => {
     await click(target.querySelector<HTMLElement>("[aria-label='Remove the French dictionary']")!);
     expect(call).toHaveBeenCalledWith("remove_dictionary", { language: "fr" });
     expect(target.textContent).not.toContain("French dictionary");
-    const select = target.querySelector<HTMLSelectElement>("[aria-label='Dictionary to download']")!;
-    select.value = "fr"; select.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    await click(target.querySelector<HTMLElement>("[aria-label^='Dictionary to download']")!);
+    await click(button(/French/));
     await click(button(/^Download$/));
     expect(call).toHaveBeenCalledWith("download_dictionary", { language: "fr" });
     expect(target.textContent).toContain("French dictionary");

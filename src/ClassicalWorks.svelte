@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PageError from "./PageError.svelte";
   import { onMount, type ComponentProps } from "svelte";
   import TrackList from "./TrackList.svelte";
   import ListHeader from "./ListHeader.svelte";
@@ -86,8 +87,7 @@
   {#if loading && !tracks.length}
     <p role="status">Loading saved works…</p>
   {:else if error}
-    <p role="alert">{error}</p>
-    <button type="button" onclick={() => void load()}>Retry</button>
+    <PageError message={error} onRetry={() => void load()} />
   {:else if workKey}
     <button type="button" class="works-back" onclick={() => onOpen(null)}>← Back to works</button>
     {#if work}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { autoPage } from "./lib/auto-page";
   import ChapterLink from "./ChapterLink.svelte";
   import { chapterOrigin } from "./lib/chapter-origin";
   import PageError from "./PageError.svelte";
@@ -270,7 +271,7 @@
     {/each}
   </ul>
   {#if !rows.length && !loading && loadedOnce && !failure}<EmptyState title={status === "all" && !filters.query ? "Your queue is clear" : "No downloads match"} hint="Choose a recording, compare its sources, then start a download." />{/if}
-  {#if total > items.length}<button type="button" class="download-list-more" onclick={() => void load(true)} disabled={loading}>Load more</button>{/if}
+  {#if total > items.length}<button type="button" class="download-list-more" use:autoPage={{ key: items.length, enabled: !loading && !failure, onMore: () => load(true) }} onclick={() => void load(true)} disabled={loading}>Load more</button>{/if}
   {#if menu}<ActionSheet class="download-menu" label={`Actions for ${downloadTitle(menu.job)}`} title={downloadTitle(menu.job)} closeLabel="Close download actions" anchorRect={menu.rect} groups={rowGroups(menu.job)} onClose={() => menu = null} />{/if}
 </section>
 

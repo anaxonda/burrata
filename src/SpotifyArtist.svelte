@@ -397,6 +397,7 @@
       onAddAlbumToPlaylist={onAddAlbumToPlaylist}
       onSaveAlbum={onSaveCompleteAlbum ? (items => void saveCompleteAlbum(items)) : undefined}
       saveAlbumLabel="Save to Library"
+      libraryRelease={{ provider: "spotify", id: album.id }}
       saving={librarySaveStatus?.kind === "saving"} {mobileListActions} {mobileBack}
       trackListProps={albumTrackListProps}
       filterValue={trackQuery} onFilterChange={value => { trackQuery = value; cancelRestore(); }}

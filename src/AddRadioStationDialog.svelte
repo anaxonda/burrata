@@ -1,6 +1,6 @@
 <script lang="ts">
+  import { sheetDialog } from "./lib/sheet-dialog";
   import Tabs from "./Tabs.svelte";
-  import { modalDialog } from "./lib/modal-dialog";
   import { onDestroy } from "svelte";
   import { call } from "./lib/api";
   import type { RadioStation } from "./RadioView.svelte";
@@ -12,7 +12,7 @@
   onDestroy(() => { disposed = true; });
   function stationTags(station: RadioStation, max = 3) { return (station.tags ?? "").split(/[;,]/).map(tag => tag.trim()).filter(Boolean).slice(0,max); }
   function activate(node: HTMLDialogElement) {
-    const modal = modalDialog(node, onClose);
+    const modal = sheetDialog(node, onClose);
     node.querySelector<HTMLInputElement>("input")?.focus();
     return modal;
   }

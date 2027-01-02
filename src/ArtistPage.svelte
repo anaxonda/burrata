@@ -21,6 +21,7 @@ import { compareTrackText } from "./lib/track-sort";
   import { biographyArticleUrl, biographyResolutionId, hasUnresolvedDiscogsRefs, mergeBiographyEntities, resolveBiographyEntities } from "./lib/artist-biography-entities";
   import { groupRelationships, overviewRelationships, providerStatusChips, relationshipProviderName } from "./lib/artist-relationships";
   import { call } from "./lib/api";
+  import { albumRefId, albumSaved, unsaveAlbum } from "./lib/saved-albums";
   import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
   import ListHeader from "./ListHeader.svelte";
   import { heroRow } from "./lib/hero-row";
@@ -438,6 +439,18 @@ import { compareTrackText } from "./lib/track-sort";
   let releaseEditionErrors = $state<Record<string, string>>({});
   let loadingRelease = $state<Record<string, boolean>>({});
   let albumSaveState = $state<Record<string, { status: "saving" | "saved" | "error"; message: string }>>({});
+  // Asked when a release's menu opens: what is in the library offers removal there.
+  async function readAlbumSaved(release: ArtistReleaseRef) {
+    if (!onSaveAlbumToLibrary || albumSaveState[release.sourceUrl] || !webDevice.hostTool("remove_library_entity_save")) return;
+    if (await albumSaved(call, albumRefId(release.release.provider, release.release.id)) && !albumSaveState[release.sourceUrl]) albumSaveState = { ...albumSaveState, [release.sourceUrl]: { status: "saved", message: "" } };
+  }
+  async function removeSavedAlbum(release: ArtistReleaseRef) {
+    const url = release.sourceUrl;
+    try {
+      await unsaveAlbum(call, albumRefId(release.release.provider, release.release.id));
+      const next = { ...albumSaveState }; delete next[url]; albumSaveState = next;
+    } catch { albumSaveState = { ...albumSaveState, [url]: { status: "error", message: "Could not remove this album from your library." } }; }
+  }
   const ownershipVisibility = createOwnershipVisibility();
   const ownership = albumOwnershipCounts(() => section === "releases"
     ? dedupeReleases([...combinedReleaseItems, ...Object.values(releaseEditionPages).flatMap(page => page.items)]).flatMap(release => {
@@ -2780,12 +2793,13 @@ import { compareTrackText } from "./lib/track-sort";
         {@const rowArtwork = sharedRow ? sharedAlbumArtwork([
           ...(displayEdition.artworkUrls ?? []), ...group.editions.flatMap(edition => edition.artworkUrls ?? []), ...artworkSources,
         ]) : artworkSources}
-        <CompactAlbumCard class="release-card" actions={{
+        <CompactAlbumCard class="release-card" onMenuOpen={() => void readAlbumSaved(release)} actions={{
             play: { run: () => void playRelease(playbackEditions), disabled: !getReleaseTracks || !onPlayTrack || !playbackEditions.length },
             next: onQueueTracks ? { ariaLabel: `Play album ${release.title} next`, run: () => void queueRelease(release, playbackEditions, "next"), disabled: !getReleaseTracks || albumLoading || !playbackEditions.length } : undefined,
             queue: onQueueTracks ? { ariaLabel: `Queue album ${release.title}`, run: () => void queueRelease(release, playbackEditions, "append"), disabled: !getReleaseTracks || albumLoading || !playbackEditions.length } : undefined,
             playlist: onAddAlbumToPlaylist ? { ariaLabel: `Add album ${release.title} to playlist`, run: () => void saveAlbumToLibrary(release, group.key, true), disabled: !getReleaseTracks || loadingRelease[release.sourceUrl] || albumSaveState[release.sourceUrl]?.status === "saving" } : undefined,
-            save: onSaveAlbumToLibrary ? { ariaLabel: `Save ${release.title} to Library`, run: () => void saveAlbumToLibrary(release, group.key, false), disabled: albumSaveState[release.sourceUrl]?.status === "saving", label: albumSaveState[release.sourceUrl]?.status === "saved" ? "Saved to Library" : undefined, icon: albumSaveState[release.sourceUrl]?.status === "saved" ? "check" : undefined } : undefined,
+            save: albumSaveState[release.sourceUrl]?.status === "saved" && webDevice.hostTool("remove_library_entity_save") ? { ariaLabel: `Remove ${release.title} from Library`, run: () => void removeSavedAlbum(release), label: "Remove from Library", icon: "check" }
+              : onSaveAlbumToLibrary ? { ariaLabel: `Save ${release.title} to Library`, run: () => void saveAlbumToLibrary(release, group.key, false), disabled: albumSaveState[release.sourceUrl]?.status === "saving" } : undefined,
             checkOwnership: hostFeatures && !ownership.label(release.sourceUrl) && !releaseTrackCache[release.sourceUrl] && getReleaseTracks ? { run: () => { ownershipVisibility.mark(release.sourceUrl); void loadReleaseTracks(release); }, disabled: loadingRelease[release.sourceUrl] } : undefined,
             details: activeTrack ? { run: () => void inspectRelease(release), disabled: busy, label: "Review metadata" } : undefined,
             source: () => { window.open(release.sourceUrl, "_blank", "noopener,noreferrer"); },
@@ -2843,7 +2857,7 @@ import { compareTrackText } from "./lib/track-sort";
             {#if !canUseReleasePlayback(release)}<p class="muted">Bandcamp playback is disabled.</p>{/if}
             {#if albumActionState[release.sourceUrl]?.message}<p class="album-action-status" role="status">{albumActionState[release.sourceUrl].message}</p>{/if}
             {#if loadingRelease[release.sourceUrl]}<p class="muted album-load-status" role="status">Loading tracks for {release.title}…</p>{:else if releaseLoadErrors[release.sourceUrl]}<Notice kind="error">Could not load tracks for {release.title}.</Notice>{/if}
-            {#if (onAddAlbumToPlaylist || onSaveAlbumToLibrary) && albumSaveState[release.sourceUrl]}<p class={`notice album-save-status ${albumSaveState[release.sourceUrl].status === "error" ? "error" : ""}`} aria-live="polite">{albumSaveState[release.sourceUrl].message}</p>{/if}
+            {#if (onAddAlbumToPlaylist || onSaveAlbumToLibrary) && albumSaveState[release.sourceUrl]?.message}<p class={`notice album-save-status ${albumSaveState[release.sourceUrl].status === "error" ? "error" : ""}`} aria-live="polite">{albumSaveState[release.sourceUrl].message}</p>{/if}
           {/snippet}
           {#snippet tracks()}
             {#if group.editions.find(isReleaseGroup) && getReleaseEditions}{@const groupRef = group.editions.find(isReleaseGroup)!}{@const editionControl = editionDiscoveryControl(Boolean(releaseEditionPages[groupRef.sourceUrl]), Boolean(releaseEditionPages[groupRef.sourceUrl]?.nextCursor), concreteEditions.length)}<div class="edition-discovery">{#if editionControl === "check"}<button class="secondary" onclick={() => void loadReleaseEditions(groupRef)} disabled={loadingReleaseEditions[groupRef.sourceUrl]}>{loadingReleaseEditions[groupRef.sourceUrl] ? "Loading editions…" : "Check editions"}</button>{:else if editionControl === "more"}<button class="secondary" onclick={() => void loadReleaseEditions(groupRef, releaseEditionPages[groupRef.sourceUrl].nextCursor)} disabled={loadingReleaseEditions[groupRef.sourceUrl]}>More editions</button>{:else if editionControl === "done"}<p class="muted" role="status">All available editions loaded.</p>{/if}{#if releaseEditionErrors[groupRef.sourceUrl]}<Notice kind="error">Could not load editions.</Notice>{/if}{#if releaseEditionPages[groupRef.sourceUrl]?.warnings.length}<Notice role="none">Some editions are unavailable.</Notice>{/if}</div>{/if}

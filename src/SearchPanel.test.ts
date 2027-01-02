@@ -2988,7 +2988,7 @@ describe("SearchPanel", () => {
     target.querySelector<HTMLFormElement>(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
 
-    for (const label of ["Released from", "Released through"]) {
+    for (const label of ["Released from", "Released to"]) {
       const bound = target.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
       bound.value = "1985";
       bound.dispatchEvent(new Event("input", { bubbles: true }));

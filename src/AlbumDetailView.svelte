@@ -53,10 +53,12 @@
   import type { ArtworkLookup } from "./lib/visible-artwork";
 
   import { releaseArguments } from "./lib/release-window";
+  import { albumRefId, albumSaved, unsaveAlbum } from "./lib/saved-albums";
+  import { call as libraryCall } from "./lib/api";
 
   type SharedTrackListProps = Omit<ComponentProps<typeof TrackList>, "presentation">;
   let {
-    metadata, artworkLookup, albumTracks, resolveAlbumTracks, actionTrackCount = albumTracks.length, ownershipTotal = actionTrackCount, ownershipRelease, analysisIdentity, loading = false, ownsScroll = true, onArtistClick,
+    metadata, artworkLookup, albumTracks, resolveAlbumTracks, actionTrackCount = albumTracks.length, ownershipTotal = actionTrackCount, ownershipRelease, libraryRelease = ownershipRelease, analysisIdentity, loading = false, ownsScroll = true, onArtistClick,
     onPlayAlbum, onQueueAlbum, playAlbumLabel = "▶︎ Play album", queueAlbumLabel = "＋ Queue album", onDownloadAlbum, downloadAlbumLabel = "Download album", onSearchAlbumSoulseek, onSearchAlbumYouTube, onChooseSources, soulseekSearchAvailable = false,
     onAddAlbumToPlaylist, onSaveAlbum, saveAlbumLabel = "Save to Library", saving = false,
     trackListProps,
@@ -66,7 +68,7 @@
     releaseFrom = "", releaseTo = "", onReleaseChange,
     headerActions, moreActions, scopeHelp, notices, actionStatus = "", visibleTrackCount = 0, loadingMessage = "Loading tracks…", emptyMessage = "No tracks are available.",
   }: {
-    metadata: AlbumDetailMetadata; albumTracks: Track[]; resolveAlbumTracks?: () => Promise<Track[]>; actionTrackCount?: number; ownershipTotal?: number | null; ownershipRelease?: ArtistReleaseRef["release"]; analysisIdentity: string; loading?: boolean; ownsScroll?: boolean;
+    metadata: AlbumDetailMetadata; albumTracks: Track[]; resolveAlbumTracks?: () => Promise<Track[]>; actionTrackCount?: number; ownershipTotal?: number | null; ownershipRelease?: ArtistReleaseRef["release"]; libraryRelease?: ArtistReleaseRef["release"]; analysisIdentity: string; loading?: boolean; ownsScroll?: boolean;
     artworkLookup?: ArtworkLookup;
     onArtistClick?: (artist: string) => void;
     onPlayAlbum: (tracks: Track[], resource: LoudnessResourceIdentity | null) => void | Promise<void>;
@@ -96,6 +98,20 @@
   // A guest listens: saving, notes and Soulseek act on the host, so its album page has none of them.
   const hostTools = $derived(!webDevice.active?.guest);
   const saveAlbum = $derived(hostTools ? onSaveAlbum : undefined);
+  // A release that is already in the library shows a check there, and saving turns into removing.
+  const libraryId = $derived(saveAlbum && libraryRelease && webDevice.hostTool("remove_library_entity_save") ? albumRefId(libraryRelease.provider, libraryRelease.id) : "");
+  let inLibrary = $state(false);
+  $effect(() => {
+    const id = libraryId;
+    inLibrary = false;
+    if (!id) return;
+    let active = true;
+    const read = () => void albumSaved(libraryCall, id).then(saved => { if (active) inLibrary = saved; });
+    read();
+    window.addEventListener("library-changed", read);
+    return () => { active = false; window.removeEventListener("library-changed", read); };
+  });
+  const removeFromLibrary = () => void unsaveAlbum(libraryCall, libraryId).catch(() => { localActionStatus = "Could not remove this album from your library."; });
   const chooseSources = $derived(hostTools && !transport().capabilities().guest && !webDevice.party && webDevice.me?.kind !== "guest" && webDevice.me?.kind !== "party"
     && !loading && albumTracks.length > 0 ? onChooseSources : undefined);
   const soulseekSearch = $derived(hostTools && soulseekSearchAvailable ? onSearchAlbumSoulseek : undefined);
@@ -289,7 +305,7 @@
     shuffle: !webDevice.party && compactHeader ? { run: () => void shuffleAlbum(), disabled: actionTrackCount < 1 || loading } : undefined,
     queue: webDevice.party ? undefined : { run: () => void queueAlbum(), label: queueAlbumLabel.replace(/^＋\s*/, "").replace("Queue album", "Add to queue"), disabled: actionTrackCount < 1 || loading },
     playlist: onAddAlbumToPlaylist ? { run: () => void runAlbumCallback("Could not add album to playlist", items => onAddAlbumToPlaylist?.(items, metadata.title)), disabled: actionTrackCount < 1 || loading } : undefined,
-    save: saveAlbum ? { run: () => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items)), label: saveAlbumLabel, disabled: actionTrackCount < 1 || loading || saving } : undefined,
+    save: inLibrary ? { run: removeFromLibrary, label: "Remove from Library", icon: "check" } : saveAlbum ? { run: () => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items)), label: saveAlbumLabel, disabled: actionTrackCount < 1 || loading || saving } : undefined,
     download: downloadAllowed ? { run: () => void downloadAlbum(), label: serverAlbum ? `Download ${serverLabel().replace(/^On/, "on")}` : downloadAlbumLabel, disabled: actionTrackCount < 1 || loading, className: "download-album-action" } : undefined,
     zip: webDevice.canZip ? { run: () => void zipAlbum(), disabled: actionTrackCount < 1 || loading } : undefined,
     select: listProps.tracks.length ? () => { selectRequest++; } : undefined,
@@ -307,7 +323,7 @@
     meta={[metadata.year, compactHeader && metadata.trackCountLabel, metadata.scopeLabel, ownership.label(analysisIdentity)]}
     artworkUrl={headerArtwork} artworkFallback={musicBrainzCover(metadata.sourceUrl)} artworkLookup={headerLookup} ariaLabel="Album overview" oncontextmenu={openAlbumContextMenu}
     disabled={actionTrackCount < 1 || loading} playTitle={playAlbumLabel.replace(/^▶︎\s*/, "")} onPlay={() => void playAlbum()} onShuffle={() => void shuffleAlbum()}
-    onSave={saveAlbum ? () => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items)) : undefined} saveLabel={saveAlbumLabel} saving={saving}
+    onSave={inLibrary ? removeFromLibrary : saveAlbum ? () => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items)) : undefined} saveLabel={saveAlbumLabel} saved={inLibrary} {saving}
     moreLabel={`More album actions for ${metadata.title}`} moreExpanded={albumMenuOpen} onMore={openAlbumMenu}>
     {#snippet extra()}
       {#if lidarrStanding !== "absent"}<p class="album-meta"><span class="lidarr-badge" data-standing={lidarrStanding}>{lidarrBadgeLabel(lidarrStanding)}</span></p>{/if}

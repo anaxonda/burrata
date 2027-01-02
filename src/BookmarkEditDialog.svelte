@@ -1,6 +1,6 @@
 <script lang="ts">
+  import { sheetDialog } from "./lib/sheet-dialog";
   import ConflictTexts from "./ConflictTexts.svelte";
-  import { modalDialog } from "./lib/modal-dialog";
   import { formatSeekTime } from "./lib/seek-preview";
   import type { SeekBookmarkMarker } from "./lib/track-bookmarks";
 
@@ -43,7 +43,7 @@
   }
 </script>
 
-<dialog class="bookmark-dialog" aria-labelledby={titleId} use:modalDialog={onClose}>
+<dialog class="bookmark-dialog" aria-labelledby={titleId} use:sheetDialog={onClose}>
   <form onsubmit={save}>
     <h2 id={titleId}>{noteOnly ? "Edit note" : "Edit bookmark"} at {formatSeekTime(bookmark.positionSeconds)}</h2>
     {#if !noteOnly}<label>Name<input aria-label="Bookmark name" maxlength="200" bind:value={name} use:focusField={"name"} /></label>{/if}
