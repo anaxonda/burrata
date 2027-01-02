@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { autoPage } from "./lib/auto-page";
   import EmptyState from "./EmptyState.svelte";
   import PageError from "./PageError.svelte";
   import MenuIcon from "./MenuIcon.svelte";
@@ -159,7 +160,7 @@ import ListStatusLine from "./ListStatusLine.svelte";
   {:else}
     <ul class="bookmark-flat">{#each visible as bookmark (bookmark.id)}{@render bookmarkRow(bookmark, true)}{/each}</ul>
   {/if}
-  {#if items.length < total}<button disabled={loading} onclick={() => void load(query, true)}>Load more</button>{/if}
+  {#if items.length < total}<button use:autoPage={{ key: `${query}:${items.length}`, enabled: !loading && !error, onMore: () => load(query, true) }} disabled={loading} onclick={() => void load(query, true)}>Load more</button>{/if}
 </section>
 
 <style>

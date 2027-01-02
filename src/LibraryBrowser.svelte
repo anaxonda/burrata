@@ -1,4 +1,6 @@
 <script lang="ts">
+  import PageError from "./PageError.svelte";
+  import { autoPage } from "./lib/auto-page";
   import { releaseArguments } from "./lib/release-window";
   import ActionSheet from "./ActionSheet.svelte";
   import { buildActionGroups, ZIP_LABEL, type ActionHandlers } from "./lib/track-actions";
@@ -686,7 +688,7 @@
   {/if}
   {#if !albumDetailView}
     {#if notice}<p role="status">{notice}</p>{/if}
-    {#if error}<p role="alert">{error}</p><button onclick={() => void load({ ...browserState })}>Retry</button>{/if}
+    {#if error}<PageError message={error} onRetry={() => void load({ ...browserState })} />{/if}
     {#if trackActionError}<p role="alert">{trackActionError}</p>{/if}
     {#if trackActionPending}<p role="status">Loading all matching saved tracks before {trackActionPending === 'play' ? 'playback' : 'queueing'}…</p>{/if}
     {#if loading}<p role="status">Loading saved music…</p>{/if}
@@ -740,7 +742,7 @@
           {#if !fullySaved}<p>Album loudness needs every track of the album. {album.totalTracks == null ? 'The catalog track count is unknown.' : `${album.trackCount} of ${album.totalTracks} catalog tracks are saved.`}</p>{/if}
         </InfoPopover>
       {/snippet}
-      {#snippet notices()}{#if notice}<p role="status">{notice}</p>{/if}{#if error}<p role="alert">{error}</p><button onclick={() => void load({ ...browserState })}>Retry</button>{/if}{#if trackActionError}<p role="alert">{trackActionError}</p>{/if}{#if loading}<p role="status">Loading saved music…</p>{/if}{/snippet}
+      {#snippet notices()}{#if notice}<p role="status">{notice}</p>{/if}{#if error}<PageError message={error} onRetry={() => void load({ ...browserState })} />{/if}{#if trackActionError}<p role="alert">{trackActionError}</p>{/if}{#if loading}<p role="status">Loading saved music…</p>{/if}{/snippet}
     </AlbumDetailView>
   {:else if trackView}
     <div class="controls"><CollectionActions name={browserState.entity?.name ?? 'saved tracks'} playTitle="Play saved tracks" disabled={!total || Boolean(trackActionPending)} busy={trackActionPending === 'play'} onPlay={() => void runTrackAction('play')} onShuffle={() => void runTrackAction('shuffle')} /><button disabled={!total || Boolean(trackActionPending)} onclick={() => void runTrackAction('queue')}>Queue saved tracks</button><small class="loaded-count">{tracks.length} of {total} saved tracks loaded</small></div>
@@ -800,7 +802,7 @@
           {/snippet}
           {#snippet tracks()}
             {#if openAlbum?.loading}<p class="album-status" role="status">Loading saved tracks…</p>
-            {:else if openAlbum?.error}<p class="album-status" role="alert">{openAlbum.error}</p><button onclick={() => void showListedAlbumTracks(group, edition)}>Retry</button>
+            {:else if openAlbum?.error}<PageError class="album-status" message={openAlbum.error} onRetry={() => void showListedAlbumTracks(group, edition)} />
             {:else if openAlbum?.tracks.length}
               <TrackList showLibraryStatus libraryMembership={listedOwnership.ids(edition.id)} presentation="playlist" tracks={openAlbum.tracks} position={(_, index) => index + 1}
                 {onPlay} {onDownload} {onFavorite} {onPlaylist} {onArtist} {onAlbum} {onContext} {onAddSelectedToPlaylist}
@@ -847,7 +849,7 @@
       </EntityCard>
     {/if}{/each}</div>{/if}
   {#if letterIndexOn && letterList.length > 1}<LetterScrubber letters={letterList} onJump={jumpToLetter} />{/if}
-  {#if (trackView ? tracks.length : items.length) < total}<button disabled={loading} onclick={() => { onStateChange({ ...browserState, loadedCount: (trackView ? tracks.length : items.length) + 200 }); void load({ ...browserState }, true); }}>Load more</button>{/if}
+  {#if (trackView ? tracks.length : items.length) < total}<button use:autoPage={{ key: `${browserState.tab}:${trackView ? tracks.length : items.length}:${total}`, enabled: !loading && !error, onMore: () => { onStateChange({ ...browserState, loadedCount: (trackView ? tracks.length : items.length) + 200 }); return load({ ...browserState }, true); } }} disabled={loading} onclick={() => { onStateChange({ ...browserState, loadedCount: (trackView ? tracks.length : items.length) + 200 }); void load({ ...browserState }, true); }}>Load more</button>{/if}
   {/if}
 </section>
 {#if artistMenu}

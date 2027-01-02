@@ -521,7 +521,7 @@ describe("RadioView for a guest", () => {
     if (status === "failed") {
       expect(document.body.textContent).toContain("Could not load shared stations.");
       expect(document.body.textContent).not.toContain("No stations are shared.");
-      document.querySelector<HTMLButtonElement>('[aria-label="Retry loading shared stations"]')!.click();
+      document.querySelector<HTMLButtonElement>('.page-error-retry')!.click();
       expect(retry).toHaveBeenCalledOnce();
     } else {
       expect(document.body.textContent).toContain("No stations are shared.");

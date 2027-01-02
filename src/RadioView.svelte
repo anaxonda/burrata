@@ -836,10 +836,7 @@
     {#if directory?.shared?.status === "loading"}
       <p class="radio-empty" role="status">Loading shared stations…</p>
     {:else if directory?.shared?.status === "failed"}
-      <div class="shared-radio-status">
-        <p class="radio-empty" role="status">Could not load shared stations.</p>
-        <button type="button" class="secondary" aria-label="Retry loading shared stations" onclick={directory.shared.retry}>Try again</button>
-      </div>
+      <PageError message="Could not load shared stations." onRetry={directory.shared.retry} />
     {/if}
   {/snippet}
   {#if stationMoreMenu}{@const menu = stationMoreMenu}<PlaylistMenu kind="radio station" name={menu.station.name} anchor={menu} anchorRect={menu.rect} stationActions={menuActions(menu.station)} onClose={() => stationMoreMenu = null} />{/if}
@@ -1000,8 +997,6 @@
   .directory > .page-heading { padding: 0; margin-block-end: 12px; }
   .directory .radio-directory-options { margin-block-end: 12px; }
   .shared-radio-stations { margin-block-start: 16px; }
-  .shared-radio-status { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-  .shared-radio-status button { min-height: 44px; }
   .shared-radio-stations h2 { margin: 0 0 8px; font-size: 15px; }
   .radio-page:not(.directory) { padding-block-start: 0; }
   .radio-page:not(.directory) > .page-heading:not(.station-hero) { padding-block-start: var(--radio-inset); }

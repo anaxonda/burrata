@@ -9801,7 +9801,7 @@ describe("saved recording navigation", () => {
       press("Saved stations");
       await waitFor(() => expect(radioText()).toContain("Could not load shared stations."));
       expect(radioText()).not.toContain("No saved stations yet");
-      press("Try again");
+      press("Retry");
       await waitFor(() => expect(radioText()).toContain("Loading shared stations"));
       expect(requests).toHaveLength(2);
       requests[1].resolve([]);
