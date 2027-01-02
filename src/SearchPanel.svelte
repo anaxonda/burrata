@@ -30,7 +30,9 @@
   import { albumOwnershipCounts } from "./lib/album-ownership.svelte";
   import { createOwnershipCache, ownedTrackIds, readOwnedLocalCopies, releaseRecordingIdentities } from "./lib/local-ownership";
   import type { ArtistRef, ArtistReleaseRef, ArtistSearchResult } from "./lib/artist-types";
-  import { nativeBandcampArtist } from "./lib/artist-catalog";
+  import { artistCatalogKey, artistCatalogUrl, nativeBandcampArtist } from "./lib/artist-catalog";
+  import { identityProviders } from "./lib/artist-corroboration";
+  import type { SearchArtistLinks } from "./lib/search-artist-links";
   import { territoryLabel } from "./lib/territory-label";
   import type { Candidate, Chapter, Track } from "./lib/types";
   import { isPlaceholderChapterTitle, validChapterRange } from "./lib/chapters";
@@ -44,7 +46,7 @@
   import { trackSortAvailabilityForSources, trackSortOptionLabelForSources } from "./lib/track-sort-availability";
   import { safeArtworkUrl, safeArtworkUrls } from "./lib/artwork-url";
   import { musicBrainzCover } from "./lib/catalog-artwork";
-  import { groupCatalogItems, searchCatalogIdentity, verifiedSearchPlaybackLinks } from "./lib/catalog-identity";
+  import { artistApartKey, groupCatalogItems, searchCatalogIdentity, verifiedSearchPlaybackLinks } from "./lib/catalog-identity";
   import { canonicalMatchingText, searchFoldMatchingText as nominationName } from "./lib/matching-text";
   import { trackDisplayVersion } from "./lib/track-display";
   import { isLinkedAudioSearchCandidate } from "./lib/preview-source";
@@ -94,7 +96,7 @@
   const kinds = MUSIC_DISCOVERY_TYPES;
   let {
     query: initialQuery = "", navigationSnapshotKey = null, initialSources, availableSources, sourceCapabilities = {}, searchSource, enrichSource, enrichTrack, searchPreset, startupReadStorage,
-    onRemoteResult = () => {}, onAddRemotePlaylist, onOpenBandcampPlaylist, onOpenSpotifyLink, onOpenYoutubePlaylist, onPlaylistTracks, onQueueTracks, onDownloadTracks, onArtist = () => {}, loadArtistProfile, searchArtists, federatedArtistSuggestions, searchSuggestionsEnabled = true, onArtistTrack = () => {}, onAlbum = () => {}, onSearchAlbumYouTube, onDownloadAlbum, onSearchAlbumSoulseek, onTrackAlbum, onQueryChange = () => {}, onPlay = () => {}, onDownload = () => {}, onFavorite, onNext, onQueue, onContext,
+    onRemoteResult = () => {}, onAddRemotePlaylist, onOpenBandcampPlaylist, onOpenSpotifyLink, onOpenYoutubePlaylist, onPlaylistTracks, onQueueTracks, onDownloadTracks, onArtist = () => {}, loadArtistProfile, searchArtists, artistLinks, federatedArtistSuggestions, searchSuggestionsEnabled = true, onArtistTrack = () => {}, onAlbum = () => {}, onSearchAlbumYouTube, onDownloadAlbum, onSearchAlbumSoulseek, onTrackAlbum, onQueryChange = () => {}, onPlay = () => {}, onDownload = () => {}, onFavorite, onNext, onQueue, onContext,
     onPlayChapter = () => {}, onQueueChapter = () => {}, onDownloadChapter = () => {}, onInfoChapter = () => {}, onInspectedChapters,
     partyButton, discoveryDestinations = [], onOpenDiscovery, onNavigate, guest = false,
     hideLibrary = false,
@@ -107,7 +109,7 @@
     searchSource?: (request: { query: string; sourceIds: string[]; kinds: string[]; cursor?: string | null; limit: number; exactVideoUrl?: boolean; uploaded?: string }) => Promise<SearchPage>;
     enrichSource?: (url: string) => Promise<Candidate>;
     enrichTrack?: (track: Track) => Promise<Track>;
-    onArtist?: (artist: ArtistRef, name?: string, linkedArtistRefs?: readonly ArtistRef[], artworkUrl?: string | null) => void; searchArtists?: (query: string) => Promise<ArtistSearchResult[]>; federatedArtistSuggestions?: (query: string, signal: AbortSignal, publish: (rows: readonly FederatedArtistSuggestion[]) => void) => Promise<void>; searchSuggestionsEnabled?: boolean; onArtistTrack?: (track: Track) => void; onAlbum?: (album: ArtistReleaseRef) => void; onSearchAlbumYouTube?: (title: string, artist?: string | null) => void; onDownloadAlbum?: (release: ArtistReleaseRef) => void | Promise<void>; onSearchAlbumSoulseek?: (release: ArtistReleaseRef) => void; onTrackAlbum?: (track: Track, fromLibrary?: boolean) => void | Promise<void>;
+    onArtist?: (artist: ArtistRef, name?: string, linkedArtistRefs?: readonly ArtistRef[], artworkUrl?: string | null) => void; searchArtists?: (query: string) => Promise<ArtistSearchResult[]>; artistLinks?: SearchArtistLinks; federatedArtistSuggestions?: (query: string, signal: AbortSignal, publish: (rows: readonly FederatedArtistSuggestion[]) => void) => Promise<void>; searchSuggestionsEnabled?: boolean; onArtistTrack?: (track: Track) => void; onAlbum?: (album: ArtistReleaseRef) => void; onSearchAlbumYouTube?: (title: string, artist?: string | null) => void; onDownloadAlbum?: (release: ArtistReleaseRef) => void | Promise<void>; onSearchAlbumSoulseek?: (release: ArtistReleaseRef) => void; onTrackAlbum?: (track: Track, fromLibrary?: boolean) => void | Promise<void>;
     loadArtistProfile?: (artist: ArtistRef) => Promise<{ imageUrl?: string | null }>;
     onRemoteResult?: (row: SearchRow) => void;
     onOpenBandcampPlaylist?: (url: string) => void;
@@ -214,7 +216,7 @@
   $effect(() => { if (!phone) filtersOpen = false; });
   let searchInputElement: HTMLInputElement | null = null;
   let searchHistoryIndex = $state(-1);
-  import { groupArtistResults, type ArtistResultInput } from "./lib/artist-result-grouping";
+  import { foldedArtistName, groupArtistResults, type ArtistResultInput } from "./lib/artist-result-grouping";
   import ProviderLogo from "./ProviderLogo.svelte";
   import { mergeArtistSuggestions, type FederatedArtistSuggestion } from "./lib/federated-artist-suggestions";
   let artistSuggestions = $state<FederatedArtistSuggestion[]>([]);
@@ -370,7 +372,7 @@
       if (text.trim()) void runSearch();
     });
   });
-  onDestroy(() => { navigationDestroyed = true; navigationRestoreEpoch++; lazyArtworkScope++;lazyArtworkQueue=[]; cancelArtistSuggestions(); cancelAutomationSearch(); generation++; collectionRequest++; clearCollectionDeadline(); providerReads.cancelAll(); collectionReads.cancelAll(); void cancelSoulseek(); for (const controller of playlistImportControllers.values()) controller.abort(); });
+  onDestroy(() => { navigationDestroyed = true; navigationRestoreEpoch++; lazyArtworkScope++;lazyArtworkQueue=[]; cancelArtistSuggestions(); cancelAutomationSearch(); generation++; collectionRequest++; clearCollectionDeadline(); providerReads.cancelAll(); collectionReads.cancelAll(); void cancelSoulseek(); artistMatchRequest?.abort(); for (const controller of playlistImportControllers.values()) controller.abort(); });
 
   let searchInputFocused = false;
   function fitSuggestions(list: HTMLElement) {
@@ -656,6 +658,7 @@
       rowPlaces=new Map(saved.rowPlaces);holdPlaces=rowPlaces.size>0;
       rowsBySource=retained(saved.rowsBySource);overflowRows=retained(saved.overflowRows);cursors=retained(saved.cursors);
       supplementalArtistLinks = {};
+      forgetArtistLinks();
       supplementalReleaseLinks = {};
       catalogLinkRequests = new Set();
       requestCatalogIdentityLinks(request);
@@ -1077,6 +1080,7 @@
       mergedRowKeysByMember = new Map();
       focusedMergedMember = null;
       supplementalArtistLinks = {};
+      forgetArtistLinks();
       supplementalReleaseLinks = {};
       catalogLinkRequests = new Set();
       rowPlaces = new Map(); holdPlaces = false;
@@ -1510,6 +1514,32 @@
   const loadingResults = $derived(Object.values(loadingSourceRequests).includes(generation));
 
   let supplementalArtistLinks = $state<Record<string, string[]>>({});
+  // Links the artist page (or this search's own check) has stored, and what the person unlinked, by artist.
+  let storedArtistLinks = $state.raw<Record<string, { links: string[]; apart: string[] }>>({});
+  let storedArtistReads = new Set<string>();
+  let storedReadsPending = $state(0);
+  let artistMatchRequest: AbortController | null = null;
+  function forgetArtistLinks() {
+    artistMatchRequest?.abort(); artistMatchRequest = null;
+    storedArtistLinks = {}; storedArtistReads = new Set(); storedReadsPending = 0;
+  }
+  function readStoredArtistLinks(request: number) {
+    if (!artistLinks) return;
+    for (const row of Object.values(rowsBySource).flat()) {
+      const ref = row.kind === "artist" ? rowArtist(row) : null;
+      if (!ref || storedArtistReads.size >= 48 || storedArtistReads.has(artistCatalogKey(ref))) continue;
+      storedArtistReads.add(artistCatalogKey(ref));
+      storedReadsPending++;
+      void artistLinks.stored(ref).then(found => {
+        if (request !== generation || navigationDestroyed || !found) return;
+        const apart = found.unlinks.flatMap(peer => artistApartKey(artistCatalogUrl(peer)) ?? []);
+        const peers = [...found.links, ...(found.autoLinks ?? []).map(link => link.artist)];
+        if (!apart.length && !peers.length) return;
+        const known = storedArtistLinks[artistCatalogKey(ref)]?.links ?? [];
+        storedArtistLinks = { ...storedArtistLinks, [artistCatalogKey(ref)]: { links: [...new Set([...known, artistCatalogUrl(ref), ...peers.map(artistCatalogUrl)])], apart } };
+      }).catch(() => undefined).finally(() => { if (request === generation) storedReadsPending--; });
+    }
+  }
   let supplementalReleaseLinks = $state<Record<string, string[]>>({});
   let catalogLinkRequests = new Set<string>();
   const catalogLinkQueue: { generation: number; run: () => Promise<void> }[] = [];
@@ -1545,6 +1575,7 @@
   function requestCatalogIdentityLinks(request: number) {
     if (guest) return;
     if (!mergedMode || !desktop()) return;
+    readStoredArtistLinks(request);
     const musicBrainz = rowsBySource.musicbrainz ?? [];
     const others = new Map<string, Set<string>>();
     for (const [id, rows] of Object.entries(rowsBySource)) {
@@ -1659,22 +1690,26 @@
     })();
   });
   const verifiedPlaybackLinks = $derived(verifiedSearchPlaybackLinks(Object.values(rowsBySource).flat(), playbackMappings));
-  const catalogIdentities = new WeakMap<SearchRow, { extra?: readonly string[]; playback?: string; value: ReturnType<typeof searchCatalogIdentity> }>();
+  const catalogIdentities = new WeakMap<SearchRow, { extra?: readonly string[]; stored?: object; playback?: string; value: ReturnType<typeof searchCatalogIdentity> }>();
   function catalogIdentity(row: SearchRow) {
     const ref = row.kind === "artist" ? rowArtist(row) : null;
     const albumRef = row.kind === "album" ? rowAlbum(row)?.release : null;
+    const stored = ref ? storedArtistLinks[artistCatalogKey(ref)] : undefined;
     const extra = ref ? supplementalArtistLinks[`artist:${ref.provider}:${ref.id}`]
       : albumRef ? supplementalReleaseLinks[`${albumRef.provider}:${albumRef.id}`] : undefined;
     const cached = catalogIdentities.get(row);
     const playback = verifiedPlaybackLinks[identity(row)];
-    if (cached && cached.extra === extra && cached.playback === playback) return cached.value;
+    if (cached && cached.extra === extra && cached.playback === playback && cached.stored === stored) return cached.value;
     const result = searchCatalogIdentity(row);
     if (isBandcampLabelRow(row)) {
       result.links = [];
       result.canonicalEntityKey = undefined;
-    } else if (extra) result.links = [...(result.links ?? []), ...extra];
+    } else {
+      if (extra) result.links = [...(result.links ?? []), ...extra];
+      if (stored) { result.links = [...(result.links ?? []), ...stored.links]; result.apart = stored.apart; }
+    }
     if (playback) result.links = [...(result.links ?? []), playback];
-    catalogIdentities.set(row, { extra, playback, value: result });
+    catalogIdentities.set(row, { extra, playback, stored, value: result });
     return result;
   }
   function preferredPlaybackRow(rows: SearchRow[]) {
@@ -1824,6 +1859,41 @@
     const ordered = interacting ? placed
       : keepPlaces(entries.map(entry => rowByMember.get(entry.ids[0]!)!), rowPlaces, false, identity);
     return { ordered, entryByMember };
+  });
+  // The first "Possibly the same artist" group of the searched name gets the artist page's check, once per
+  // search and for at most two other sources. A proven link merges in place; a name alone never does.
+  $effect(() => {
+    const { entryByMember, ordered } = artistGrouping;
+    if (!artistLinks || guest || !mergedMode || searching || storedReadsPending || !submitted) return;
+    untrack(() => {
+      if (artistMatchRequest) return;
+      const wanted = foldedArtistName(submitted);
+      const entry = (row: SearchRow) => entryByMember.get(identity(row));
+      const first = ordered.find(row => entry(row)?.possibleGroup != null && foldedArtistName(row.title) === wanted);
+      if (!first) return;
+      const cards = ordered.filter(row => entry(row)?.possibleGroup === entry(first)!.possibleGroup)
+        .sort((a, b) => Number(entry(b)!.leadsPossibleGroup) - Number(entry(a)!.leadsPossibleGroup))
+        .map(row => (mergedGroupByRow.get(identity(row))?.items ?? [row]).flatMap(item => rowArtist(item) ?? [])
+          .sort((a, b) => Number(b.provider === "musicbrainz") - Number(a.provider === "musicbrainz")));
+      const anchor = cards[0]?.[0];
+      if (!anchor || !identityProviders.includes(anchor.provider)) return;
+      const candidates = cards.slice(1).flatMap(refs => refs.find(ref => identityProviders.includes(ref.provider)
+        && !cards[0]!.some(own => own.provider === ref.provider)) ?? []).slice(0, 2);
+      if (!candidates.length) return;
+      const request = artistMatchRequest = new AbortController();
+      const links = artistLinks;
+      void (async () => {
+        for (const candidate of candidates) {
+          const proven = await links.match(anchor, candidate, request.signal).catch(() => false);
+          if (request.signal.aborted) return;
+          if (!proven) continue;
+          const key = artistCatalogKey(anchor);
+          const known = storedArtistLinks[key];
+          storedArtistLinks = { ...storedArtistLinks, [key]: { apart: known?.apart ?? [],
+            links: [...new Set([...(known?.links ?? []), artistCatalogUrl(anchor), artistCatalogUrl(candidate)])] } };
+        }
+      })();
+    });
   });
   // Where every row stands (per type). Answers that come in while the person is in the list go after the rows it has.
   let rowPlaces = new Map<string, number>();
