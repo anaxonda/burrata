@@ -472,9 +472,11 @@
     for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j]!, order[i]!]; }
     await onPlay(order[0]!, order, 0);
   }
+  /** The artist header's Play and Shuffle: the filtered track list while it is open, otherwise every saved track. */
   async function runTrackAction(action: 'play' | 'shuffle' | 'queue') {
     const request = ++trackActionGeneration;
-    const snapshot = { ...browserState };
+    const snapshot: LibraryBrowserState = trackView ? { ...browserState } : { ...browserState, section: 'tracks', query: '', sort: 'sourceOrder', descending: false,
+      availability: 'all', minDuration: '', maxDuration: '', releaseFrom: '', releaseTo: '' };
     const snapshotKey = queryKey;
     const isCurrent = () => request === trackActionGeneration && snapshotKey === queryKey;
     trackActionPending = action;
@@ -670,9 +672,11 @@
     {@const entry = browserState.entity}
     <ArtistBanner class="entity-header" name={entry.name} label={entry.id.startsWith('artist:combination:') ? 'Credited combination' : 'Library artist'} artworkUrl={entry.artworkUrl} artworkLookup={entityArtworkLookup(entry)} back={mobileBack}>
       {#snippet actions()}
-        {#if phone}
-          {#if headerArtistGroups(entry).length}<button type="button" class="icon-button entity-more" aria-label={`More actions for ${entry.name}`} aria-haspopup="dialog" onclick={() => artistMenu = { entry, anchor: null, header: true }}><MenuIcon name="more" /></button>{/if}
-        {:else}
+        {#snippet more()}{#if phone && headerArtistGroups(entry).length}<button type="button" class="icon-button entity-more" aria-label={`More actions for ${entry.name}`} aria-haspopup="dialog" onclick={() => artistMenu = { entry, anchor: null, header: true }}><MenuIcon name="more" /></button>{/if}{/snippet}
+        {#if entry.trackCount > 0}
+          <CollectionActions name={entry.name} playTitle="Play saved tracks" disabled={trackView && !total || Boolean(trackActionPending)} busy={trackActionPending === 'play'} onPlay={() => void runTrackAction('play')} onShuffle={() => void runTrackAction('shuffle')}>{@render more()}</CollectionActions>
+        {:else}{@render more()}{/if}
+        {#if !phone}
           {#if canBrowseEntry(entry)}<button onclick={() => onBrowse(entry)}>Browse catalog</button>{/if}
           {#if webDevice.hostTool('remove_library_entity_save') && browserState.entity?.explicitlySaved}<button class="danger" onclick={() => void removeSave()}>Remove from Library</button>{/if}
         {/if}
@@ -760,7 +764,7 @@
       {#snippet notices()}{#if notice}<p role="status">{notice}</p>{/if}{#if error}<PageError message={error} onRetry={() => void load({ ...browserState })} />{/if}{#if trackActionError}<p role="alert">{trackActionError}</p>{/if}{#if loading}<p role="status">Loading saved music…</p>{/if}{/snippet}
     </AlbumDetailView>
   {:else if trackView}
-    <div class="controls"><CollectionActions name={browserState.entity?.name ?? 'saved tracks'} playTitle="Play saved tracks" disabled={!total || Boolean(trackActionPending)} busy={trackActionPending === 'play'} onPlay={() => void runTrackAction('play')} onShuffle={() => void runTrackAction('shuffle')} /><button disabled={!total || Boolean(trackActionPending)} onclick={() => void runTrackAction('queue')}>Queue saved tracks</button><small class="loaded-count">{tracks.length} of {total} saved tracks loaded</small></div>
+    <div class="controls"><button disabled={!total || Boolean(trackActionPending)} onclick={() => void runTrackAction('queue')}>Queue saved tracks</button><small class="loaded-count">{tracks.length} of {total} saved tracks loaded</small></div>
     <TrackList showProviderCounts={showProviderCounts && browserState.entity?.kind === "artist"} presentation="playlist" scrollContainer={phoneScroller} position={(_, index) => index + 1} {tracks} onPlay={playSavedTrack} {onDownload} {onFavorite} {onPlaylist} {onArtist} {onAlbum} {onContext} {onAddSelectedToPlaylist} onQueue={track => onQueue([track], 'append')} onQueueSelected={items => onQueue(items, 'append')} onNext={track => onQueue([track], 'next')} {playingTrack} {bufferingTrack} {bufferingTrackId} {playbackFailed} {paused} listLabel="Saved tracks" selectionContext={`library:${browserState.entity?.id}`} />
   {:else}
     <!-- TODO(W7): this count moves into the Sort & filter status line; kept for screen readers only. -->
