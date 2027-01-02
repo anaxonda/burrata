@@ -8,6 +8,7 @@
   "permissions": [
     "core:default",
     "allow-list-genres",
+    "allow-player-failure-choice",
     "allow-get-monochrome-verification",
     "allow-open-monochrome-verification",
     "allow-get-chart",

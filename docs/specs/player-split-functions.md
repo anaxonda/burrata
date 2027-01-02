@@ -106,6 +106,7 @@ These stay for guests and paired devices and must never apply to the window: all
 | `get_loudness_settings` | SAME | same name |  |  |  | T/lib.rs:9574; S/handlers/webui.rs:1141 |
 | `set_loudness_settings` | SAME | same name |  |  |  | T/lib.rs:9579; S/handlers/webui.rs:1131 |
 | `get_mpv_status` | UI ONLY |  |  | LWM | Window starts the external player (needs ytDlpPath from get_settings). | T/lib.rs:1052 |
+| `player_failure_choice` | UI ONLY |  |  | L | The window's own failure screen; only from that window, while it is shown. | T/lib.rs |
 | `open_in_mpv` | UI ONLY |  |  | LWM | Window starts the external player (needs ytDlpPath from get_settings). | T/lib.rs:1056 |
 | `match_artist_playback_sources` | SAME | same name |  |  |  | T/lib.rs:9533; S/handlers/ui_gaps.rs:166 |
 | `set_import_playback_mode` | ADAPTED | same name |  |  | App returns the Track, tool {trackId,mode}; web calls it exact. Interface ignores the result. | T/lib.rs:4868; S/handlers/provider_host.rs:51 |

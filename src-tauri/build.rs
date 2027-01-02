@@ -128,6 +128,7 @@ const COMMANDS: &[&str] = &[
     "list_track_prefix",
     "get_tracks",
     "get_mpv_status",
+    "player_failure_choice",
     "open_in_mpv",
     "search_radio_stations",
     "add_radio_station",

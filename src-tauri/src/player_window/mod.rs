@@ -109,8 +109,7 @@ fn accepts_choice(window: &str, failed: bool) -> bool {
 }
 
 /// The page's answer to the failure screen.
-#[tauri::command]
-fn player_failure_choice(window: tauri::WebviewWindow, choice: String) {
+pub(crate) fn failure_choice(window: &tauri::WebviewWindow, choice: &str) {
     let app = window.app_handle();
     let Some(player) = app
         .try_state::<Arc<Player>>()
@@ -121,7 +120,7 @@ fn player_failure_choice(window: tauri::WebviewWindow, choice: String) {
     if !accepts_choice(window.label(), player.failure().is_some()) {
         return;
     }
-    match choice.as_str() {
+    match choice {
         "retry" => {
             player.retry();
             let app = app.clone();
@@ -322,7 +321,7 @@ const SHARED: &[&str] = &[
 pub(crate) fn run(context: tauri::Context) {
     let shared: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
-            player_failure_choice,
+            crate::player_failure_choice,
             crate::cache_artwork,
             crate::choose_backup_schedule_destination,
             crate::choose_directory_browser_root,
