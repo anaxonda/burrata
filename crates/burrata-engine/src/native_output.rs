@@ -8257,6 +8257,11 @@ esac
         ));
         current.player = player;
         current.fade = fade;
+        // A fade is asked for while the song sounds. The mixer converts a new
+        // player's first two spans of 512 samples with the empty queue's format
+        // (48 kHz), so play past them first.
+        let mut output = output;
+        output.by_ref().take(100).for_each(drop);
         (current, output)
     }
 
@@ -8285,6 +8290,38 @@ esac
     }
 
     #[test]
+    fn a_fade_lasts_as_long_as_asked_at_any_song_and_output_rate() {
+        for (song_rate, song_channels) in [44_100, 48_000, 96_000]
+            .into_iter()
+            .flat_map(|rate| [(rate, 1), (rate, 2)])
+        {
+            for output_rate in [44_100, 48_000] {
+                let rate = NonZeroU32::new(song_rate).unwrap();
+                let channels = NonZeroU16::new(song_channels).unwrap();
+                let (mixer, mut output) = rodio::mixer::mixer(
+                    NonZeroU16::new(2).unwrap(),
+                    NonZeroU32::new(output_rate).unwrap(),
+                );
+                let (player, fade) = crate::pause_fade::player(&mixer);
+                player.append(rodio::buffer::SamplesBuffer::new(
+                    channels,
+                    rate,
+                    vec![1.0; (song_rate * u32::from(song_channels)) as usize],
+                ));
+                output.by_ref().take(8_192).for_each(drop);
+                fade.out(100);
+                let samples = output.by_ref().take_while(|sample| *sample != 0.0).count();
+                let (frames, expected) = (samples / 2, output_rate as usize / 10);
+                assert!(
+                    frames.abs_diff(expected) <= expected / 10,
+                    "{song_rate} Hz x{song_channels} on {output_rate} Hz: {frames} frames, not {expected}"
+                );
+                assert!(fade.is_silent());
+            }
+        }
+    }
+
+    #[test]
     fn a_second_press_pauses_at_once_and_a_seek_or_skip_calls_the_fade_off() {
         let (mut current, mut output) = fading_fixture(10_000);
         let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
@@ -8306,7 +8343,7 @@ esac
 
     #[test]
     fn a_song_that_runs_out_while_fading_is_left_to_report_its_end() {
-        let (mut current, mut output) = fading_fixture(50);
+        let (mut current, mut output) = fading_fixture(650);
         let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
         start_fade(&mut current, 1, 100);
         pull(&mut output, 300);
