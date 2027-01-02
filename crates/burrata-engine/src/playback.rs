@@ -1433,6 +1433,7 @@ fn fence_unresolved_preload_for_settings_change(state: &mut State, settings_chan
 }
 
 fn apply_device_lost(state: &mut State, generation: u64, position: f64, reason: &str) -> bool {
+    state.fading = None;
     if state.generation != generation {
         return false;
     }
@@ -1601,6 +1602,8 @@ struct State {
     duration: f64,
     duration_verified: bool,
     crossfade_transition: Option<NativeCrossfadeTransition>,
+    /// The generation that is fading out towards a pause.
+    fading: Option<u64>,
     volume: f64,
     repeat: String,
     shuffle: bool,
@@ -1735,6 +1738,7 @@ impl Default for State {
             duration: 0.,
             duration_verified: false,
             crossfade_transition: None,
+            fading: None,
             volume: 0.8,
             repeat: "off".into(),
             shuffle: false,
@@ -2044,6 +2048,7 @@ impl State {
             value["diagnostics"]["startupRescueGeneration"] = json!(generation);
         }
         value["pauseAfterEntryId"] = json!(self.pause_after_entry_id);
+        value["fading"] = json!(self.status == "playing" && self.fading == Some(self.generation));
         value["transition"] = self.crossfade_transition.as_ref().filter(|transition| self.generation == transition.to_generation).map_or(Value::Null, |transition| json!({
             "fromEntryId":transition.from_entry,"toEntryId":transition.to_entry,"progress":transition.progress
         }));
@@ -5950,6 +5955,36 @@ impl PlaybackService {
         drop(s);
         self.publish();
     }
+    fn pause_now(&self) -> Result<(), String> {
+        let crossfade_owned = {
+            let s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            s.crossfade_transition.is_some()
+                || s.preload
+                    .as_ref()
+                    .is_some_and(|p| p.crossfade_seconds.is_some())
+        };
+        if !crossfade_owned {
+            self.clear_preload();
+        }
+        let resolving = {
+            let s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            ["resolving", "buffering"].contains(&s.status.as_str())
+        };
+        if resolving {
+            self.cancel();
+        } else {
+            self.inner.output.send(OutputCommand::Pause)?;
+            self.inner.audible.send_replace(false);
+        }
+        self.change(|s| {
+            s.seek_watchdog_epoch = s.seek_watchdog_epoch.wrapping_add(1);
+            s.recovered_audio_since = None;
+            s.healthy_output_since = None;
+            s.status = "paused".into();
+            s.message = "Paused".into();
+        });
+        Ok(())
+    }
     fn cancel(&self) {
         let mut s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         self.cancel_locked(&mut s);
@@ -6186,6 +6221,28 @@ impl PlaybackService {
                 .generation;
             if current != expected {
                 return Ok(self.snapshot_without_queue());
+            }
+        }
+        let fade = {
+            let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            let (status, generation) = (state.status.clone(), state.generation);
+            let wanted = command["fade"].as_bool() == Some(true);
+            crate::pause_fade::step(&mut state.fading, action, wanted, &status, generation)
+        };
+        match fade {
+            crate::pause_fade::Step::Pass => {}
+            crate::pause_fade::Step::Start => {
+                let generation = self.inner.state.lock().unwrap().generation;
+                self.inner.output.send(OutputCommand::FadePause {
+                    generation,
+                    milliseconds: u32::from(playback_settings.fade_pause_seconds) * 1000,
+                })?;
+                self.change(|_| {});
+                return Ok(self.snapshot_without_queue());
+            }
+            crate::pause_fade::Step::CallOff => {
+                self.inner.output.send(OutputCommand::CancelFade)?;
+                self.change(|_| {});
             }
         }
         if action == "seek" {
@@ -6597,35 +6654,7 @@ impl PlaybackService {
                     self.start(None, 0., false);
                 }
             }
-            "pause" => {
-                let crossfade_owned = {
-                    let s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-                    s.crossfade_transition.is_some()
-                        || s.preload
-                            .as_ref()
-                            .is_some_and(|p| p.crossfade_seconds.is_some())
-                };
-                if !crossfade_owned {
-                    self.clear_preload();
-                }
-                let resolving = {
-                    let s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-                    ["resolving", "buffering"].contains(&s.status.as_str())
-                };
-                if resolving {
-                    self.cancel();
-                } else {
-                    self.inner.output.send(OutputCommand::Pause)?;
-                    self.inner.audible.send_replace(false);
-                }
-                self.change(|s| {
-                    s.seek_watchdog_epoch = s.seek_watchdog_epoch.wrapping_add(1);
-                    s.recovered_audio_since = None;
-                    s.healthy_output_since = None;
-                    s.status = "paused".into();
-                    s.message = "Paused".into();
-                });
-            }
+            "pause" => self.pause_now()?,
             "resume" => {
                 let (
                     status,
@@ -8517,6 +8546,23 @@ impl PlaybackService {
         };
         match event {
             OutputEvent::ProgressReady => return,
+            OutputEvent::FadeEnded { generation, paused } => {
+                let asked = {
+                    let mut s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let asked = s.fading == Some(generation);
+                    if asked {
+                        s.fading = None;
+                    }
+                    asked
+                };
+                if asked && paused {
+                    if let Err(error) = self.pause_now() {
+                        eprintln!("could not pause after the fade: {error}");
+                    }
+                } else if asked {
+                    self.change(|_| {});
+                }
+            }
             OutputEvent::GaplessCompleted {
                 from_generation,
                 to_generation,
@@ -11173,7 +11219,8 @@ impl PlaybackService {
             }
             (action, _) => match action {
                 "resume" | "play" => json!({"action":"resume"}),
-                "pause" | "stop" | "next" | "previous" => json!({"action":action}),
+                "pause" => json!({"action":action,"fade":mode.as_deref()==Some("fade")}),
+                "stop" | "next" | "previous" => json!({"action":action}),
                 "seek" => json!({"action":"seek","position":position.ok_or("Position missing")?}),
                 "volume" => json!({"action":"volume","volume":volume.ok_or("Volume missing")?}),
                 "shuffle" => json!({"action":"shuffle","enabled":mode.as_deref()==Some("true")}),

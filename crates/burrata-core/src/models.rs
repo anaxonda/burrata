@@ -864,6 +864,12 @@ pub struct Settings {
     pub soft_track_selection_enabled: bool,
     #[serde(default = "default_crossfade_seconds")]
     pub crossfade_seconds: u8,
+    /// A press on pause fades the song out first.
+    #[serde(default)]
+    pub fade_on_pause: bool,
+    /// How long "Fade out and pause" takes.
+    #[serde(default = "default_fade_pause_seconds")]
+    pub fade_pause_seconds: u8,
     /// Separate consent for staged weak-metadata audio verification.
     #[serde(default)]
     pub download_audio_verification_enabled: bool,
@@ -1029,6 +1035,9 @@ pub const COMPACT_PLAYBACK_BAR_VERSION: u8 = 1;
 fn default_crossfade_seconds() -> u8 {
     5
 }
+fn default_fade_pause_seconds() -> u8 {
+    3
+}
 fn deserialize_radio_delay<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
     Ok(match serde_json::Value::deserialize(d)?.as_u64() {
         Some(n @ (5 | 10)) => n as u8,
@@ -1143,6 +1152,9 @@ impl Settings {
     pub fn validate_playback_preferences(&self) -> Result<(), String> {
         if !(1..=12).contains(&self.crossfade_seconds) {
             return Err("Crossfade overlap must be between 1 and 12 seconds".into());
+        }
+        if ![1, 3, 5, 10].contains(&self.fade_pause_seconds) {
+            return Err("Pause fade must be 1, 3, 5 or 10 seconds".into());
         }
         if self.flexible_matching.version != 1 {
             return Err("Unsupported Flexible matching settings version".into());
@@ -1348,6 +1360,8 @@ impl Default for Settings {
             soft_next_enabled: false,
             soft_track_selection_enabled: false,
             crossfade_seconds: default_crossfade_seconds(),
+            fade_on_pause: false,
+            fade_pause_seconds: default_fade_pause_seconds(),
             download_audio_verification_enabled: false,
             playlist_snapshot_history: true,
             playlist_snapshot_keep: default_playlist_snapshot_keep(),

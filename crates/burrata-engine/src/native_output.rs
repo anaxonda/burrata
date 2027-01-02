@@ -287,6 +287,14 @@ impl PreloadHandoff {
 
 #[derive(Debug)]
 pub enum OutputCommand {
+    /// Fade what is sounding to silence and then pause it. Answered with
+    /// `OutputEvent::FadeEnded`.
+    FadePause {
+        generation: u64,
+        milliseconds: u32,
+    },
+    /// Bring a fading song back.
+    CancelFade,
     Calibrate {
         generation: u64,
         lifetime: std::sync::Weak<()>,
@@ -529,6 +537,12 @@ impl<T: std::io::Seek> std::io::Seek for TimedStreamReader<T> {
 #[derive(Debug, Clone)]
 pub enum OutputEvent {
     ProgressReady,
+    /// A fade is over: `paused` when it reached silence, otherwise the song
+    /// ended first and nothing was paused.
+    FadeEnded {
+        generation: u64,
+        paused: bool,
+    },
     // Diagnostic evidence only; never advances the queue.
     GaplessCompleted {
         from_generation: u64,
@@ -1171,6 +1185,9 @@ struct Playback {
     decoder_session: Arc<DecoderSession>,
     generation: u64,
     player: Player,
+    fade: Arc<crate::pause_fade::Fade>,
+    /// The generation whose fade out is running.
+    fading: Option<u64>,
     samples: Arc<AtomicU64>,
     sample_rate: Arc<std::sync::atomic::AtomicU32>,
     channels: Arc<std::sync::atomic::AtomicU32>,
@@ -1915,15 +1932,36 @@ fn run_worker(
                     let _ = events.send(OutputEvent::Interrupted { generation });
                 }
             }
+            Ok(OutputCommand::FadePause {
+                generation,
+                milliseconds,
+            }) => match player.as_mut().filter(|current| !current.paused) {
+                Some(current) => {
+                    current.fading = Some(generation);
+                    current.fade.out(milliseconds);
+                }
+                // Nothing is sounding, as while a lost device is reopened.
+                None => {
+                    if let Some(reconnect) = reconnect.as_mut() {
+                        reconnect.paused = true;
+                    }
+                    let _ = events.send(OutputEvent::FadeEnded {
+                        generation,
+                        paused: true,
+                    });
+                }
+            },
+            Ok(OutputCommand::CancelFade) => {
+                if let Some(current) = player.as_mut() {
+                    if current.fading.take().is_some() {
+                        current.fade.rise(crate::pause_fade::CANCEL_RAMP_MS);
+                    }
+                }
+            }
             Ok(OutputCommand::Pause) => {
                 if let Some(current) = player.as_mut() {
-                    current
-                        .decoder_session
-                        .stream_stats
-                        .paused
-                        .store(true, Ordering::Release);
-                    current.player.pause();
-                    current.paused = true;
+                    current.fading = None;
+                    pause_playback(current);
                 } else if let Some(reconnect) = reconnect.as_mut() {
                     reconnect.paused = true;
                 }
@@ -2232,6 +2270,24 @@ fn run_worker(
                 apply_activation(current, activation);
             }
         }
+        if let Some(current) = player.as_mut() {
+            if let Some(generation) = current.fading {
+                // The next song may have started before this one was silent.
+                let ended = generation != current.generation;
+                if ended || current.fade.is_silent() {
+                    current.fading = None;
+                    if ended {
+                        current.fade.rise(crate::pause_fade::CANCEL_RAMP_MS);
+                    } else {
+                        pause_playback(current);
+                    }
+                    let _ = events.send(OutputEvent::FadeEnded {
+                        generation,
+                        paused: !ended,
+                    });
+                }
+            }
+        }
         // Only a voice that has sounded and is not still filling: its start and
         // buffering reports come from the device pulling samples.
         let idle = calibration.is_none()
@@ -2367,7 +2423,19 @@ fn buffering_event(current: &Playback) -> OutputEvent {
     }
 }
 
+fn pause_playback(current: &mut Playback) {
+    current
+        .decoder_session
+        .stream_stats
+        .paused
+        .store(true, Ordering::Release);
+    current.player.pause();
+    current.paused = true;
+}
+
 fn resume_playback(current: &mut Playback, events: &UnboundedSender<OutputEvent>) {
+    current.fading = None;
+    current.fade.rise(crate::pause_fade::RESUME_RAMP_MS);
     // Pause retires the service's buffering watchdog. Re-announce an existing
     // underrun on resume so it gets a fresh deadline, even if no PCM arrives.
     // Retain the pending Started transition, including when PCM arrives before
@@ -2680,7 +2748,7 @@ fn start_playback_with_reserve_policy_and_gain(
     reserve_policy: StartupReservePolicy,
     initial_gain_db: f32,
 ) -> Playback {
-    let player = Player::connect_new(mixer);
+    let (player, fade) = crate::pause_fade::player(mixer);
     player.set_volume(volume);
     let initial_linear_gain = gain_db_to_linear(validated_gain_db(initial_gain_db));
     let normalization_gain_target = Arc::new(AtomicU32::new(initial_linear_gain.to_bits()));
@@ -2896,6 +2964,8 @@ fn start_playback_with_reserve_policy_and_gain(
         decoder_session,
         generation,
         player,
+        fade,
+        fading: None,
         samples,
         sample_rate,
         channels,
@@ -8123,6 +8193,11 @@ esac
             decoder_session: Arc::new(DecoderSession::default()),
             generation: 1,
             player,
+            fade: crate::pause_fade::player(
+                &rodio::mixer::mixer(rodio::ChannelCount::MIN, rodio::SampleRate::MIN).0,
+            )
+            .1,
+            fading: None,
             samples,
             sample_rate: Arc::new(std::sync::atomic::AtomicU32::new(44_100)),
             channels: Arc::new(std::sync::atomic::AtomicU32::new(2)),
