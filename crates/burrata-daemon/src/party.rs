@@ -1788,6 +1788,10 @@ impl Party {
             *value = json!({});
             return;
         }
+        // Before anything drops the provenance that says which row it is.
+        if CALLER.try_with(Device::is_party_guest).unwrap_or(false) {
+            hide_temporary_station(value);
+        }
         // Every guest gets the listed fields only, whatever the library setting.
         let Some(object) = value.as_object_mut() else {
             return;
@@ -1883,6 +1887,7 @@ impl Party {
         let offset = if entries.is_empty() { 0 } else { index };
         let mut snapshot = playback.snapshot_page(offset, QUEUE_PAGE);
         burrata_service::tracks::strip_native_playback_fields(&mut snapshot);
+        let hidden_current = hide_temporary_station(&mut snapshot);
         let tracks = snapshot["queue"].as_array().cloned().unwrap_or_default();
         let ids = snapshot["queueEntryIds"]
             .as_array()
@@ -1891,15 +1896,9 @@ impl Party {
         let status = snapshot["status"].as_str().unwrap_or("idle").to_owned();
         let settings = load_settings(ctx)?;
         let hide = !host && !settings.library_access.saved_library;
-        // The owner's temporary station is not part of the party.
-        let temporary =
-            |track: &Value| burrata_store::storage::is_temporary_station(&track["provenance"]);
-        let current_is_temporary = tracks.first().is_some_and(temporary);
-        let left_out = tracks.iter().filter(|track| temporary(track)).count();
         let items: Vec<Value> = tracks
             .iter()
             .zip(ids.iter())
-            .filter(|(track, _)| !temporary(track))
             .map(|(track, id)| {
                 let entry = id.as_str().unwrap_or_default();
                 let item = active.items.get(entry);
@@ -1924,10 +1923,8 @@ impl Party {
                 view
             })
             .collect();
-        let playing =
-            !entries.is_empty() && !matches!(status.as_str(), "idle") && !current_is_temporary;
-        let total =
-            (snapshot["queueTotal"].as_u64().unwrap_or(0) as usize).saturating_sub(left_out);
+        let playing = !entries.is_empty() && !matches!(status.as_str(), "idle") && !hidden_current;
+        let total = snapshot["queueTotal"].as_u64().unwrap_or(0) as usize;
         let upcoming = upcoming_total(total, offset, playing);
         let mut items = items.into_iter();
         let now_playing = if playing { items.next() } else { None };
@@ -3040,6 +3037,52 @@ impl Party {
 /// already behind the current one and the one playing now.
 fn upcoming_total(total: usize, offset: usize, playing: bool) -> usize {
     total.saturating_sub(offset + usize::from(playing))
+}
+
+/// The owner's temporary station is not part of a party. Every playback answer a party reads goes
+/// through here first: its rows leave the queue, and when it is the current one the party hears
+/// that nothing is playing. Returns whether that was so.
+fn hide_temporary_station(value: &mut Value) -> bool {
+    let temporary =
+        |track: &Value| burrata_store::storage::is_temporary_station(&track["provenance"]);
+    let Some(object) = value.as_object_mut() else {
+        return false;
+    };
+    let keep: Vec<bool> = object
+        .get("queue")
+        .and_then(Value::as_array)
+        .map(|rows| rows.iter().map(|row| !temporary(row)).collect())
+        .unwrap_or_default();
+    let left_out = keep.iter().filter(|keep| !**keep).count() as u64;
+    if left_out > 0 {
+        for key in ["queue", "queueEntryIds"] {
+            if let Some(rows) = object.get_mut(key).and_then(Value::as_array_mut) {
+                let mut keep = keep.iter();
+                rows.retain(|_| keep.next().copied().unwrap_or(true));
+            }
+        }
+        if let Some(total) = object.get("queueTotal").and_then(Value::as_u64) {
+            object.insert("queueTotal".into(), json!(total.saturating_sub(left_out)));
+        }
+    }
+    let current = object.get("track").is_some_and(temporary);
+    if current {
+        for (key, nothing) in [
+            ("track", Value::Null),
+            ("trackId", Value::Null),
+            ("entryId", Value::Null),
+            ("status", json!("idle")),
+            ("paused", json!(true)),
+            ("position", json!(0)),
+            ("duration", json!(0)),
+            ("currentIndex", json!(-1)),
+        ] {
+            if object.contains_key(key) {
+                object.insert(key.into(), nothing);
+            }
+        }
+    }
+    current
 }
 
 pub(crate) const GUEST_PLAYBACK_FIELDS: &[&str] = &[
@@ -4630,6 +4673,63 @@ mod tests {
             p.lock().as_ref().unwrap().speaker.as_deref(),
             Some("server")
         );
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn no_party_answer_names_the_owners_temporary_station() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let p = &host.service.party;
+        let ctx = &host.service.ctx;
+        let id = p.generation().unwrap();
+        let guest = p.join(Some(&id), None, None).unwrap().0 .0;
+        let playback = engine(ctx).unwrap();
+        let station: burrata_core::radio_types::RadioStation = serde_json::from_value(json!({
+            "id":"rb:960e57c5-0601-11e8-ae97-52543be04c81","name":"Harbour Jazz",
+            "streamUrl":"https://stream.example.invalid/live","sourceUrl":"",
+            "provider":"radio_browser","isCustom":false
+        }))
+        .unwrap();
+        playback.remember_directory_radio("desktop", [station.clone()].iter());
+        // The name never resolves, so nothing is fetched; the row is the station either way.
+        playback
+            .execute_directory_radio(
+                "desktop".into(),
+                json!({"action":"play_directory_radio","stationId":station.id}),
+            )
+            .await
+            .unwrap();
+        playback
+            .execute(json!({"action":"queue","mode":"append","tracks":[test_track()]}))
+            .await
+            .unwrap();
+        for shared in [false, true] {
+            p.tool(
+                ctx,
+                "set_party_settings",
+                &json!({"partyId":id,"shareLibrary":shared}),
+            )
+            .await
+            .unwrap();
+            for (offset, limit) in [(0, 50), (0, 1)] {
+                let mut answer = playback.snapshot_page(offset, limit);
+                CALLER
+                    .scope(guest.clone(), async {
+                        p.redact_for_guest(ctx, &mut answer)
+                    })
+                    .await;
+                let text = answer.to_string();
+                assert!(!text.contains("Harbour Jazz"), "shared {shared}: {text}");
+                assert!(!text.contains("960e57c5"), "shared {shared}: {text}");
+            }
+            let view = CALLER
+                .scope(guest.clone(), p.tool(ctx, "get_party_state", &json!({})))
+                .await
+                .unwrap();
+            assert!(!view.to_string().contains("Harbour Jazz"), "{view}");
+            assert!(playback.paused_party_queue("station").is_none());
+        }
         host.shutdown().await;
     }
 
