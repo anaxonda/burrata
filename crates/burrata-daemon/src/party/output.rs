@@ -880,6 +880,7 @@ mod tests {
             ..Default::default()
         };
         ctx.store.cache_track(&track).unwrap();
+        ctx.store.cache_guest_lookup(&track).unwrap();
         {
             let mut state = p.lock();
             let active = state.as_mut().unwrap();
@@ -945,6 +946,7 @@ mod tests {
             ..Default::default()
         };
         ctx.store.cache_track(&track).unwrap();
+        ctx.store.cache_guest_lookup(&track).unwrap();
         let ((member, _, _), _) = p
             .join(p.generation().as_deref(), Some("Ann"), None)
             .unwrap();

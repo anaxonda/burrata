@@ -695,6 +695,7 @@ mod starter_tests {
             ..Default::default()
         };
         ctx.store.cache_track(&track).unwrap();
+        ctx.store.cache_guest_lookup(&track).unwrap();
         let id = p.generation().unwrap();
         CALLER
             .scope(

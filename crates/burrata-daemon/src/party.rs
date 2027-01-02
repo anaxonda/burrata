@@ -3722,6 +3722,7 @@ mod tests {
             ..Default::default()
         };
         ctx.store.cache_track(&row).unwrap();
+        ctx.store.cache_guest_lookup(&row).unwrap();
         row.local_path = Some("/host/private.wav".into());
         ctx.store.save_track(&row).unwrap();
         let ((guest, _, _), _) = party
@@ -3862,6 +3863,7 @@ mod tests {
             ..Default::default()
         };
         ctx.store.cache_track(&track).unwrap();
+        ctx.store.cache_guest_lookup(&track).unwrap();
         let visible = json!({"trackName":track.title,"artistName":track.artist,
             "albumName":track.album,"durationSeconds":track.duration_seconds});
         let (scope, _, _) = lyrics_discovery::context(
@@ -3997,6 +3999,7 @@ mod tests {
         };
         empty_queue(engine(ctx).unwrap()).await.unwrap();
         ctx.store.cache_track(&short).unwrap();
+        ctx.store.cache_guest_lookup(&short).unwrap();
         let playing = Track {
             duration_seconds: Some(180.),
             ..short.clone()

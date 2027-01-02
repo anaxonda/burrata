@@ -2206,45 +2206,26 @@ async fn a_guest_saves_a_song_the_host_never_saw_and_hears_the_same_either_way()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_guests_cursor_this_server_did_not_write_starts_the_search_over() {
-    use crate::{
-        guest_access::{GuestLibraryAccess, GuestPermissions},
-        tokens::Tier,
-    };
+    use crate::guest_access::SpotifyAccess;
+    let _turn = SPOTIFY_LOOKUPS.lock().await;
     let dir = tempfile::tempdir().unwrap();
-    let mut config = crate::DaemonConfig::new(dir.path().join("data"));
-    config.start_playback = false;
-    config.use_memory_credentials();
-    let daemon = crate::start(config).await.unwrap();
-    let remote = crate::remote_http::RemoteState::new(
-        daemon.service.clone(),
-        daemon.devices.clone(),
-        crate::remote::RemotePolicy {
-            remote_manage: false,
-        },
-        Arc::new(StreamSigner::new(vec![1; 32], daemon.devices.clone())),
-    );
-    let (_, token) = daemon
+    let (daemon, _, remote, device, token) =
+        spotify_guest(dir.path(), Arc::new(FakeSpotify::default())).await;
+    let mut perms = daemon.devices.guest_permissions(&device.id).unwrap();
+    perms.spotify = SpotifyAccess::Search;
+    daemon
         .devices
-        .create_guest(
-            "guest-pager",
-            Tier::Read,
-            None,
-            Some(GuestPermissions {
-                library_access: Some(GuestLibraryAccess {
-                    saved_library: true,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            }),
-        )
+        .set_guest_permissions(&device.id, perms)
         .unwrap();
     let mut search =
-        serde_json::json!({"query":"Fixture","sourceIds":["library"],"kinds":["track"]});
+        serde_json::json!({"query":"Fixture","sourceIds":["spotify"],"kinds":["track"]});
     let first = spotify_call(&remote, &token, "search_source", search.clone()).await;
+    assert!(first.contains("Public search track"), "{first}");
     assert!(!first.contains("restarted"), "{first}");
-    search["cursor"] = "dsb1:eyJzb3VyY2VJZCI6ImxpYnJhcnkifQ".into();
+    search["cursor"] = "dsb1:eyJzb3VyY2VJZCI6InNwb3RpZnkifQ".into();
     let over = spotify_call(&remote, &token, "search_source", search).await;
     assert!(over.contains("\"restarted\":true"), "{over}");
+    assert!(over.contains("Public search track"), "{over}");
     daemon.shutdown().await;
 }
 
@@ -4844,6 +4825,7 @@ async fn a_kept_album_match_ends_with_a_refusal_and_changes_only_between_plays()
     let guest = Guest::new().await;
     let service = &guest.daemon.service;
     let store = &service.ctx.store;
+    store.cache_track(&guest.track).unwrap();
     let mut track = store.get_track(SONG).unwrap().unwrap();
     track.artist = "The Fixtures".into();
     track.album = Some("Umbrella Weather".into());
