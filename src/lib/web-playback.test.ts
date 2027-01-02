@@ -50,6 +50,19 @@ function setup(options: { stationDetails?: WebPlaybackDeps["stationDetails"]; tr
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("WebPlaybackBackend", () => {
+  it("never exports a station tuned without saving it, so it is neither saved nor handed over", async () => {
+    const { backend } = setup();
+    const station = track("radio:rb:temp", { provider: "radio", provenance: { sourceKind: "radio", temporaryRadio: true } });
+    await backend.command({ action: "play", tracks: [station], index: 0 });
+    await settle();
+    expect(backend.exportSession()).toMatchObject({ queue: [], index: 0, position: 0 });
+    await backend.command({ action: "play", tracks: [track("a"), station, track("b")], index: 2 });
+    await settle();
+    expect(backend.exportSession().queue.map(row => row.id)).toEqual(["a", "b"]);
+    expect(backend.exportSession().index).toBe(1);
+    backend.dispose();
+  });
+
   describe("fade out and pause", () => {
     const playing = async () => {
       const made = setup();

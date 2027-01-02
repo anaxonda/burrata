@@ -24,6 +24,8 @@ type NativeCommandPayload =
   | { action: "play"; tracks: Track[]; index: number; candidate?: Candidate; candidateOnly?: boolean; position?: number; loudnessAlbumResource?: LoudnessResourceIdentity | null; trackSelection?: boolean; contextName?: string | null; queueSource?: QueueSourceRequest; fromView?: PlayFromView }
   | { action: "queue"; tracks: Track[]; mode: "append" | "replace" | "next"; preserveCurrent?: boolean; loudnessAlbumResource?: LoudnessResourceIdentity | null; origin?: "userQueued" | "context"; contextName?: string | null }
   | { action: "restore_queue"; token: string }
+  /** Owner only: tune a public directory station the host resolves itself. Takes no address and no trace fields. */
+  | { action: "play_directory_radio"; stationId: string }
   | { action: "next" | "previous" }
   | { action: "select"; index: number; expectedQueueRevision?: number; expectedEntryId?: string; retryOtherYoutubeSource?: boolean; loudnessAlbumResource?: LoudnessResourceIdentity | null; trackSelection?: boolean }
   | { action: "remove"; index: number }

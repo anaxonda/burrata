@@ -2074,6 +2074,42 @@ async fn a_waiting_soulseek_request_is_checked_and_downloaded() {
     h.finish().await;
 }
 
+/// The daemon runs a download on a task of its own: who asked must go with it. A device without
+/// owner rights may download, but its songs never spend the owner's AI allowance, also on a retry
+/// or after a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_remembers_that_its_caller_is_not_the_owner() {
+    let h = Harness::start().await;
+    let tracks = h.album();
+    let request = |track: &Track| burrata_service::Request {
+        name: "download_on_server".into(),
+        arguments: json!({"kind": "track", "trackId": track.id}),
+        principal: burrata_service::Principal::Full,
+        dry_run: false,
+        idempotency_key: None,
+    };
+    let service = &h.daemon.service;
+    let registry = burrata_service::catalog::registry();
+    let owner = registry.dispatch(service.as_ref(), &service.idempotency, request(&tracks[0]));
+    let owner = op_id(&owner.await.unwrap());
+    let other = registry.dispatch(service.as_ref(), &service.idempotency, request(&tracks[1]));
+    let other = burrata_store::storage::NOT_OWNER.scope((), other).await;
+    let other = op_id(&other.unwrap());
+    h.wait_operation(&owner, &["completed"]).await;
+    h.wait_operation(&other, &["completed"]).await;
+    let h = h.restart().await;
+    let mut marks = HashMap::new();
+    for (id, _, saved) in h.store().list_download_operations().unwrap() {
+        let saved: Value = serde_json::from_str(&saved).unwrap();
+        marks.insert(
+            id,
+            saved["tracks"][0]["track"]["provenance"]["guestDownload"] == true,
+        );
+    }
+    assert_eq!((marks[&owner], marks[&other]), (false, true));
+    h.finish().await;
+}
+
 /// A download a guest started keeps away from the host's sign-ins, also when a restart takes it up.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_guests_download_is_marked_to_leave_the_hosts_accounts_alone() {

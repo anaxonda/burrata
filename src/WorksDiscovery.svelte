@@ -6,6 +6,7 @@
   import PhoneSearchHeader, { type PhoneSearchNav } from "./PhoneSearchHeader.svelte";
   import { isPhone } from "./lib/phone.svelte";
   import { cachedClassicalLibrary, loadClassicalLibrary, type CallFn } from "./lib/classical-library";
+  import { scrollPage } from "./lib/auto-page";
   import type { ArtistRef, ArtistSearchResult } from "./lib/artist-types";
   import type { Track } from "./lib/types";
   import { getScrollTop, setScrollTop } from "./lib/page-scroll";

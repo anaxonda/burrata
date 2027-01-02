@@ -762,6 +762,10 @@ describe("LibrarySidebar with very many playlists", () => {
     const card = target.querySelector<HTMLButtonElement>(".collection-card.active")!;
     expect(card.textContent).toContain("251 tracks");
     expect(card.draggable).toBe(true);
+    // A screen reader is told the whole length and where each drawn row stands.
+    const entry = card.closest('[role="listitem"]')!;
+    expect([entry.getAttribute("aria-setsize"), entry.getAttribute("aria-posinset")]).toEqual(["300", "251"]);
+    expect(entry.closest('[role="list"]')!.getAttribute("aria-label")).toBe("Your playlists");
     const setData = vi.fn();
     const drag = new Event("dragstart", { bubbles: true });
     Object.defineProperty(drag, "dataTransfer", { value: { setData, types: [], effectAllowed: "" } });
@@ -786,6 +790,22 @@ describe("LibrarySidebar with very many playlists", () => {
     last.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
     await settle(); await nextFrame(); await tick();
     expect(document.activeElement!.querySelector("strong")!.textContent!.trim()).toBe(`Mix ${String(next).padStart(3, "0")}`);
+  });
+
+  it("carries keyboard focus back past the first drawn row", async () => {
+    const target = render({ collections: many });
+    await settle(); await nextFrame(); await tick();
+    const scroller = target.querySelector<HTMLElement>(".library-scroll")!;
+    scroller.scrollTop = 150 * 49;
+    scroller.dispatchEvent(new Event("scroll"));
+    await nextFrame(); await tick();
+    const drawn = rows(target);
+    const previous = Number(drawn[0]!.slice(4)) - 1;
+    const first = target.querySelector<HTMLButtonElement>(".virtual-results .collection-card")!;
+    first.focus();
+    first.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true }));
+    await settle(); await nextFrame(); await tick();
+    expect(document.activeElement!.querySelector("strong")!.textContent!.trim()).toBe(`Mix ${String(previous).padStart(3, "0")}`);
   });
 
   it("filters the whole list, not only the drawn rows", async () => {

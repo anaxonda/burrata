@@ -91,6 +91,7 @@ pub struct NativeHttpClient {
     client: reqwest::Client,
     representation: Arc<Mutex<Option<Representation>>>,
     verified_length: Option<u64>,
+    public_radio: bool,
 }
 
 impl NativeHttpClient {
@@ -99,6 +100,7 @@ impl NativeHttpClient {
             client,
             representation: Arc::new(Mutex::new(None)),
             verified_length: None,
+            public_radio: false,
         }
     }
 
@@ -110,12 +112,113 @@ impl NativeHttpClient {
         self
     }
 
+    pub(crate) fn with_public_radio(mut self, enabled: bool) -> Self {
+        self.public_radio = enabled;
+        self
+    }
+
     fn representation(&self) -> Result<Option<Representation>, NativeHttpError> {
         self.representation
             .lock()
             .map(|state| state.clone())
             .map_err(|_| invalid("representation state is unavailable"))
     }
+}
+
+fn refused_public_stream() -> NativeHttpError {
+    NativeHttpError("This public stream is unavailable or blocked. Try another station.".into())
+}
+
+pub(crate) fn public_stream_url(url: &reqwest::Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.as_str().len() <= 4096
+        && url.port_or_known_default().is_some_and(|port| port != 0)
+        && match url.host() {
+            Some(url::Host::Ipv4(ip)) => crate::own_networks::is_public_address(ip.into()),
+            Some(url::Host::Ipv6(ip)) => crate::own_networks::is_public_address(ip.into()),
+            Some(url::Host::Domain(name)) => {
+                let name = name.trim_end_matches('.');
+                name.contains('.')
+                    && ![
+                        ".local",
+                        ".localhost",
+                        ".lan",
+                        ".internal",
+                        ".home.arpa",
+                        ".ts.net",
+                    ]
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix))
+            }
+            None => false,
+        }
+}
+
+// The client here uses stream-download’s reqwest (including its Android TLS
+// configuration). Apply the daemon’s public-only policy to the actual socket.
+// A preflight alone would leave the decoder free to follow a different answer.
+async fn get_public_stream(
+    mut current: reqwest::Url,
+) -> Result<reqwest::Response, NativeHttpError> {
+    use crate::own_networks;
+    use std::time::Duration;
+    for _ in 0..=5 {
+        if !public_stream_url(&current) {
+            return Err(refused_public_stream());
+        }
+        let port = current
+            .port_or_known_default()
+            .ok_or_else(refused_public_stream)?;
+        let addresses = match current.host().ok_or_else(refused_public_stream)? {
+            url::Host::Ipv4(ip) => vec![std::net::SocketAddr::new(ip.into(), port)],
+            url::Host::Ipv6(ip) => vec![std::net::SocketAddr::new(ip.into(), port)],
+            url::Host::Domain(name) => tokio::time::timeout(
+                Duration::from_secs(5),
+                tokio::net::lookup_host((name, port)),
+            )
+            .await
+            .map_err(|_| refused_public_stream())?
+            .map_err(|_| refused_public_stream())?
+            .collect(),
+        };
+        if addresses.is_empty()
+            || addresses
+                .iter()
+                .any(|a| !own_networks::is_public_address(a.ip()))
+            || own_networks::near_station(own_networks::read(), &addresses)
+        {
+            return Err(refused_public_stream());
+        }
+        let mut builder = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(30));
+        if let Some(domain) = current.domain() {
+            builder = builder.resolve_to_addrs(domain, &addresses);
+        }
+        #[cfg(target_os = "android")]
+        let builder = crate::native_output::android_tls_roots(builder);
+        let response = builder
+            .build()
+            .map_err(|_| refused_public_stream())?
+            .get(current.clone())
+            .header("Icy-MetaData", "0")
+            .send()
+            .await
+            .map_err(|_| refused_public_stream())?;
+        if !response.status().is_redirection() {
+            return Ok(response);
+        }
+        let location =
+            header_text(response.headers(), header::LOCATION)?.ok_or_else(refused_public_stream)?;
+        current = current
+            .join(location)
+            .map_err(|_| refused_public_stream())?;
+    }
+    Err(refused_public_stream())
 }
 
 impl Client for NativeHttpClient {
@@ -134,12 +237,15 @@ impl Client for NativeHttpClient {
         if self.representation()?.is_some() {
             return Err(invalid("reconnect requires an explicit byte range"));
         }
-        let response = self
-            .client
-            .get(url.clone())
-            .send()
-            .await
-            .map_err(request_error)?;
+        let response = if self.public_radio {
+            get_public_stream(url.clone()).await?
+        } else {
+            self.client
+                .get(url.clone())
+                .send()
+                .await
+                .map_err(request_error)?
+        };
         if !matches!(
             response.status(),
             reqwest::StatusCode::OK | reqwest::StatusCode::PARTIAL_CONTENT
@@ -197,6 +303,9 @@ impl Client for NativeHttpClient {
         start: u64,
         end: Option<u64>,
     ) -> Result<Self::Response, Self::Error> {
+        if self.public_radio {
+            return Err(invalid("Live radio cannot seek"));
+        }
         if end.is_some_and(|end| end < start) {
             return Err(invalid("requested byte range is reversed"));
         }

@@ -11053,7 +11053,24 @@ mod tests {
             search["inputSchema"]["properties"]["query"]["maxLength"],
             100
         );
-        assert_eq!(search["inputSchema"]["anyOf"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            search["inputSchema"]["oneOf"],
+            json!([
+                {
+                    "anyOf": [{"required":["query"]}, {"required":["country"]}, {"required":["tag"]}],
+                    "not": {"required":["browse"]}
+                },
+                {
+                    "maxProperties": 2,
+                    "properties": {"query":{"const":""}},
+                    "required": ["query", "browse"]
+                }
+            ])
+        );
+        assert_eq!(
+            search["inputSchema"]["properties"]["browse"],
+            json!({"const":true,"type":"boolean"})
+        );
         let definitions = tool_definitions();
         let custom = definitions
             .iter()

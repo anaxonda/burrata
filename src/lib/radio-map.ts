@@ -9,7 +9,7 @@ export interface MapPoint { x: number; y: number }
 export interface MapView { x: number; y: number; zoom: number }
 export type MapProjection = "map" | "globe";
 export const worldView: MapView = { x: 0.5, y: 0.5, zoom: 1 };
-export const maxMapZoom = 8;
+export const maxMapZoom = 16;
 export const mapPinSize = 44;
 
 export function stationPoint(location: StationLocation | null | undefined): MapPoint | null {
@@ -64,6 +64,60 @@ export function globeTextureProjector(center: MapPoint) {
     output.y = 0.5 - phi / Math.PI;
     return true;
   };
+}
+
+/** Move the point under the gesture's starting position to its new position. */
+export function zoomMapAt(
+  view: MapView, nextZoom: number, from: MapPoint, to: MapPoint, projection: MapProjection, aspect: number,
+): MapView {
+  const zoom = Math.min(maxMapZoom, Math.max(1, nextZoom));
+  if (zoom === view.zoom && from.x === to.x && from.y === to.y) return view;
+  if (projection === "map") {
+    return limitMapView({
+      x: view.x + (from.x - 0.5) / view.zoom - (to.x - 0.5) / zoom,
+      y: view.y + (from.y - 0.5) / view.zoom - (to.y - 0.5) / zoom,
+      zoom,
+    });
+  }
+
+  // A tap outside the sphere anchors to the nearest point on its limb.
+  function globeOffset(point: MapPoint, scale: number) {
+    const x = (point.x - 0.5) * 2 * aspect / scale;
+    const y = (0.5 - point.y) * 2 / scale;
+    const radius = Math.hypot(x, y);
+    const factor = radius > 1 - 1e-12 ? (1 - 1e-12) / radius : 1;
+    return { x: x * factor, y: y * factor };
+  }
+  const start = globeOffset(from, view.zoom);
+  const point = { x: view.x, y: view.y };
+  globeTextureProjector(view)(start.x, start.y, point);
+  const target = globeOffset(to, zoom);
+  const phi = latitude(point.y);
+  const cosPhi = Math.cos(phi);
+  const clampUnit = (value: number) => Math.min(1, Math.max(-1, value));
+  // East = cos(phi) sin(delta), so there can be two camera longitudes.
+  // For each, solve the north offset with the point on the visible hemisphere.
+  const east = Math.asin(clampUnit(target.x / cosPhi));
+  let nearest: MapView = { ...view, zoom };
+  let bestError = Infinity, bestTurn = Infinity;
+  for (const delta of [east, Math.PI - east]) {
+    const north = Math.sin(phi), depth = cosPhi * Math.cos(delta);
+    const radius = Math.hypot(north, depth);
+    const center = Math.atan2(north, depth) - Math.asin(radius ? clampUnit(target.y / radius) : 0);
+    const centerLatitude = ((center + 3 * Math.PI) % (2 * Math.PI)) - Math.PI;
+    const candidate = limitMapView({ x: point.x - delta / (2 * Math.PI), y: 0.5 - centerLatitude / Math.PI, zoom }, projection);
+    const projected = globePosition(point, candidate, aspect);
+    if (!projected) continue;
+    const error = Math.hypot(projected.x - (0.5 + target.x * zoom / (2 * aspect)),
+      projected.y - (0.5 - target.y * zoom / 2));
+    const turn = Math.hypot(((candidate.x - view.x + 1.5) % 1) - 0.5, candidate.y - view.y);
+    if (error < bestError - 1e-9 || (Math.abs(error - bestError) <= 1e-9 && turn < bestTurn)) {
+      nearest = candidate;
+      bestError = error;
+      bestTurn = turn;
+    }
+  }
+  return nearest;
 }
 
 export function fitRadioMap(positions: readonly MapPoint[], projection: MapProjection): MapView {
@@ -126,4 +180,58 @@ export function clusterStations<T extends { id: string; location?: StationLocati
     else groups.push({ id: station.id, x, y, stations: [station] });
   }
   return groups;
+}
+
+/** The view that pulls a tapped group apart: the group's middle, zoomed in until it splits.
+ * Null when its members are in the same place, so that only a list can show them. */
+export function zoomToGroup<T extends { id: string; location?: StationLocation | null }>(
+  members: readonly T[], view: MapView, width: number, projection: MapProjection = "map", height = width / 2,
+): MapView | null {
+  const points = members.flatMap(member => stationPoint(member.location) ?? []);
+  if (points.length < 2) return null;
+  const first = points[0]!.x;
+  const xs = points.map(({ x }) => projection === "map" ? x : first + ((x - first + 1.5) % 1) - 0.5);
+  const ys = points.map(({ y }) => y);
+  const x = ((Math.min(...xs) + Math.max(...xs)) / 2 + 1) % 1, y = (Math.min(...ys) + Math.max(...ys)) / 2;
+  for (let zoom = view.zoom; zoom < maxMapZoom;) {
+    zoom = Math.min(maxMapZoom, zoom * 2);
+    const next = limitMapView({ x, y, zoom }, projection);
+    const groups = clusterStations(members, next, width, projection, height);
+    if (groups.length > 1 || (groups[0]?.stations.length ?? 0) < points.length) return next;
+  }
+  return null;
+}
+
+export interface MapLabel extends MapPoint { name: string; city: boolean }
+type LabelData = { countries: (string | number)[][]; cities: (string | number)[][] };
+
+/** Country names from 2×, large cities from 4×, more of each further in. Names never overlap
+ * each other or a pin, and the largest places come first. */
+export function mapLabels(
+  data: LabelData, view: MapView, projection: MapProjection, width: number, height: number,
+  pins: readonly MapPoint[] = [],
+  /** Pixel boxes under the buttons drawn on the map: centre, half width and height. */
+  covered: readonly { x: number; y: number; half: number; tall: number }[] = [],
+): MapLabel[] {
+  if (view.zoom < 2 || width <= 0 || height <= 0) return [];
+  const rank = view.zoom >= 8 ? 9 : view.zoom >= 4 ? 5 : 3;
+  const candidates = [
+    ...data.countries.filter(row => (row[3] as number) <= rank).map(row => ({ row, city: false })),
+    ...(view.zoom >= 4 ? data.cities.map(row => ({ row, city: true })) : []),
+  ];
+  const taken = [...covered, ...pins.map(pin => ({ x: pin.x * width, y: pin.y * height, half: 12, tall: 24 }))];
+  const labels: MapLabel[] = [];
+  for (const { row, city } of candidates) {
+    const point = { x: (row[1] as number) / 3600, y: (row[2] as number) / 1800 };
+    const at = projection === "globe" ? globePosition(point, view, width / height) : mapPosition(point, view);
+    if (!at) continue;
+    const name = row[0] as string, half = name.length * 3.2 + 3;
+    const x = at.x * width, y = at.y * height;
+    if (x < half || x > width - half || y < 8 || y > height - 8) continue;
+    if (taken.some(box => Math.abs(box.x - x) < box.half + half && Math.abs(box.y - y) < (box.tall + 14) / 2)) continue;
+    taken.push({ x, y, half, tall: 14 });
+    labels.push({ name, city, x: at.x, y: at.y });
+    if (labels.length === 40) break;
+  }
+  return labels;
 }
