@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline';
 import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
-import { apiRequest, CALL_TIMEOUT_MS, createServer as createBridge, defaultDiscoveryPath, MAX_RESULT_TEXT_CHARS, requestErrorCode, requestTimeoutFor } from './server.js';
+import { apiRequest, CALL_TIMEOUT_MS, createServer as createBridge, defaultDiscoveryPath, readDiscovery, MAX_RESULT_TEXT_CHARS, requestErrorCode, requestTimeoutFor } from './server.js';
 
 const token = 'f'.repeat(64);
 const record_at = (url, value) => JSON.stringify({ url, token: value, pid: 1, identity: 'app' });
@@ -922,5 +922,30 @@ test('a lasting token of an older player or a shared record is never used', asyn
     await writeFile(shared, record(1, token), { mode: 0o644 });
     await chmod(shared, 0o644);
     await assert.rejects(readDiscovery(shared), /PLAYER_NOT_RUNNING/);
+  }
+});
+
+test('a program on the port of a crashed player never sees the token', async () => {
+  const seen = [];
+  const stranger = createHttpServer((request, response) => {
+    seen.push({ url: request.url, authorization: request.headers.authorization });
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ toolProof: '0'.repeat(64), server: {} }));
+  });
+  stranger.listen(0, '127.0.0.1');
+  await once(stranger, 'listening');
+  const directory = await mkdtemp(join(tmpdir(), 'burrata-proof-'));
+  try {
+    const file = join(directory, 'automation.json');
+    await writeFile(file, JSON.stringify({
+      url: `http://127.0.0.1:${stranger.address().port}/automation`,
+      token: 'a'.repeat(64), windowToken: 'b'.repeat(64), pid: 1, identity: 'app',
+    }), { mode: 0o600 });
+    await assert.rejects(readDiscovery(file), /PLAYER_NOT_RUNNING/);
+    assert.equal(seen.length, 1);
+    assert.match(seen[0].url, /^\/v1\/window\/hello\?nonce=[0-9a-f]{64}$/);
+    assert.equal(seen[0].authorization, undefined);
+  } finally {
+    stranger.close();
+    await rm(directory, { recursive: true, force: true });
   }
 });

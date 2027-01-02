@@ -493,7 +493,49 @@ fn resolve_endpoint(data_dir: &Path, read_only: bool) -> Result<(Endpoint, Strin
     })?;
     let (mut endpoint, token) = parse_discovery(record.to_string().as_bytes())?;
     endpoint.read_only = read_only;
+    // Only a separate player's file has a value for its window.
+    let player = safe_file::read_record(&data_dir.join("automation.json"))
+        .is_ok_and(|full| full["windowToken"].is_string());
+    if player {
+        prove_player(&endpoint, &token)?;
+    }
     Ok((endpoint, token))
+}
+
+/// A separate player's file outlives a crash, and another program may then listen on its port:
+/// the listener proves that it holds the token before the token is sent to it.
+fn prove_player(ep: &Endpoint, token: &str) -> Result<(), String> {
+    use burrata_daemon::local_credential::{self, LocalCredential, TOOL_HELLO};
+    let value = LocalCredential::from_value(token.to_owned()).ok_or(NOT_RUNNING)?;
+    let nonce = local_credential::nonce()?;
+    let mut stream = connect(ep).map_err(|e| e.message().to_string())?;
+    stream.set_read_timeout(Duration::from_secs(5));
+    let request = format!(
+        "GET /v1/window/hello?nonce={} HTTP/1.1\r\nHost: {}:{}\r\nConnection: close\r\n\r\n",
+        local_credential::nonce_text(&nonce),
+        ep.host,
+        ep.port
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|_| NOT_RUNNING)?;
+    let mut raw = Vec::new();
+    stream
+        .take(16 * 1024)
+        .read_to_end(&mut raw)
+        .map_err(|_| NOT_RUNNING)?;
+    let (_, reply) = parse_http_response(&raw).map_err(|_| NOT_RUNNING)?;
+    let build = local_credential::hello_build(&reply["server"]);
+    let field = if ep.read_only {
+        "readProof"
+    } else {
+        "toolProof"
+    };
+    let proof = reply[field].as_str().unwrap_or_default();
+    value
+        .verifies(TOOL_HELLO, &nonce, ep.port, &build, proof)
+        .then_some(())
+        .ok_or_else(|| NOT_RUNNING.to_owned())
 }
 
 // ---------- HTTP ----------
@@ -5127,6 +5169,46 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    /// A program on the port of a player that crashed, with its discovery file still there.
+    #[test]
+    fn a_stranger_on_a_players_port_never_sees_the_token() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let hears = heard.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut head = [0u8; 4096];
+                let read = stream.read(&mut head).unwrap_or(0);
+                hears
+                    .lock()
+                    .unwrap()
+                    .push_str(&String::from_utf8_lossy(&head[..read]));
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                );
+            }
+        });
+        let data = tempfile::tempdir().unwrap();
+        let token = "a".repeat(64);
+        burrata_daemon::discovery::write_file_for(
+            data.path(),
+            "automation.json",
+            &format!("http://127.0.0.1:{port}/automation"),
+            &token,
+            "app",
+            burrata_daemon::local_credential::LocalCredential::generate()
+                .ok()
+                .as_ref(),
+        )
+        .unwrap();
+        assert!(super::resolve_endpoint(data.path(), false).is_err());
+        let heard = heard.lock().unwrap();
+        assert!(heard.starts_with("GET /v1/window/hello?nonce="), "{heard}");
+        assert!(!heard.contains(&token));
+    }
+
     use super::*;
 
     #[test]

@@ -56,6 +56,8 @@ pub mod window_access;
 mod window_host;
 mod window_life;
 mod window_monochrome;
+/// For local tools: checking that a player holds the value in its file.
+pub use burrata_service::local_credential;
 
 use burrata_core::event_sink::EventSink;
 use burrata_engine::profile_lock::{self, ProfileLock};
