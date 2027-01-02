@@ -5693,6 +5693,89 @@ pub(crate) mod tests {
     use std::io::Write;
     use std::net::TcpListener;
 
+    /// The whole path on a real sound server, so only on a private one with a
+    /// null sink: `BURRATA_DEVICE_LOSS` names a command that restarts it.
+    /// Without that variable the test does nothing, never the host's device.
+    #[test]
+    #[ignore = "set BURRATA_DEVICE_LOSS inside a sandbox with its own sound server"]
+    fn a_device_lost_while_rested_is_reopened_where_the_song_paused() {
+        let Ok(lose) = std::env::var("BURRATA_DEVICE_LOSS") else {
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tone.wav");
+        std::fs::write(&path, silent_wav(60)).unwrap();
+        let (events_tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let output = NativeOutput::new(events_tx).unwrap();
+        output
+            .send(OutputCommand::Load {
+                generation: 1,
+                startup_deadline: Instant::now() + Duration::from_secs(10),
+                allow_startup_reserve: false,
+                source: AudioSource {
+                    input: path.to_string_lossy().into_owned(),
+                    ffmpeg: "ffmpeg".into(),
+                    headers: Vec::new(),
+                    decoder_hint: None,
+                    cenc: None,
+                },
+                position: 0.0,
+                end: None,
+            })
+            .unwrap();
+        let position = || output.current_position(1).unwrap_or(0.0);
+        thread::sleep(Duration::from_secs(4));
+        output.send(OutputCommand::Pause).unwrap();
+        thread::sleep(Duration::from_secs(1));
+        let paused = position();
+        assert!(paused > 1.0, "nothing played: {paused}");
+        thread::sleep(PAUSED_RELEASE + Duration::from_secs(2));
+        assert!(std::process::Command::new("sh")
+            .args(["-c", &lose])
+            .status()
+            .unwrap()
+            .success());
+        output.send(OutputCommand::Resume).unwrap();
+        thread::sleep(Duration::from_secs(10));
+        let resumed = position();
+        while let Ok(event) = events.try_recv() {
+            println!(
+                "event: {}",
+                match event {
+                    OutputEvent::DeviceLost {
+                        position, reason, ..
+                    } => format!("device lost at {position:.2}: {reason}"),
+                    OutputEvent::Failed { message, .. } => format!("failed: {message}"),
+                    _ => continue,
+                }
+            );
+        }
+        println!("paused at {paused:.2}, after loss and resume {resumed:.2}");
+        assert!(
+            resumed > paused + 2.0 && resumed < paused + 11.0,
+            "paused at {paused}, then {resumed}"
+        );
+    }
+
+    fn silent_wav(seconds: u32) -> Vec<u8> {
+        let (rate, data) = (48_000u32, 48_000 * 4 * seconds);
+        let mut wav = Vec::with_capacity(44 + data as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&rate.to_le_bytes());
+        wav.extend_from_slice(&(rate * 4).to_le_bytes());
+        wav.extend_from_slice(&4u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data.to_le_bytes());
+        wav.resize(44 + data as usize, 0);
+        wav
+    }
+
     #[test]
     fn a_long_pause_rests_the_device_once_and_any_command_wakes_it() {
         let start = Instant::now();
