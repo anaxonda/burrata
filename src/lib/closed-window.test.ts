@@ -22,11 +22,11 @@ it("keeps reporting while needed, then hands over what survives the page", async
   });
   await Promise.resolve();
   events.get("window-closed")!();
-  expect(report).toHaveBeenLastCalledWith({ playing: false, needed: true, checkpoint: null });
+  expect(report).toHaveBeenLastCalledWith({ playing: false, needed: true, working: false, checkpoint: null });
   expect(saved).not.toHaveBeenCalled();
   use.dialogOpen = false;
   vi.advanceTimersByTime(5000);
-  expect(report).toHaveBeenLastCalledWith({ playing: false, needed: false, checkpoint: { frontendPreferences: { a: 1 }, webviewPlayback: {} } });
+  expect(report).toHaveBeenLastCalledWith({ playing: false, needed: false, working: false, checkpoint: { frontendPreferences: { a: 1 }, webviewPlayback: {} } });
   expect(saved).toHaveBeenCalled();
   expect(takeReopenState()).toEqual({ view: "library" });
   expect(takeReopenState()).toBeNull();

@@ -4,6 +4,8 @@
 //! the page is asked what it still needs: with nothing, the window is destroyed to free its memory;
 //! otherwise it stays hidden until the page says it may go. Starting Burrata again or MPRIS Raise
 //! brings the window back. Closing while nothing plays quits as it always did.
+//! Running work (downloads, imports, device sync, backup, library analysis) counts as in use for
+//! the later quit. Deciding to quit or to drop the window, and reopening, all happen on the main thread.
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -24,6 +26,9 @@ pub struct ClosedReport {
     pub playing: bool,
     /// The page still has something to do, so it must stay.
     pub needed: bool,
+    /// The page runs work (an import, say) that a quit would cut off.
+    #[serde(default)]
+    pub working: bool,
     /// What a backup asks the page for, to answer with while it is gone.
     #[serde(default)]
     pub checkpoint: Option<Checkpoint>,
@@ -44,6 +49,9 @@ struct State {
     epoch: u64,
     answered: bool,
     page_playing: bool,
+    page_working: bool,
+    /// The window was told to go and may still be listed for a moment.
+    dropping: bool,
     checkpoint: Option<Checkpoint>,
 }
 
@@ -52,6 +60,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     epoch: 0,
     answered: false,
     page_playing: false,
+    page_working: false,
+    dropping: false,
     checkpoint: None,
 });
 
@@ -59,6 +69,52 @@ fn state() -> std::sync::MutexGuard<'static, State> {
     STATE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl State {
+    /// Still the same close, and not reopened since.
+    fn still(&self, epoch: u64) -> bool {
+        self.closed && self.epoch == epoch
+    }
+}
+
+/// Run on the main thread, where reopening runs too, unless the window came back meanwhile.
+fn if_still_closed(app: &AppHandle, epoch: u64, action: fn(&AppHandle)) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if state().still(epoch) {
+            action(&handle);
+        }
+    });
+}
+
+fn quit(app: &AppHandle) {
+    app.exit(0);
+}
+
+fn drop_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        state().dropping = true;
+        let _ = window.destroy();
+    }
+}
+
+/// Work of the app itself that a quit would cut off.
+fn jobs_running(store: &burrata_store::storage::Store, backup: bool, syncing: bool) -> bool {
+    backup
+        || syncing
+        || burrata_service::app_status::active_jobs(store)
+            .is_ok_and(|(downloads, analyses)| downloads + analyses > 0)
+}
+
+fn work_running(app: &AppHandle) -> bool {
+    let syncing = app
+        .try_state::<std::sync::Arc<burrata_service::device_sync::DeviceSyncService>>()
+        .is_some_and(|sync| sync.exchanging());
+    app.try_state::<crate::AppState>().is_some_and(|state| {
+        let backup = matches!(state.backup_manager.active_job_status(), Ok(Some(_)));
+        jobs_running(&state.store, backup, syncing)
+    })
 }
 
 pub(crate) fn closed() -> bool {
@@ -88,8 +144,8 @@ fn step(listened: bool, report: &ClosedReport, first: bool) -> Step {
     }
 }
 
-fn quiet_too_long(quiet_since: &mut Option<Instant>, playing: bool, now: Instant) -> bool {
-    if playing {
+fn quiet_too_long(quiet_since: &mut Option<Instant>, in_use: bool, now: Instant) -> bool {
+    if in_use {
         *quiet_since = None;
         return false;
     }
@@ -128,6 +184,7 @@ pub(crate) fn close_requested(window: &tauri::WebviewWindow, api: &tauri::CloseR
         state.closed = true;
         state.answered = false;
         state.page_playing = false;
+        state.page_working = false;
         state.checkpoint = None;
         state.epoch += 1;
         state.epoch
@@ -137,20 +194,21 @@ pub(crate) fn close_requested(window: &tauri::WebviewWindow, api: &tauri::CloseR
 }
 
 async fn watch(app: AppHandle, epoch: u64) {
-    let current = |epoch| {
-        let state = state();
-        state.closed && state.epoch == epoch
-    };
+    let current = |epoch| state().still(epoch);
     tokio::time::sleep(PAGE_ANSWER).await;
     if current(epoch) && !state().answered && !someone_listens(&app) {
-        app.exit(0);
+        if_still_closed(&app, epoch, quit);
         return;
     }
     let mut quiet_since = None;
     while current(epoch) {
-        let playing = someone_listens(&app) || state().page_playing;
-        if quiet_too_long(&mut quiet_since, playing, Instant::now()) {
-            app.exit(0);
+        let page = {
+            let state = state();
+            state.page_playing || state.page_working
+        };
+        let in_use = page || someone_listens(&app) || work_running(&app);
+        if quiet_too_long(&mut quiet_since, in_use, Instant::now()) {
+            if_still_closed(&app, epoch, quit);
             return;
         }
         tokio::time::sleep(QUIET_CHECK).await;
@@ -161,7 +219,7 @@ async fn watch(app: AppHandle, epoch: u64) {
 #[tauri::command]
 pub(crate) fn closed_window_report(app: AppHandle, report: ClosedReport) {
     let listened = someone_listens(&app);
-    let next = {
+    let (next, epoch) = {
         let mut state = state();
         if !state.closed {
             return;
@@ -169,16 +227,13 @@ pub(crate) fn closed_window_report(app: AppHandle, report: ClosedReport) {
         let first = !state.answered;
         state.answered = true;
         state.page_playing = report.playing;
+        state.page_working = report.working;
         state.checkpoint = report.checkpoint.clone();
-        step(listened, &report, first)
+        (step(listened, &report, first), state.epoch)
     };
     match next {
-        Step::Quit => app.exit(0),
-        Step::Destroy => {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.destroy();
-            }
-        }
+        Step::Quit => if_still_closed(&app, epoch, quit),
+        Step::Destroy => if_still_closed(&app, epoch, drop_window),
         Step::Keep => {}
     }
 }
@@ -207,18 +262,35 @@ pub(crate) fn answer_checkpoint(app: &AppHandle, request: &serde_json::Value) ->
 
 /// Bring the window back, making it anew if it was dropped.
 pub(crate) fn reopen(app: &AppHandle) {
-    {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || show(&handle));
+}
+
+fn show(app: &AppHandle) {
+    let dropping = {
         let mut state = state();
         state.closed = false;
         state.page_playing = false;
-    }
+        state.page_working = false;
+        state.dropping
+    };
     if let Some(window) = app.get_webview_window("main") {
+        if dropping {
+            // The old window leaves the list with a later event; come back after it.
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                reopen(&app);
+            });
+            return;
+        }
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
         let _ = app.emit_to("main", "window-reopened", ());
         return;
     }
+    state().dropping = false;
     let Some(config) = app
         .config()
         .app
@@ -247,6 +319,7 @@ mod tests {
         ClosedReport {
             playing,
             needed,
+            working: false,
             checkpoint: None,
         }
     }
@@ -296,5 +369,47 @@ mod tests {
         assert!(!["paused", "idle", "failed", ""]
             .iter()
             .any(|status| sounding(status)));
+    }
+
+    #[test]
+    fn a_reopen_or_a_later_close_cancels_what_an_earlier_close_decided() {
+        let mut state = State {
+            closed: true,
+            epoch: 3,
+            answered: true,
+            page_playing: false,
+            page_working: false,
+            dropping: false,
+            checkpoint: None,
+        };
+        assert!(state.still(3));
+        state.closed = false;
+        assert!(!state.still(3));
+        state.closed = true;
+        state.epoch = 4;
+        assert!(!state.still(3));
+    }
+
+    #[test]
+    fn a_running_download_backup_or_sync_counts_as_in_use() {
+        let folder = std::env::temp_dir().join(format!("burrata-closed-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let store = crate::storage_open::open_store(&folder.join("test.db")).unwrap();
+        assert!(!jobs_running(&store, false, false));
+        assert!(jobs_running(&store, true, false));
+        assert!(jobs_running(&store, false, true));
+        store
+            .with_backup_connection(|connection| {
+                connection
+                    .execute(
+                        "INSERT INTO download_jobs(id,state,payload) VALUES('j','running','{}')",
+                        [],
+                    )
+                    .map_err(|error| error.to_string())
+            })
+            .unwrap();
+        assert!(jobs_running(&store, false, false));
+        drop(store);
+        let _ = std::fs::remove_dir_all(folder);
     }
 }

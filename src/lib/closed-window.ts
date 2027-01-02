@@ -14,14 +14,15 @@ export interface ClosedWindowPage {
   /** What a backup asks the page for. */
   checkpoint: () => { frontendPreferences: unknown; webviewPlayback: unknown };
   listen: (event: string, handler: () => void) => Promise<() => void>;
-  report: (report: { playing: boolean; needed: boolean; checkpoint: unknown }) => Promise<unknown>;
+  report: (report: { playing: boolean; needed: boolean; working: boolean; checkpoint: unknown }) => Promise<unknown>;
 }
 
 export function watchClosedWindow(page: ClosedWindowPage, storage: Pick<Storage, "setItem" | "removeItem"> = localStorage): () => void {
   let timer: ReturnType<typeof setInterval> | undefined, stopped = false;
   const offs: (() => void)[] = [];
   const report = () => {
-    const needed = pageUnloadBlockers(page.use()).length > 0;
+    const use = page.use();
+    const needed = pageUnloadBlockers(use).length > 0;
     let checkpoint: unknown = null;
     if (!needed) {
       try { storage.setItem(REOPEN_KEY, JSON.stringify(page.remember())); } catch { /* The window then opens on its usual page. */ }
@@ -29,7 +30,7 @@ export function watchClosedWindow(page: ClosedWindowPage, storage: Pick<Storage,
       window.dispatchEvent(new Event("pagehide"));
       checkpoint = page.checkpoint();
     }
-    void page.report({ playing: page.pagePlaying(), needed, checkpoint }).catch(() => {});
+    void page.report({ playing: page.pagePlaying(), needed, working: use.pageWork, checkpoint }).catch(() => {});
   };
   const stopReporting = () => { clearInterval(timer); timer = undefined; };
   const on = (event: string, handler: () => void) => void page.listen(event, handler)

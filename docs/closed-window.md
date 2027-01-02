@@ -32,7 +32,8 @@ they were, and takes the running playback as it is. There is no second process o
 ## Quit
 
 MPRIS `Quit` or the normal shutdown signal. Also by itself after 30 minutes in which nothing
-played and no guest listened.
+played, no guest listened and no work ran: downloads, imports, device sync that this computer
+started, backup, library analysis.
 
 ## Per system
 
