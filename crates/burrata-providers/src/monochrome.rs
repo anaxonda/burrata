@@ -1,6 +1,7 @@
 //! Public Monochrome Tracks catalog/direct audio adapter. No broker credentials
 //! or origin spoofing: unavailable sources fail normally and permit fallback.
 use crate::models::{AudioFormat, Candidate, Track};
+use crate::playback_failure::MONOCHROME_UNAVAILABLE;
 use futures_util::StreamExt;
 use reqwest::header;
 use serde_json::{json, Value};
@@ -109,11 +110,39 @@ fn parse_search_page(
 
 static DEFAULT_COOLDOWN: std::sync::OnceLock<Arc<Mutex<Option<Instant>>>> =
     std::sync::OnceLock::new();
+
+/// A search address that answers "gone" is left alone for a while, longer each
+/// time, and then tried again.
+const GONE_FIRST_PAUSE: Duration = Duration::from_secs(30 * 60);
+const GONE_LONGEST_PAUSE: Duration = Duration::from_secs(6 * 60 * 60);
+#[derive(Default)]
+struct Gone {
+    until: Option<Instant>,
+    pause: Option<Duration>,
+}
+impl Gone {
+    fn paused(&self, now: Instant) -> bool {
+        self.until.is_some_and(|until| until > now)
+    }
+    /// Requests already under way when the pause began do not lengthen it.
+    fn observe_gone(&mut self, now: Instant) {
+        if self.paused(now) {
+            return;
+        }
+        let pause = self.pause.map_or(GONE_FIRST_PAUSE, |pause| {
+            pause.saturating_mul(2).min(GONE_LONGEST_PAUSE)
+        });
+        self.pause = Some(pause);
+        self.until = Some(now + pause);
+    }
+}
+static DEFAULT_GONE: std::sync::OnceLock<Arc<Mutex<Gone>>> = std::sync::OnceLock::new();
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
     base: String,
     cooldown: Arc<Mutex<Option<Instant>>>,
+    gone: Arc<Mutex<Gone>>,
 }
 fn dedupe_candidates(candidates: Vec<Candidate>) -> Vec<Candidate> {
     let mut positions = std::collections::HashMap::<String, usize>::new();
@@ -137,6 +166,7 @@ impl Client {
             http: default_http_client()?,
             base: BASE.into(),
             cooldown: DEFAULT_COOLDOWN.get_or_init(Default::default).clone(),
+            gone: DEFAULT_GONE.get_or_init(Default::default).clone(),
         })
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -145,6 +175,7 @@ impl Client {
             base: base.trim_end_matches('/').into(),
             http: build_http_client()?,
             cooldown: Arc::new(Mutex::new(None)),
+            gone: Default::default(),
         })
     }
     #[cfg(test)]
@@ -153,6 +184,7 @@ impl Client {
             base: base.trim_end_matches('/').into(),
             http: build_http_client_with_timeout(timeout)?,
             cooldown: Arc::new(Mutex::new(None)),
+            gone: Default::default(),
         })
     }
     /// Send a request, following up to three redirects (301, 302, 307, 308)
@@ -187,6 +219,14 @@ impl Client {
         unreachable!("the last hop returns")
     }
     pub fn check_cooldown(&self) -> Result<(), String> {
+        if self
+            .gone
+            .lock()
+            .map_err(|_| "Monochrome rate-limit state unavailable")?
+            .paused(Instant::now())
+        {
+            return Err(MONOCHROME_UNAVAILABLE.into());
+        }
         if self
             .cooldown
             .lock()
@@ -233,6 +273,7 @@ impl Client {
                 )
             })?;
         self.observe_rate_limit(&response);
+        self.observe_search_address(&response)?;
         if !response.status().is_success() {
             return Err(format!(
                 "Monochrome catalog returned HTTP {}",
@@ -308,6 +349,24 @@ impl Client {
             body.extend_from_slice(&chunk);
         }
         serde_json::from_slice(&body).map_err(|_| "Invalid Monochrome catalog response".into())
+    }
+    /// HTTP 410 or 404 from a search address means the address no longer
+    /// exists, not that this song is missing.
+    fn observe_search_address(&self, response: &reqwest::Response) -> Result<(), String> {
+        let Ok(mut gone) = self.gone.lock() else {
+            return Ok(());
+        };
+        if matches!(
+            response.status(),
+            reqwest::StatusCode::GONE | reqwest::StatusCode::NOT_FOUND
+        ) {
+            gone.observe_gone(Instant::now());
+            return Err(MONOCHROME_UNAVAILABLE.into());
+        }
+        if response.status().is_success() {
+            *gone = Gone::default();
+        }
+        Ok(())
     }
     fn observe_rate_limit(&self, response: &reqwest::Response) {
         if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
@@ -435,6 +494,7 @@ impl Client {
                 )
             })?;
         self.observe_rate_limit(&response);
+        self.observe_search_address(&response)?;
         if !response.status().is_success() {
             return Err(format!(
                 "Monochrome search returned HTTP {}",
@@ -506,7 +566,12 @@ impl Client {
                     errors.push(error);
                     break;
                 }
-                Err(error) => errors.push(error),
+                Err(error) => {
+                    // A source that is gone says so once, not per spelling.
+                    if !errors.contains(&error) {
+                        errors.push(error);
+                    }
+                }
             }
         }
         (dedupe_candidates(candidates), errors)
@@ -1384,6 +1449,76 @@ mod tests {
             .contains("429"));
         assert_eq!(requests.load(Ordering::SeqCst), 2);
         server.abort();
+    }
+
+    /// What `tracks.monochrome.st` did on 1 January 2027: a 308 to an address
+    /// that answers 410 with an empty body.
+    #[tokio::test]
+    async fn a_gone_search_address_pauses_the_source_for_every_song_and_is_retried_later() {
+        use axum::{routing::get, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for status in [
+            axum::http::StatusCode::GONE,
+            axum::http::StatusCode::NOT_FOUND,
+        ] {
+            let requests = Arc::new(AtomicUsize::new(0));
+            let seen = requests.clone();
+            let app = Router::new()
+                .route(
+                    "/search/tracks",
+                    get(|| async {
+                        (
+                            axum::http::StatusCode::PERMANENT_REDIRECT,
+                            [("location", "/default/search/tracks")],
+                            "",
+                        )
+                    }),
+                )
+                .route(
+                    "/default/search/tracks",
+                    get(move || {
+                        let seen = seen.clone();
+                        async move {
+                            seen.fetch_add(1, Ordering::SeqCst);
+                            (status, "")
+                        }
+                    }),
+                );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let client = Client::at(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let first = client.search("Claudio Arrau Ballade").await.unwrap_err();
+            assert_eq!(first, MONOCHROME_UNAVAILABLE);
+            // Another song, through a clone: nothing is sent.
+            assert_eq!(
+                client.clone().search("Another song").await.unwrap_err(),
+                MONOCHROME_UNAVAILABLE
+            );
+            assert_eq!(client.check_cooldown(), Err(MONOCHROME_UNAVAILABLE.into()));
+            assert_eq!(requests.load(Ordering::SeqCst), 1);
+            let pause = || client.gone.lock().unwrap().pause.unwrap();
+            assert_eq!(pause(), GONE_FIRST_PAUSE);
+            client.gone.lock().unwrap().until = Some(Instant::now() - Duration::from_secs(1));
+            assert!(client.search("Later").await.is_err());
+            assert_eq!(requests.load(Ordering::SeqCst), 2);
+            assert_eq!(pause(), GONE_FIRST_PAUSE * 2);
+            server.abort();
+        }
+    }
+
+    #[test]
+    fn the_pause_for_a_gone_address_grows_to_six_hours_and_counts_once_per_attempt() {
+        let mut gone = Gone::default();
+        let mut now = Instant::now();
+        let mut pauses = Vec::new();
+        for _ in 0..6 {
+            gone.observe_gone(now);
+            // A second request that was already under way.
+            gone.observe_gone(now);
+            pauses.push(gone.pause.unwrap().as_secs() / 60);
+            now = gone.until.unwrap();
+        }
+        assert_eq!(pauses, [30, 60, 120, 240, 360, 360]);
     }
 
     #[tokio::test]

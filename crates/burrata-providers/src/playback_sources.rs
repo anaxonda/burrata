@@ -15,7 +15,10 @@ use std::{
 };
 use tokio::sync::watch;
 
-use crate::playback_failure::{MONOCHROME_NO_MATCH, SOULSEEK_DOWNLOAD_REQUIRED};
+use crate::playback_failure::{
+    MONOCHROME_NO_MATCH, MONOCHROME_UNAVAILABLE, NONE_MONOCHROME_UNAVAILABLE,
+    SOULSEEK_DOWNLOAD_REQUIRED, UNSURE_MONOCHROME_UNAVAILABLE,
+};
 
 const MONOCHROME_UNAUTHORIZED: &str = "Monochrome audio returned HTTP 401 Unauthorized";
 
@@ -254,6 +257,10 @@ impl ResolutionFailure {
         let lower = message.to_ascii_lowercase();
         let kind = if message == "Cancelled" {
             ResolutionFailureKind::Cancelled
+        } else if message == MONOCHROME_UNAVAILABLE || message == NONE_MONOCHROME_UNAVAILABLE {
+            ResolutionFailureKind::NoResults
+        } else if message == UNSURE_MONOCHROME_UNAVAILABLE {
+            ResolutionFailureKind::IdentityRejected
         } else if message == "No verified publicly streamable Bandcamp recording was found" {
             ResolutionFailureKind::NoResults
         } else if message == SOURCE_NO_RESULTS
@@ -318,6 +325,20 @@ impl ResolutionFailure {
         Self { kind, message }
     }
     fn preferred(self, other: Self) -> Self {
+        // A gone Monochrome is a footnote to what the other sources found.
+        for (gone, other) in [(&self, &other), (&other, &self)] {
+            if monochrome_unavailable(&gone.message) {
+                let unsure = other.kind == ResolutionFailureKind::IdentityRejected
+                    || gone.message == UNSURE_MONOCHROME_UNAVAILABLE;
+                if unsure {
+                    if other.kind <= ResolutionFailureKind::IdentityRejected {
+                        return Self::new(UNSURE_MONOCHROME_UNAVAILABLE.into());
+                    }
+                } else if other.kind == ResolutionFailureKind::NoResults {
+                    return Self::new(NONE_MONOCHROME_UNAVAILABLE.into());
+                }
+            }
+        }
         for (auth, other) in [(&self, &other), (&other, &self)] {
             if (monochrome_unauthorized(&auth.message) || auth.message == MONOCHROME_NO_MATCH)
                 && (matches!(
@@ -371,6 +392,15 @@ fn provider_search_timeouts_only(message: &str) -> bool {
         })
 }
 
+fn monochrome_unavailable(message: &str) -> bool {
+    [
+        MONOCHROME_UNAVAILABLE,
+        UNSURE_MONOCHROME_UNAVAILABLE,
+        NONE_MONOCHROME_UNAVAILABLE,
+    ]
+    .contains(&message)
+}
+
 fn merge_resolution_errors(preferred: String, fallback: String) -> String {
     ResolutionFailure::new(preferred)
         .preferred(ResolutionFailure::new(fallback))
@@ -417,6 +447,14 @@ impl SerialResolutionFailures {
     }
     fn finish(self, missing_duration: bool) -> String {
         if let Some(error) = self.failure {
+            if monochrome_unavailable(&error.message) {
+                return if self.had_results || error.message == UNSURE_MONOCHROME_UNAVAILABLE {
+                    UNSURE_MONOCHROME_UNAVAILABLE
+                } else {
+                    NONE_MONOCHROME_UNAVAILABLE
+                }
+                .to_owned();
+            }
             // Rows that completed and were rejected are better evidence than
             // another provider's unfinished search.
             if error.kind > ResolutionFailureKind::NoResults
@@ -27128,6 +27166,38 @@ mod tests {
         failures.record(timeout.into());
         failures.record(PLAYBACK_DEADLINE_MESSAGE.into());
         assert_eq!(failures.finish(false), timeout);
+    }
+
+    #[test]
+    fn a_gone_monochrome_is_named_after_what_the_other_sources_found() {
+        // The owner's failure: YouTube was searched and nothing was certain.
+        for order in [
+            [MONOCHROME_UNAVAILABLE, SOURCE_IDENTITY_REJECTED],
+            [SOURCE_IDENTITY_REJECTED, MONOCHROME_UNAVAILABLE],
+        ] {
+            let mut failures = SerialResolutionFailures {
+                had_results: true,
+                ..Default::default()
+            };
+            for error in order {
+                failures.record(error.into());
+            }
+            assert_eq!(failures.finish(false), UNSURE_MONOCHROME_UNAVAILABLE);
+        }
+        let mut rejected_only = SerialResolutionFailures {
+            had_results: true,
+            ..Default::default()
+        };
+        rejected_only.record(MONOCHROME_UNAVAILABLE.into());
+        assert_eq!(rejected_only.finish(false), UNSURE_MONOCHROME_UNAVAILABLE);
+        let mut nothing = SerialResolutionFailures::default();
+        nothing.record(MONOCHROME_UNAVAILABLE.into());
+        nothing.record(SOURCE_NO_RESULTS.into());
+        assert_eq!(nothing.finish(false), NONE_MONOCHROME_UNAVAILABLE);
+        let mut slow = SerialResolutionFailures::default();
+        slow.record(MONOCHROME_UNAVAILABLE.into());
+        slow.record(PLAYBACK_DEADLINE_MESSAGE.into());
+        assert_eq!(slow.finish(false), PLAYBACK_DEADLINE_MESSAGE);
     }
 
     #[test]

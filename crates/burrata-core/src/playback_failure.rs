@@ -139,6 +139,12 @@ impl PlaybackStartupEvidence {
     pub fn terminal_message(self, reason: &str, deadline_elapsed: bool) -> Option<&'static str> {
         use FailureCategory::*;
         if reason == MONOCHROME_NO_MATCH
+            || [
+                MONOCHROME_UNAVAILABLE,
+                UNSURE_MONOCHROME_UNAVAILABLE,
+                NONE_MONOCHROME_UNAVAILABLE,
+            ]
+            .contains(&reason)
             || !self.attempted
             || reason == YOUTUBE_PREMIERE_PENDING
             || reason == ONLY_PREVIEW
@@ -277,6 +283,14 @@ fn http_status(message: &str) -> Option<u16> {
     }
     None
 }
+/// Monochrome's search address no longer answers. Alone, or added to what the
+/// other sources found.
+pub const MONOCHROME_UNAVAILABLE: &str = "Monochrome isn't available right now.";
+pub const UNSURE_MONOCHROME_UNAVAILABLE: &str =
+    "No certain match found. Monochrome isn't available right now.";
+pub const NONE_MONOCHROME_UNAVAILABLE: &str =
+    "No match found. Monochrome isn't available right now.";
+
 pub const MONOCHROME_NO_MATCH: &str =
     "Monochrome needs you to sign in. No other source found a match.";
 
@@ -320,6 +334,21 @@ pub fn classify(reason: &str) -> PlaybackFailure {
         return failure(Parser, Stage::Extraction, Global, true, None);
     }
 
+    if reason == MONOCHROME_UNAVAILABLE {
+        return failure(SourceUnavailable, Stage::Transport, Source, true, None);
+    }
+    if reason == UNSURE_MONOCHROME_UNAVAILABLE {
+        return failure(
+            RecordingIdentityMismatch,
+            Stage::Resolver,
+            Recording,
+            false,
+            None,
+        );
+    }
+    if reason == NONE_MONOCHROME_UNAVAILABLE {
+        return failure(NoMatch, Stage::Resolver, Recording, false, None);
+    }
     let exact_no_match = reason
         == "No audio results were returned by the available providers. Open the catalog source or choose another source.";
     let exact_identity = [
