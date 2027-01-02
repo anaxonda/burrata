@@ -38,7 +38,7 @@
   import { performerNameTrack, trackCreditArtistRef } from "./lib/artist-navigation";
   import { sameTrackIdentity } from "./lib/track-identity";
   import { formatPlayCount, playableDuration, trackPlayCount } from "./lib/track-sort";
-  import { classicalRowDisplay, classicalTrackDisplay, displayAlbum, isUpcomingYouTubeUpload, OPEN_CREDIT_ARTIST, artistCreditNames, shortArtistCredit, trackDisplayVersion, youtubeFeaturedArtist } from "./lib/track-display";
+  import { classicalRowDisplay, classicalTrackDisplay, concertAlbumName, displayAlbum, isUpcomingYouTubeUpload, OPEN_CREDIT_ARTIST, artistCreditNames, shortArtistCredit, trackDisplayVersion, youtubeFeaturedArtist } from "./lib/track-display";
   import type { ClassicalTrackListRow, WorkProgramme } from "./lib/classical-works";
   import { trackProviderCount } from "./lib/provider-counts";
   import { rowWindow } from "./lib/table";
@@ -801,7 +801,7 @@
     {@const featuredArtist = youtubeFeaturedArtist(track)}
     {@const artistName = (displayLinkedCredit?.(track.artist) ?? track.artist) || featuredArtist}
     {@const origin = chapterOrigin(track)}
-    {@const albumName = origin ? origin.album : phoneLayout && artistName ? "" : displayAlbum(track.album)}
+    {@const albumName = origin ? origin.album : phoneLayout && artistName ? "" : concertAlbumName(track) ?? displayAlbum(track.album)}
     {@const providerCount = showProviderCounts ? trackProviderCount(track) : null}
     {@const jellyfinMatch = downloadLink.match(track)}
     <!-- The second line on a phone says who and how long; album and source are in the row's menu. -->

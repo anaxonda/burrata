@@ -347,7 +347,7 @@
           choices: [...venues].map(([id, label]) => ({ id, label })).sort((a, b) => a.label.localeCompare(b.label)) },
         { id: "from", label: "Years from", section: "source", none: "", select: true, half: true, transient: true, choices: years },
         { id: "to", label: "to", ariaLabel: "Years to", section: "source", none: "", select: true, half: true, transient: true, choices: years },
-        { id: "song", label: "Song", section: "source", none: "", input: "text", maxLength: MAX_LIVE_QUERY_LENGTH, transient: true, choices: [] },
+        { id: "song", label: "Song", section: "source", none: "", input: "text", placeholder: "Song title", maxLength: MAX_LIVE_QUERY_LENGTH, transient: true, choices: [] },
       ],
     };
   }
@@ -584,8 +584,8 @@
     if (!queries.length && !current.song.trim()) { updatePage({ ...current, results: { shows: [], next: [], truncated: false } }); return; }
     void load("Shows", signal => readShows(current, queries, signal), result => {
       const shows = [...new Map([...prior, ...result.shows].map(show => [`${show.id}:${show.date}`, show])).values()];
-      // Several venues or songs each answer newest first: put them in one order.
-      if (current.venues.length > 1 || current.song.trim() || current.oldest) shows.sort((a, b) => current.oldest ? a.date.localeCompare(b.date) : b.date.localeCompare(a.date));
+      // Every list is put in order here, whatever order the answers came in.
+      shows.sort((a, b) => current.oldest ? a.date.localeCompare(b.date) : b.date.localeCompare(a.date));
       const results: ShowList = { shows: shows.slice(0, maxRows), next: result.next, truncated: result.truncated };
       updatePage({ ...current, years: result.years, results });
     });
@@ -1011,7 +1011,7 @@
       {@const tapeName = tape && tape.name !== "Recording" ? tape.name : ""}
       <h1 id="live-concerts-heading" class="sr-only" tabindex="-1" bind:this={heading}>{current.artist.name} · {concertDate(current.show.date)}</h1>
       <section class="album-detail concert-detail" aria-label={`${current.show.venue?.name ?? "Concert"} concert`}>
-        <AlbumHeader {compact} back={mobileBack} title={current.show.venue?.name ?? "Concert"} artists={[current.artist.name]}
+        <AlbumHeader {compact} back={mobileBack} class={songs[0]?.artworkUrl ? "" : "no-cover"} title={current.show.venue?.name ?? "Concert"} artists={[current.artist.name]}
           onArtist={tracks.onArtist && songs[0] ? () => void tracks.onArtist!(songs[0]!) : undefined}
           meta={mobileBack ? [shortConcertDate(current.show.date), current.show.venue?.location] : [concertDate(current.show.date), current.show.venue?.location, sources.length < 2 && tapeName]}
           artworkUrl={songs[0]?.artworkUrl} ariaLabel="Concert overview" disabled={!songs.length} onPlay={() => play(songs)} onShuffle={shuffle}
@@ -1029,6 +1029,7 @@
             {#snippet extra()}
               {#if mobileBack && sources.length > 1}
                 <div role="group" aria-label="Recording">
+                  <span class="sheet-heading" aria-hidden="true">Recording</span>
                   {#each sources as source (source.id)}
                     <button type="button" class="sheet-row" aria-pressed={source.id === current.sourceId} onclick={() => { menuOpen = false; chooseTape(source.id); }}><MenuIcon name={source.id === current.sourceId ? "check" : "album"} /><span>{source.name}</span></button>
                   {/each}
@@ -1078,6 +1079,11 @@
 {/if}
 
 <style>
+  /* A phone keeps no place for a cover that is not there: the text starts beside Back. */
+  :global(.app-shell.phone .artist-banner.album-hero.no-cover > .portrait) { display: none; }
+  :global(.app-shell.phone .artist-banner.album-hero.no-cover:not(.one-row)) { padding-left: 52px; }
+  :global(.app-shell.phone .artist-banner.album-hero.no-cover.one-row .identity > .artist-name) { grid-column: 2 / -1; }
+  .sheet-heading { display: block; padding: 6px 12px 2px; color: var(--muted); font-size: .8rem; }
   :global(.concert-row .phone-row-art) { display: none; }
   :global(.concert-row.phone-row::after) { left: 0; }
   .loaded-only { margin: 0; color: var(--muted); font-size: 12px; }

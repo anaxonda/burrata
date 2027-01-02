@@ -1,7 +1,6 @@
 <script module lang="ts">
+  import { relistenHas } from "./lib/live-concert-artist";
   import type { LiveArtist, LiveConcertsState, LiveShow } from "./lib/live-concerts";
-  /** Whether Relisten lists a MusicBrainz artist, asked once per run. */
-  const relistenArtists = new Map<string, Promise<LiveArtist | null>>();
   /** The concert list a concert was opened from, so Back finds the tab and its filters again. */
   let leftForConcert: { mbid: string; state?: LiveConcertsState } | null = null;
 </script>
@@ -50,8 +49,7 @@ import { compareTrackText } from "./lib/track-sort";
   import { IncompleteAlbumTracklistError } from "./lib/catalog-tracklist";
   import { artistPlaceLinks } from "./lib/place-links";
   import type { ArtistPlacesEntry } from "./lib/artist-places";
-  import { verifiedLiveArtist } from "./lib/live-concerts";
-  import { territoryLabel } from "./lib/territory-label";
+    import { territoryLabel } from "./lib/territory-label";
   let topDownloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   let releaseDownloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   import { allTrackSortFieldsAvailable, trackSortAvailability, trackSortAvailabilityForSources, trackSortOptionLabel, trackSortOptionLabelForSources } from "./lib/track-sort-availability";
@@ -788,7 +786,7 @@ import { compareTrackText } from "./lib/track-sort";
     const mbid = concertsMbid;
     if (!mbid) return;
     let current = true;
-    void relistenHas(mbid).then(artist => {
+    void relistenHas(mbid, call).then(artist => {
       if (!current || !artist) return;
       concertsTab = { mbid, last: tabsUsedFor === mbid, artist };
       if (leftForConcert?.mbid !== mbid) return;
@@ -798,16 +796,6 @@ import { compareTrackText } from "./lib/track-sort";
     }).catch(() => {});
     return () => { current = false; };
   });
-  function relistenHas(mbid: string): Promise<LiveArtist | null> {
-    let found = relistenArtists.get(mbid);
-    if (!found) {
-      found = Promise.resolve(call<{ artists?: LiveArtist[] } | undefined>("search_live_artists", { query: mbid, limit: 5 }))
-        .then(result => verifiedLiveArtist(result?.artists ?? [], mbid));
-      relistenArtists.set(mbid, found);
-      found.catch(() => relistenArtists.delete(mbid));
-    }
-    return found;
-  }
   const sectionTabs = $derived.by(() => {
     const tabs: [string, string][] = [["overview", "Overview"], ["releases", "Discography"], ["tracks", "Tracks"]];
     if (onLoadLocalAssetsPage && !bandcampLabel) tabs.push(["local", "In library"]);

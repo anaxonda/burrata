@@ -248,6 +248,8 @@ it("asks Relisten for each chosen venue and year, and for a typed song", async (
   };
   await add("Example Hall (1)");
   await add("Other Room (3)");
+  // Several halls are "either": each is asked for, and the concerts of both are listed.
+  expect(request).toHaveBeenCalledWith("list_live_shows", { artistId: "a", venueId: "v", limit: 20 }, expect.any(AbortSignal));
   expect(request).toHaveBeenLastCalledWith("list_live_shows", { artistId: "a", venueId: "w", limit: 20 }, expect.any(AbortSignal));
   const rows = () => [...document.querySelectorAll(".concert-row .phone-row-title")].map(item => item.textContent);
   expect(rows()).toEqual(["Other Room", "Example Hall"]);
@@ -455,7 +457,7 @@ it("shows one artist's concerts inside another page, sorts them oldest first and
   const request = vi.fn(async (_tool: string, args: { year?: number }) => ({
     provider: "relisten", truncated: false, nextCursor: null, nextOffset: null,
     years: [{ year: 2017, showCount: 1 }, { year: 1977, showCount: 1 }],
-    shows: args.year === 1977 ? [{ ...show, id: "old", date: "1977-05-08" }] : args.year === 2017 ? [{ ...show, id: "new", date: "2017-01-02" }] : [{ ...show, id: "new", date: "2017-01-02" }, { ...show, id: "old", date: "1977-05-08" }],
+    shows: args.year === 1977 ? [{ ...show, id: "old", date: "1977-05-08" }] : args.year === 2017 ? [{ ...show, id: "new", date: "2017-01-02" }] : [{ ...show, id: "old", date: "1977-05-08" }, { ...show, id: "new", date: "2017-01-02" }],
   }));
   const opened = vi.fn();
   const main = document.createElement("main");

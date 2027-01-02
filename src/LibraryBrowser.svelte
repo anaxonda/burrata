@@ -1,4 +1,11 @@
+<script module lang="ts">
+  /** The library artist whose concert list a concert was opened from, so Back finds it again. */
+  let leftForConcert: { id: string; state?: import("./lib/live-concerts").LiveConcertsState } | null = null;
+</script>
+
 <script lang="ts">
+  import { relistenHas } from "./lib/live-concert-artist";
+  import type { LiveArtist, LiveConcertsState, LiveShow } from "./lib/live-concerts";
   import PageError from "./PageError.svelte";
   import { autoPage } from "./lib/auto-page";
   import { releaseArguments } from "./lib/release-window";
@@ -53,7 +60,9 @@
   import type { Track } from './lib/types';
   import type { PageCapabilities } from './lib/page-capabilities';
   import type { LoudnessResourceIdentity } from './lib/loudness-normalization';
-  let { browserState, mobileListActions, mobileBack, libraryServers = { jellyfin: false, subsonic: false }, showCatalogProviderFilter = false, call, onNavigate, onStateChange, onBrowse, onPlay, onQueue, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onDownloadAlbum, onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false, onAddAlbumToPlaylist, playingTrack, bufferingTrack, bufferingTrackId = '', playbackFailed = false, paused = false, showProviderCounts = true, onPlayBookmark, onSaveBookmark, onOpenComposerArtist, onOpenAlbumArtist, onBrowseByPlace, listeningSorts = false, page }: {
+  let { browserState, mobileListActions, mobileBack, libraryServers = { jellyfin: false, subsonic: false }, showCatalogProviderFilter = false, call, onNavigate, onStateChange, onBrowse, onPlay, onQueue, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onDownloadAlbum, onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false, onAddAlbumToPlaylist, playingTrack, bufferingTrack, bufferingTrackId = '', playbackFailed = false, paused = false, showProviderCounts = true, onPlayBookmark, onSaveBookmark, onOpenComposerArtist, onOpenAlbumArtist, onBrowseByPlace, onOpenConcerts, listeningSorts = false, page }: {
+    /** Given only where Concerts may be used. */
+    onOpenConcerts?: (open: { artist: LiveArtist; show: LiveShow }) => void;
     /** What a guest is offered; absent means everything. */
     page?: PageCapabilities;
     /** Offer "Last played" and "My plays": the host's own views only, never a guest. */
@@ -311,6 +320,30 @@
       load: async () => (await call<{ imageUrl?: string | null }>('get_artist_artwork', { artist: { provider, id } }))?.imageUrl ?? null,
     };
   }
+  /** Concerts, after All tracks: for a saved artist with a MusicBrainz identity whose recordings Relisten lists.
+   *  A name alone could be a namesake. Asked after the page is there. */
+  let concerts = $state.raw<{ id: string; artist: LiveArtist } | null>(null);
+  let concertsOpenFor = $state<string | null>(null);
+  let concertsState: LiveConcertsState | undefined;
+  const loadConcertList = () => import("./LiveConcerts.svelte");
+  const concertsShown = $derived(Boolean(concerts && concerts.id === browserState.entity?.id && concertsOpenFor === concerts.id));
+  $effect(() => {
+    const entry = browserState.entity;
+    if (!onOpenConcerts || entry?.kind !== 'artist') return;
+    const id = entry.id;
+    const mbid = entry.provider === 'musicbrainz' ? entry.providerId : id.match(/^artist:ref:musicbrainz:(.+)$/)?.[1];
+    if (!mbid) return;
+    let current = true;
+    void relistenHas(mbid, call).then(artist => {
+      if (!current || !artist) return;
+      concerts = { id, artist };
+      if (leftForConcert?.id !== id) return;
+      concertsState = leftForConcert.state;
+      leftForConcert = null;
+      concertsOpenFor = id;
+    }).catch(() => {});
+    return () => { current = false; };
+  });
   function countLabel(count: number, singular: string, plural = `${singular}s`) {
     return `${count} ${count === 1 ? singular : plural}`;
   }
@@ -689,6 +722,24 @@
       {/snippet}
     </ArtistBanner>
   {/if}
+  {#snippet artistSections()}
+    {#if browserState.entity?.kind === 'artist'}
+      <Tabs class="entity-sections" label="Library artist sections" value={concertsShown ? 'concerts' : browserState.section}
+        items={[{ id: 'albums', label: 'Albums' }, { id: 'tracks', label: 'All tracks' }, ...(concerts && concerts.id === browserState.entity.id ? [{ id: 'concerts', label: 'Concerts' }] : [])]}
+        onchange={section => { concertsOpenFor = section === 'concerts' ? browserState.entity!.id : null; if (section !== 'concerts') change({ section: section as 'albums' | 'tracks' }); }} />
+    {/if}
+  {/snippet}
+  {#if concertsShown && concerts}
+    {@const shown = concerts}
+    {@render artistSections()}
+    {#await loadConcertList() then list}
+      {#key shown.id}
+        <list.default embedded={shown.artist} allowed initialState={concertsState}
+          onStateChange={(state: LiveConcertsState) => concertsState = state}
+          onOpenShow={(artist: LiveArtist, show: LiveShow) => { leftForConcert = { id: shown.id, state: concertsState }; onOpenConcerts?.({ artist, show }); }} />
+      {/key}
+    {/await}
+  {:else}
   {#snippet entitySourceControls()}
     <LibrarySourcePicker inline entity value={browserState.entitySource} servers={libraryServers} onchange={entitySource => change({ entitySource })} />
   {/snippet}
@@ -701,9 +752,7 @@
         activeCount={Number(!trackView && Boolean(browserState.entitySource))} onClear={() => change({ entitySource: '', entityYear: '', entityCountries: [] })} />
     </div>
     <ListStatusLine spec={panelSpec} filter={panelView} shown={trackView ? tracks.length : entityGroups.length} onReset={setPanelView} hideCount />
-    {#if browserState.entity?.kind === 'artist'}
-    <Tabs class="entity-sections" label="Library artist sections" value={browserState.section} items={[{ id: 'albums', label: 'Albums' }, { id: 'tracks', label: 'All tracks' }]} onchange={section => change({ section: section as 'albums' | 'tracks' })} />
-    {/if}
+    {@render artistSections()}
     <!-- A phone's filter field already names the count until something is typed. -->
     {#if (!phone || browserState.query) && ((!loading && !error) || items.length || tracks.length)}<ListCount shown={trackView ? tracks.length : items.length} total={total} noun={trackView ? 'track' : artistListView ? 'artist' : 'album'} />{/if}
   {/if}
@@ -875,6 +924,7 @@
     {/if}{/each}</div>{/if}
   {#if letterIndexOn && letterList.length > 1}<LetterScrubber letters={letterList} onJump={jumpToLetter} />{/if}
   {#if (trackView ? tracks.length : items.length) < total}<button use:autoPage={{ key: `${browserState.tab}:${trackView ? tracks.length : items.length}:${total}`, enabled: !loading && !error, onMore: () => { onStateChange({ ...browserState, loadedCount: (trackView ? tracks.length : items.length) + 200 }); return load({ ...browserState }, true); } }} disabled={loading} onclick={() => { onStateChange({ ...browserState, loadedCount: (trackView ? tracks.length : items.length) + 200 }); void load({ ...browserState }, true); }}>Load more</button>{/if}
+  {/if}
   {/if}
 </section>
 {#if artistMenu}

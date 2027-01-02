@@ -1,3 +1,4 @@
+import { shortConcertDate } from "./live-concert-date";
 import type { Track } from "./types";
 import type { ArtistRef } from "./artist-types";
 import { classicalWorkPlacement, movementLabel, placementComposer } from "./classical-works";
@@ -194,4 +195,11 @@ export function fallbackArtistLabel(track: Track): string | null {
     if (typeof value === "string" && value.trim()) return value.trim().replace(/\s+-\s+Topic$/i, "");
   }
   return null;
+}
+
+/** A concert song's "album" as a list reads it: the hall, then the date as everywhere else. */
+export function concertAlbumName(track: { provenance?: unknown }): string | undefined {
+  const concert = (track.provenance as { concert?: { date?: unknown; venue?: unknown } } | undefined)?.concert;
+  if (typeof concert?.date !== "string") return undefined;
+  return [typeof concert.venue === "string" ? concert.venue : "", shortConcertDate(concert.date)].filter(Boolean).join(", ");
 }
