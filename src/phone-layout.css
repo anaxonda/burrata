@@ -676,7 +676,9 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone > main:has(> .search-panel) > header > div:nth-child(2) { display: none; }
 .app-shell.phone > main > header .header-actions { margin-inline-start: auto; }
 .app-shell.phone .search-panel .source-results { gap: 4px; padding-block: 0; }
-.app-shell.phone .search-panel .source-group > header { padding-block: 3px; }
+.app-shell.phone .search-panel .source-group > header { padding-block: 0; }
+.app-shell.phone .search-panel { padding-block-start: 0; }
+.app-shell.phone .search-panel .search-content > .search-form { padding-block: 2px; }
 
 /* The hero scrolls away with the content. Playback controls stay pinned. */
 .app-shell.phone .album-detail { gap: 4px; padding-inline: 8px; }
