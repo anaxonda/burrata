@@ -69,7 +69,7 @@ it("loads the list when shown, follows the page's countries and keeps a country 
   const props = $state({ call: vi.fn(async (_command: string, args: { countryCode: string }) => ({ ...chart, countryCode: args.countryCode })), selectedCountries: ["AR"] as string[], state: { ...initialRegionalChart(), countryCode: "CL", result: chart as RegionalChart | null } });
   app = mount(RegionalSongChart, { target: document.body, props: props as never });
   await settle();
-  expect(props.call).toHaveBeenCalledExactlyOnceWith("get_regional_song_chart", { countryCode: "AR" });
+  expect(props.call.mock.calls.map(call => call[1])).toEqual([{ countryCode: "AR", worldRanks: false }, { countryCode: "AR" }]);
   expect(document.body.querySelector("select, form")).toBeNull();
   props.state = { ...props.state, countryCode: "FI", result: null };
   await settle();
@@ -77,18 +77,37 @@ it("loads the list when shown, follows the page's countries and keeps a country 
   props.selectedCountries = ["CL"];
   await settle();
   expect(props.state.countryCode).toBe("CL");
-  expect(props.call.mock.calls.map(call => call[1].countryCode)).toEqual(["AR", "FI", "CL"]);
+  expect(props.call.mock.calls.map(call => call[1].countryCode)).toEqual(["AR", "AR", "FI", "FI", "CL", "CL"]);
+});
+
+it("shows the country's list at once and adds the worldwide ranks to the same rows", async () => {
+  const bare: RegionalChart = { ...chart, worldAvailable: false, entries: chart.entries.map(row => ({ ...row, worldRank: null, comparison: "unmatched" as const })) };
+  let finish: (value: RegionalChart) => void = () => {};
+  const call = vi.fn((_command: string, args: { worldRanks?: boolean }) => args.worldRanks === false ? Promise.resolve(bare) : new Promise<RegionalChart>(resolve => { finish = resolve; }));
+  show({ call, state: { ...initialRegionalChart(), countryCode: "CL" } });
+  await settle();
+  const titles = () => [...document.querySelectorAll(".song-chart li[data-track-index] strong")].map(node => node.textContent);
+  const first = titles();
+  expect(first).toHaveLength(25);
+  expect(document.body.textContent).not.toContain("worldwide");
+  finish({ ...chart, worldAvailable: true });
+  await settle();
+  expect(titles()).toEqual(first);
+  expect(document.body.textContent).toContain("#12 worldwide");
+  expect(call).toHaveBeenCalledTimes(2);
 });
 
 it("shows no worldwide part for a song without a rank there, and offers Retry when the list fails", async () => {
   expect(chartRankText(chart.entries[0]!)).toBe("#12 worldwide");
   expect(chartRankText(chart.entries[1]!)).toBeNull();
-  const call = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(chart);
+  let offline = true;
+  const call = vi.fn(async () => { if (offline) throw new Error("offline"); return chart; });
   show({ call, state: { ...initialRegionalChart(), countryCode: "CL" } });
   await settle();
-  expect(call).toHaveBeenCalledTimes(1);
+  expect(call).toHaveBeenCalledTimes(2);
+  offline = false;
   [...document.querySelectorAll("button")].find(button => button.textContent?.trim() === "Retry")!.click();
   await settle();
   expect(document.body.textContent).toContain("Fixture 2");
-  expect(call).toHaveBeenCalledTimes(2);
+  expect(call).toHaveBeenCalledTimes(4);
 });

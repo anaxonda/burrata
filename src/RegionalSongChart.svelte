@@ -25,7 +25,7 @@
       if (!from || chart.from === from) return;
       const countryCode = chosen.includes(chart.countryCode) && hasRegionalChart(chart.countryCode) ? chart.countryCode : chosen.find(hasRegionalChart) ?? "";
       chart = countryCode === chart.countryCode ? { ...chart, from }
-        : { ...chart, from, countryCode, result: null, failed: false, visible: CHART_PAGE_SIZE };
+        : { ...chart, from, countryCode, result: null, failed: false, ranksPending: false, visible: CHART_PAGE_SIZE };
     });
   });
 
@@ -34,13 +34,15 @@
   const busy = $derived(loading !== "" && loading === chart.countryCode);
   const result = $derived(chart.result);
   const country = $derived(territoryLabel(chart.countryCode));
-  const rows = $derived(result ? sortRegionalChart(result.entries, chart.sort) : []);
+  // The other orders compare with the worldwide chart, so they wait for its ranks.
+  const unranked = $derived(chart.sort !== "country" && result?.worldAvailable === false);
+  const rows = $derived(result && !unranked ? sortRegionalChart(result.entries, chart.sort) : []);
   // The whole chart in the shown order: what Play queues, also past the rows loaded so far.
   const tracks = $derived(result ? rows.map(row => chartSongTrack(row, result.countryCode)) : []);
   const shown = $derived(tracks.slice(0, chart.visible));
   // The list loads when it is shown, and again after it was dropped from memory.
   $effect(() => {
-    const wanted = hasRegionalChart(chart.countryCode) && !chart.result && !chart.failed;
+    const wanted = hasRegionalChart(chart.countryCode) && (!chart.result || chart.ranksPending) && !chart.failed;
     untrack(() => { if (wanted) void load(); });
   });
   onDestroy(() => { sequence++; });
@@ -54,16 +56,22 @@
     loading = countryCode;
     chart = { ...chart, failed: false, evicted: false };
     const current = () => request === sequence && chart.countryCode === countryCode;
-    try {
-      const data = await call<RegionalChart>("get_regional_song_chart", { countryCode });
-      if (!current()) return;
+    const ask = async (args: Record<string, unknown>) => {
+      const data = await call<RegionalChart>("get_regional_song_chart", { countryCode, ...args });
       if (!isRegionalChart(data, countryCode)) throw new Error("Chart snapshot incomplete");
-      chart = { ...chart, result: data, visible: CHART_PAGE_SIZE };
-    } catch {
-      if (current()) chart = { ...chart, failed: true };
-    } finally {
-      if (request === sequence) loading = "";
+      return data;
+    };
+    // Two requests: the country's list shows as soon as it is there, the worldwide ranks join its rows later.
+    let ranked = false;
+    const [, full] = await Promise.allSettled([
+      ask({ worldRanks: false }).then(data => { if (!ranked && current() && !chart.result) chart = { ...chart, result: data, ranksPending: true }; }),
+      ask({}).then(data => { ranked = true; if (current()) chart = { ...chart, result: data, ranksPending: false }; }),
+    ]);
+    if (current()) {
+      if (!chart.result) chart = { ...chart, failed: true };
+      else if (full.status === "rejected") chart = { ...chart, ranksPending: false };
     }
+    if (request === sequence) loading = "";
   }
 </script>
 
@@ -71,7 +79,7 @@
   {#if selectedCountries.length && !chart.countryCode}<p>Shazam has no chart for this country.</p>
   {:else if !chart.countryCode}<p>Choose a country.</p>
   {/if}
-  {#if busy}<p role="status">Loading the chart for {country}…</p>{/if}
+  {#if busy && !result}<p role="status">Loading the chart for {country}…</p>{/if}
   {#if chart.failed}
     <PageError message="Could not load the Shazam chart." onRetry={() => void load()} />
   {/if}
@@ -91,6 +99,7 @@
       {#if rows.length > chart.visible}
         <button type="button" use:autoPage={{ onMore: more, key: chart.visible }} onclick={more}>Show more songs</button>
       {/if}
+    {:else if unranked}<p role={chart.ranksPending ? "status" : undefined}>{chart.ranksPending ? "Loading worldwide ranks…" : "The worldwide chart is not available right now."}</p>
     {:else}<p>No songs meet this comparison.</p>{/if}
   {/if}
 </div>

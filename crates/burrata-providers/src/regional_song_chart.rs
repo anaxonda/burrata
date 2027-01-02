@@ -33,6 +33,8 @@ pub struct RegionalSongChart {
     window_days: u8,
     country_url: String,
     world_url: String,
+    /// False when the worldwide chart was not asked for or could not be used: no song has a worldwide rank then.
+    world_available: bool,
     entries: Vec<RegionalSong>,
 }
 
@@ -102,7 +104,11 @@ fn chart_url(slug: &str) -> String {
     format!("{SOURCE}/charts/top-200/{slug}")
 }
 
-pub async fn regional_song_chart(country_code: &str) -> Result<RegionalSongChart, ChartError> {
+/// The country's Top 200, with worldwide ranks when `world_ranks` asks for them.
+pub async fn regional_song_chart(
+    country_code: &str,
+    world_ranks: bool,
+) -> Result<RegionalSongChart, ChartError> {
     let slug = directory()
         .countries
         .get(country_code)
@@ -110,12 +116,16 @@ pub async fn regional_song_chart(country_code: &str) -> Result<RegionalSongChart
         .ok_or(ChartError::UnsupportedCountry)?;
     // The country's list is the result; the worldwide chart only adds ranks to it.
     let limit = Duration::from_secs(11);
-    let (country, world) = tokio::join!(
-        tokio::time::timeout(limit, load_chart(slug)),
-        tokio::time::timeout(limit, load_chart("world"))
-    );
+    let (country, world) = tokio::join!(tokio::time::timeout(limit, load_chart(slug)), async {
+        match world_ranks {
+            true => tokio::time::timeout(limit, load_chart("world"))
+                .await
+                .ok()
+                .and_then(Result::ok),
+            false => None,
+        }
+    });
     let country = country.map_err(|_| ChartError::Unavailable)??;
-    let world = world.ok().and_then(Result::ok);
     Ok(compare(country_code, slug, &country, world.as_deref()))
 }
 
@@ -330,6 +340,7 @@ fn compare(
         window_days: 7,
         country_url: chart_url(slug),
         world_url: chart_url("world"),
+        world_available: world.is_some(),
         entries,
     }
 }
@@ -358,6 +369,7 @@ mod tests {
             serde_json::to_value(compare("FI", "finland", &complete, Some(&complete))).unwrap();
         assert_eq!(result["asOf"], "2027-01-01");
         assert_eq!(result["windowDays"], 7);
+        assert_eq!(result["worldAvailable"], true);
         assert_eq!(
             result["countryUrl"],
             "https://www.shazam.com/charts/top-200/finland"
@@ -376,6 +388,7 @@ mod tests {
         for world in [None, Some(&newer)] {
             let result = serde_json::to_value(compare("FI", "finland", &complete, world)).unwrap();
             let entries = result["entries"].as_array().unwrap();
+            assert_eq!(result["worldAvailable"], false);
             assert_eq!(entries.len(), ROWS);
             assert!(entries
                 .iter()
@@ -484,7 +497,7 @@ mod tests {
             "ZZ",
         ] {
             assert!(matches!(
-                regional_song_chart(selector).await,
+                regional_song_chart(selector, true).await,
                 Err(ChartError::UnsupportedCountry)
             ));
         }

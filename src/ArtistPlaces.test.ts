@@ -373,7 +373,9 @@ it("loads the chart of one selected country when shown and retains artists and c
   const chosen = () => view.target.querySelector<HTMLSelectElement>('select[aria-label="Chart country"]')?.value;
   expect(chosen()).toBe("CL");
   expect(view.button("Compare with world")).toBeUndefined();
-  expect(call).toHaveBeenCalledExactlyOnceWith("get_regional_song_chart", { countryCode: "CL" });
+  expect(call.mock.calls).toEqual([
+    ["get_regional_song_chart", { countryCode: "CL", worldRanks: false }], ["get_regional_song_chart", { countryCode: "CL" }],
+  ]);
   expect(view.target.textContent).toContain("2026-12-30");
   const method = view.target.querySelector<HTMLDetailsElement>(".place-row .info-popover")!;
   expect(method.open).toBe(false);
@@ -406,7 +408,7 @@ it("loads the chart of one selected country when shown and retains artists and c
   await settle();
   expect(restored.target.textContent).toContain("Genre filter · Folk");
   expect(restored.rows()[0]?.textContent).toContain("Fixture Ensemble");
-  expect(call).toHaveBeenCalledTimes(1);
+  expect(call).toHaveBeenCalledTimes(2);
 });
 
 it("omits the chart tab without permission and discards a stale comparison after a country change", async () => {
@@ -423,7 +425,7 @@ it("omits the chart tab without permission and discards a stale comparison after
   const view = setup({ call, allowLibrary: false, allowPopularity: false, allowChart: true,
     initialState: { ...initialArtistPlaces(), mode: "charts", places: [emptyPlaceBrowse(chile)] } });
   await settle();
-  expect(call).toHaveBeenCalledTimes(1);
+  expect(call).toHaveBeenCalledTimes(2);
   const select = view.target.querySelector<HTMLSelectElement>('select[aria-label="Chart country"]')!;
   select.value = "AR";
   select.dispatchEvent(new Event("change", { bubbles: true }));
@@ -432,9 +434,7 @@ it("omits the chart tab without permission and discards a stale comparison after
   await settle();
   expect(view.target.textContent).toContain("New chart");
   expect(view.target.textContent).not.toContain("Old chart");
-  expect(call.mock.calls).toEqual([
-    ["get_regional_song_chart", { countryCode: "CL" }], ["get_regional_song_chart", { countryCode: "AR" }],
-  ]);
+  expect(call.mock.calls.map(([, args]) => args.countryCode)).toEqual(["CL", "CL", "AR", "AR"]);
 });
 
 it("keeps same-name place search available and hides the shortcut only when the country is already listed", async () => {

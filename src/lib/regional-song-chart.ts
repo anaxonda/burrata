@@ -70,8 +70,8 @@ export const chartFilterSpec: ListFilterSpec = {
   id: "regional-chart", unsaved: true,
   sorts: [
     { id: "country", label: "Country rank", fixed: true },
-    { id: "higher", label: "Higher locally", fixed: true },
-    { id: "unmatched", label: "No exact match", fixed: true },
+    { id: "higher", label: "More popular here than worldwide", fixed: true },
+    { id: "unmatched", label: "Not in the worldwide chart", fixed: true },
   ],
   extras: [{ id: "country", label: "Country", section: "show", none: "", transient: true,
     choices: [{ id: "", label: "Choose a country" }, ...regionalChartCountries.map(option => ({ id: option.code, label: option.label }))] }],
