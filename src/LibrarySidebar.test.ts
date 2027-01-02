@@ -778,8 +778,10 @@ describe("LibrarySidebar with very many playlists", () => {
     scroller.scrollTop = 0;
     scroller.dispatchEvent(new Event("scroll"));
     await nextFrame(); await tick();
-    const next = Number(rows(target).at(-1)!.slice(4)) + 1;
-    const last = [...target.querySelectorAll<HTMLButtonElement>(".virtual-results .collection-card")].at(-1)!;
+    const drawn = rows(target);
+    const next = Number(drawn[drawn.length - 1]!.slice(4)) + 1;
+    const cards = [...target.querySelectorAll<HTMLButtonElement>(".virtual-results .collection-card")];
+    const last = cards[cards.length - 1]!;
     last.focus();
     last.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
     await settle(); await nextFrame(); await tick();
