@@ -3203,10 +3203,13 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 .app-shell [data-kind] {
   --tile-ink: var(--kind); --tile-fill: color-mix(in srgb, var(--kind) 20%, var(--surface)); --tile-edge: transparent;
   --blank-ink: var(--kind); --blank-fill: color-mix(in srgb, var(--kind) 22%, var(--surface)); --blank-edge: transparent;
+  /* Text on a tab or tile filled with its kind's colour. */
+  --kind-ink: #000000;
 }
-.app-shell[data-theme="okabe-ito"] [data-kind] { --tile-ink: #000000; --tile-fill: var(--kind); --tile-edge: var(--edge); --blank-fill: var(--surface); --blank-edge: var(--kind); }
+.app-shell.light [data-kind] { --kind-ink: #ffffff; }
+.app-shell[data-theme="okabe-ito"] [data-kind] { --kind-ink: #000000; --tile-ink: #000000; --tile-fill: var(--kind); --tile-edge: var(--edge); --blank-fill: var(--surface); --blank-edge: var(--kind); }
 .app-shell[data-theme="okabe-ito"].light [data-kind] { --blank-ink: var(--text); }
-.app-shell[data-theme="okabe-ito"]:not(.light) [data-kind="tracks"] { --tile-ink: #ffffff; }
+.app-shell[data-theme="okabe-ito"]:not(.light) [data-kind="tracks"] { --kind-ink: #ffffff; --tile-ink: #ffffff; }
 .app-shell[data-theme="rave"] [data-kind] { --tile-ink: #000000; --tile-fill: var(--kind); --tile-edge: #000000; --blank-ink: #000000; --blank-fill: var(--kind); --blank-edge: #000000; }
 .app-shell[data-theme="rave-dark"] [data-kind] { --tile-ink: var(--kind); --tile-fill: #000000; --tile-edge: var(--kind); --blank-ink: var(--kind); --blank-fill: #000000; --blank-edge: var(--kind); }
 .app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) [data-kind] { --tile-ink: var(--text); --tile-fill: var(--raised); --tile-edge: transparent; --blank-ink: var(--text); --blank-fill: var(--raised); }
@@ -3224,17 +3227,31 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 .app-shell[data-theme="okabe-ito"] .search-panel [data-kind] :is(h2, h3, h4) { color: var(--text); box-shadow: inset 0 -3px var(--kind); }
 /* A tab's mark is a short straight line under its word (a line along the button's edge bends around its corners). */
 .app-shell :is([role="tab"][data-kind], [role="tab"][aria-selected="true"]) { position: relative; }
-.app-shell:not([data-theme^="monochrome"]):not([data-theme="rave"]):not([data-theme="rave-dark"]) [role="tab"][data-kind]::after,
+.app-shell:not([data-section-colors]):not([data-theme^="monochrome"]):not([data-theme="rave"]):not([data-theme="rave-dark"]) [role="tab"][data-kind]::after,
+.app-shell[data-section-colors="off"]:not([data-theme]) [role="tab"][aria-selected="true"]::after,
 .app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) [role="tab"][aria-selected="true"]::after {
   content: ""; position: absolute; inset-inline: 10px; bottom: 4px; height: 2px; background: var(--kind, var(--text)); pointer-events: none;
 }
-.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) [role="tab"][aria-selected="true"] { font-weight: 750; }
+.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) [role="tab"][aria-selected="true"],
+.app-shell[data-section-colors="off"]:not([data-theme]) [role="tab"][aria-selected="true"] { font-weight: 750; }
 .app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) [role="tab"][aria-selected="true"]::after { background: var(--text); }
 /* The phone's type list and start tiles carry a dot in the kind's colour before the word; rows without a kind keep its room. */
-.app-shell:not([data-theme^="monochrome"]):not([data-theme="rave"]):not([data-theme="rave-dark"]) :is(.type-sheet button > span:first-child, .phone-start-tiles button)::before {
+.app-shell:not([data-section-colors]):not([data-theme^="monochrome"]):not([data-theme="rave"]):not([data-theme="rave-dark"]) :is(.type-sheet button > span:first-child, .phone-start-tiles button)::before {
   content: ""; display: inline-block; width: 8px; height: 8px; margin-inline-end: 8px; border-radius: 50%; background: transparent;
 }
 .app-shell:not([data-theme^="monochrome"]):not([data-theme="rave"]):not([data-theme="rave-dark"]) :is(.type-sheet button[data-kind] > span:first-child, .phone-start-tiles button[data-kind])::before { background: var(--kind); }
+/* Section colors "Filled": the whole tab, type row or tile. The chosen one has an inner ring in its ink and heavier
+   type, so it does not rest on colour. */
+.app-shell[data-section-colors="filled"]:not([data-theme^="monochrome"]):not([data-theme^="rave"]) :is([role="tab"][data-kind], .type-sheet button[data-kind], .phone-start-tiles button[data-kind]) {
+  color: var(--kind-ink); background: var(--kind); border-color: var(--kind);
+}
+.app-shell[data-section-colors="filled"]:not([data-theme^="monochrome"]):not([data-theme^="rave"]) :is([role="tab"][data-kind], .type-sheet button[data-kind], .phone-start-tiles button[data-kind]) * {
+  color: inherit;
+}
+.app-shell[data-section-colors="filled"]:not([data-theme^="monochrome"]):not([data-theme^="rave"]) :is([role="tab"][data-kind][aria-selected="true"], .type-sheet button[data-kind][aria-pressed="true"], .phone-start-tiles button[data-kind][aria-pressed="true"]) {
+  color: var(--kind-ink); background: var(--kind); font-weight: 800;
+  box-shadow: inset 0 0 0 2px var(--kind), inset 0 0 0 4px var(--kind-ink);
+}
 /* On Rave paper the kind colours are the papers themselves: headings stay in ink. */
 .app-shell[data-theme="rave"] .search-panel [data-kind] :is(h2, h3, h4) { color: var(--text); }
 .app-shell[data-theme="okabe-ito"] .phone-tab.active { box-shadow: inset 0 3px var(--accent); }

@@ -781,6 +781,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { cachedPageTheme, setPageControls, setPageTheme, systemPrefersLight } from "./lib/page-tone";
   import { loadSidebarHidden, saveSidebarHidden, sidebarStorageChange } from "./lib/sidebar-visibility";
   import { loadInterfaceFont, saveInterfaceFont, type InterfaceFont } from "./lib/interface-font";
+  import { loadSectionColors, saveSectionColors, type SectionColors } from "./lib/section-colors";
   import { APPEARANCE_PRESETS, coverWash, isMonochromePreset, isRavePreset, loadPrintTheme, pageKind, sectionKind, palettePrefersLight, ravePaperColor, ravePaperFor, savePrintTheme, type PrintTheme } from "./lib/print-theme";
   import { highResArtworkSources } from "./lib/artwork-url";
   import { createWaveformDemand } from "./lib/waveform-demand";
@@ -1495,6 +1496,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   function setInterfaceFont(choice: InterfaceFont) {
     interfaceFont = choice;
     saveInterfaceFont(choice);
+  }
+  let sectionColors = $state(loadSectionColors());
+  function setSectionColors(choice: SectionColors) {
+    sectionColors = choice;
+    saveSectionColors(choice);
   }
   const printPalette = $derived(printTheme.enabled ? printTheme.palette : null);
   const appearancePalette = $derived(printPalette ?? printTheme.preset ?? null);
@@ -15116,7 +15122,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/if}
 {/snippet}
 <!-- Keep the compact rail and 280px pane minimums in sync with the 624px docking rule in desktop-layout.css. -->
-<div class:light={appearanceLight} data-theme={printTheme.preset} data-interface-font={interfaceFont === "theme" ? undefined : interfaceFont} style:--rave-paper={ravePaper ? ravePaperColor(ravePaper) : null} data-print-palette={printPalette} data-print-corners={printPalette ? printTheme.corners : null} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-small={phone && (isSmallPhone() || phoneNowPlaying && isShortPhone())} class:tabs-away={tabsAway} class:phone-np={phoneNowPlaying} class:np-idle={npControlsHidden} class:np-immersed={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} style:--np-idle-shift={npIdleLayout ? `${npIdleLayout.shift}px` : null} class:np-open={showFullNowPlaying} class:np-gridbar={npGridMode} class:np-across={npGridMode && npGridPlacement === "across"} class:np-side={npGridMode && !npNoLyrics && sideBySideActive(npSideLyrics, phone, screenWidth)} class:np-gbar={npGridMode && npGridPlacement === "bar"} class:np-gvtop={npGridMode && npGridPlacement === "full" && npGridVertical === "top"} class:np-gflow={npGridMode && (npGridPlacement === "bar" || (npGridPlacement === "full" && npGridVertical === "bottom"))} class:np-reveal={npRevealed} class:phone-art-full={phone && immersedNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:np-bar-away={npBarAway} class:phone-more={phone && phoneMoreOpen} class:server-offline={serverUnreachable} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - MAIN_PANE_KEEP_WIDTH}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
+<div class:light={appearanceLight} data-theme={printTheme.preset} data-interface-font={interfaceFont === "theme" ? undefined : interfaceFont} data-section-colors={sectionColors === "line" ? undefined : sectionColors} style:--rave-paper={ravePaper ? ravePaperColor(ravePaper) : null} data-print-palette={printPalette} data-print-corners={printPalette ? printTheme.corners : null} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-small={phone && (isSmallPhone() || phoneNowPlaying && isShortPhone())} class:tabs-away={tabsAway} class:phone-np={phoneNowPlaying} class:np-idle={npControlsHidden} class:np-immersed={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} style:--np-idle-shift={npIdleLayout ? `${npIdleLayout.shift}px` : null} class:np-open={showFullNowPlaying} class:np-gridbar={npGridMode} class:np-across={npGridMode && npGridPlacement === "across"} class:np-side={npGridMode && !npNoLyrics && sideBySideActive(npSideLyrics, phone, screenWidth)} class:np-gbar={npGridMode && npGridPlacement === "bar"} class:np-gvtop={npGridMode && npGridPlacement === "full" && npGridVertical === "top"} class:np-gflow={npGridMode && (npGridPlacement === "bar" || (npGridPlacement === "full" && npGridVertical === "bottom"))} class:np-reveal={npRevealed} class:phone-art-full={phone && immersedNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:np-bar-away={npBarAway} class:phone-more={phone && phoneMoreOpen} class:server-offline={serverUnreachable} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - MAIN_PANE_KEEP_WIDTH}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
   {#if remoteParty && webDevice.ended}
     <section class="party-ended">
       <h1 role="status" data-testid="guest-ended">{webDevice.ended}</h1>
@@ -15554,7 +15560,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {:else}
           <ArtworkGestureSettings />
         {/if}
-        <AppearanceSettings {hostTools} theme={settings.theme ?? "system"} {printTheme} onPrintTheme={setPrintTheme} {interfaceFont} onInterfaceFont={setInterfaceFont} desktopSidebar={phone ? undefined : { hidden: sidebarHidden, setHidden: hidden => void setSidebarHidden(hidden, "settings") }} display={fullscreenAction} onTheme={value => {
+        <AppearanceSettings {hostTools} theme={settings.theme ?? "system"} {printTheme} onPrintTheme={setPrintTheme} {interfaceFont} onInterfaceFont={setInterfaceFont} {sectionColors} onSectionColors={setSectionColors} desktopSidebar={phone ? undefined : { hidden: sidebarHidden, setHidden: hidden => void setSidebarHidden(hidden, "settings") }} display={fullscreenAction} onTheme={value => {
           settings.theme = value as Settings["theme"];
           if (hostTools) void saveSettingsFields(["theme"], "Appearance saved.");
         }}>

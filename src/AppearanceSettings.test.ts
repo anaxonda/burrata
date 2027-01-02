@@ -160,3 +160,15 @@ it.each([[true, 1024], [false, 320]] as const)("uses one local preset choice (ho
     window.innerWidth = previousWidth;
   }
 });
+
+it("offers Section colors only where the theme has them", async () => {
+  for (const [preset, offered] of [[undefined, true], ["okabe-ito", true], ["rave", false], ["monochrome-dark", false]] as const) {
+    const target = document.createElement("div");
+    document.body.append(target);
+    const instance = mount(AppearanceSettings, { target, props: { theme: "dark", hostTools: true, onTheme: () => {}, printTheme: { ...DEFAULT_PRINT_THEME, preset }, onPrintTheme: () => {}, onSectionColors: () => {} } });
+    await tick();
+    expect(Boolean(target.querySelector("#appearance-section-colors")), String(preset)).toBe(offered);
+    unmount(instance);
+    target.remove();
+  }
+});
