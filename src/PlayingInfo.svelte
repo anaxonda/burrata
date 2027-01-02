@@ -699,7 +699,8 @@ import { playingSourceNote } from "./lib/playing-source";
       {/if}
       {#if views !== null}<div><dt>Views</dt><dd>{formatCount(views)}</dd></div>{/if}
       {#if plays !== null}<div><dt>Source plays</dt><dd>{formatCount(plays)}</dd></div>{/if}
-      {#if catalogProvider && catalogProvider !== "catalog"}
+      <!-- A song known only by name has no catalog to name as its origin. -->
+      {#if catalogProvider && catalogProvider !== "catalog" && catalogProvider !== "radio_song"}
         <div><dt>Metadata source</dt><dd>
           {#if metadataPage}
             <a href={metadataPage.url} target="_blank" rel="noopener noreferrer" onclick={event => void openSource(event, metadataPage!.url, true)}>{providerLabel(catalogProvider)} ↗︎</a>

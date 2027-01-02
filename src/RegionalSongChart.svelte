@@ -1,37 +1,31 @@
 <script lang="ts">
+  /** The rows of a country's song chart. The page owns the controls: country, order and the chart's information. */
   import { getContext, onDestroy, untrack } from "svelte";
-  import InfoPopover from "./InfoPopover.svelte";
   import PageError from "./PageError.svelte";
   import TrackList from "./TrackList.svelte";
   import { autoPage } from "./lib/auto-page";
   import { CHART_TRACK_ACTIONS, type ChartTrackActions } from "./lib/chart-track-actions";
-  import {
-    applyChartFilter, chartFilterState, chartRankText, chartSongTrack, chartSourceUrl, hasRegionalChart, isRegionalChart,
-    regionalChartCountries, sortRegionalChart,
-  } from "./lib/regional-song-chart";
-  import { CHART_PAGE_SIZE, type RegionalChart, type RegionalChartEntry, type RegionalChartSort, type RegionalChartState } from "./lib/regional-song-chart-types";
+  import { chartRankText, chartSongTrack, hasRegionalChart, isRegionalChart, sortRegionalChart } from "./lib/regional-song-chart";
+  import { CHART_PAGE_SIZE, type RegionalChart, type RegionalChartState } from "./lib/regional-song-chart-types";
   import { territoryLabel } from "./lib/territory-label";
 
-  let { call, selectedCountries, state: chart = $bindable(), externalFilters = false }: {
+  let { call, selectedCountries, state: chart = $bindable() }: {
     call: <T>(command: string, args: Record<string, unknown>) => Promise<T>;
     selectedCountries: readonly string[];
     state: RegionalChartState;
-    /** The page offers country and order in its filter window (`chartFilterSpec`). */
-    externalFilters?: boolean;
-    /** No longer used: a row plays, and its menu searches. */
-    onOpenSong?: (row: RegionalChartEntry) => void;
   } = $props();
 
   const readActions = getContext<(() => ChartTrackActions) | undefined>(CHART_TRACK_ACTIONS);
   const actions = $derived(readActions?.() ?? {});
 
-  // The page's countries, when it has some, are the choice: it shows the control for them.
+  // A changed choice of countries on the page moves the chart; a country picked since then stays.
   $effect(() => {
-    const chosen = selectedCountries;
+    const chosen = selectedCountries, from = chosen.join();
     untrack(() => {
-      if (!chosen.length || chosen.includes(chart.countryCode) && hasRegionalChart(chart.countryCode)) return;
-      const countryCode = chosen.find(hasRegionalChart) ?? "";
-      if (countryCode !== chart.countryCode) chart = { ...chart, countryCode, result: null, failed: false, evicted: false, visible: CHART_PAGE_SIZE };
+      if (!from || chart.from === from) return;
+      const countryCode = chosen.includes(chart.countryCode) && hasRegionalChart(chart.countryCode) ? chart.countryCode : chosen.find(hasRegionalChart) ?? "";
+      chart = countryCode === chart.countryCode ? { ...chart, from }
+        : { ...chart, from, countryCode, result: null, failed: false, visible: CHART_PAGE_SIZE };
     });
   });
 
@@ -40,30 +34,25 @@
   const busy = $derived(loading !== "" && loading === chart.countryCode);
   const result = $derived(chart.result);
   const country = $derived(territoryLabel(chart.countryCode));
-  const countryUrl = $derived(result ? chartSourceUrl(result.countryUrl, result.countryCode) : undefined);
-  const worldUrl = $derived(result ? chartSourceUrl(result.worldUrl, "world") : undefined);
   const rows = $derived(result ? sortRegionalChart(result.entries, chart.sort) : []);
   // The whole chart in the shown order: what Play queues, also past the rows loaded so far.
   const tracks = $derived(result ? rows.map(row => chartSongTrack(row, result.countryCode)) : []);
   const shown = $derived(tracks.slice(0, chart.visible));
-  const coverage = $derived(result?.entries.reduce((counts, row) => {
-    counts[row.comparison]++;
-    return counts;
-  }, { matched: 0, unmatched: 0, ambiguous: 0 }));
+  // The list loads when it is shown, and again after it was dropped from memory.
+  $effect(() => {
+    const wanted = hasRegionalChart(chart.countryCode) && !chart.result && !chart.failed;
+    untrack(() => { if (wanted) void load(); });
+  });
   onDestroy(() => { sequence++; });
 
-  function choose(change: { country?: string; sort?: string }) {
-    const current = chartFilterState(chart);
-    chart = applyChartFilter(chart, { ...current, sort: change.sort ?? current.sort, extras: { country: change.country ?? chart.countryCode } });
-  }
   const more = () => { chart = { ...chart, visible: chart.visible + CHART_PAGE_SIZE }; };
 
-  async function compare() {
+  async function load() {
     const { countryCode } = chart;
-    if (!hasRegionalChart(countryCode) || busy) return;
+    if (!hasRegionalChart(countryCode) || loading === countryCode) return;
     const request = ++sequence;
-    chart = { ...chart, failed: false, evicted: false };
     loading = countryCode;
+    chart = { ...chart, failed: false, evicted: false };
     const current = () => request === sequence && chart.countryCode === countryCode;
     try {
       const data = await call<RegionalChart>("get_regional_song_chart", { countryCode });
@@ -79,56 +68,14 @@
 </script>
 
 <div class="song-chart">
-  {#if !result}
-  <form onsubmit={event => { event.preventDefault(); void compare(); }}>
-    {#if selectedCountries.length}
-      {#if !chart.countryCode}<p>Shazam has no chart for this country.</p>{/if}
-    {:else if !externalFilters}
-      <label>Chart country
-        <select value={chart.countryCode} onchange={event => choose({ country: event.currentTarget.value })}>
-          <option value="">Choose a country</option>
-          {#each regionalChartCountries as option (option.code)}<option value={option.code}>{option.label}</option>{/each}
-        </select>
-      </label>
-    {:else if !chart.countryCode}<p>Choose a country in Filters.</p>
-    {/if}
-    {#if !externalFilters || chart.countryCode}<button type="submit" class="primary" disabled={!chart.countryCode || busy}>Compare with world</button>{/if}
-  </form>
+  {#if selectedCountries.length && !chart.countryCode}<p>Shazam has no chart for this country.</p>
+  {:else if !chart.countryCode}<p>Choose a country.</p>
   {/if}
-  {#if busy}<p role="status">Comparing Shazam charts for {country}…</p>{/if}
+  {#if busy}<p role="status">Loading the chart for {country}…</p>{/if}
   {#if chart.failed}
-    <PageError message="Could not compare complete Shazam charts from the same week." onRetry={() => void compare()} />
-  {:else if chart.evicted}
-    <p>Previous chart results were cleared from memory. Compare again to reload them.</p>
+    <PageError message="Could not load the Shazam chart." onRetry={() => void load()} />
   {/if}
-  {#if result && coverage}
-    <div class="chart-header">
-      <h2 class="sr-only">{country} and worldwide · Shazam Top 200</h2>
-      <p>Shazam · to <time datetime={result.asOf}>{result.asOf}</time></p>
-      {#if !selectedCountries.length && !externalFilters}
-        <select aria-label="Chart country" value={chart.countryCode} onchange={event => choose({ country: event.currentTarget.value })}>
-          {#each regionalChartCountries as option (option.code)}<option value={option.code}>{option.label}</option>{/each}
-        </select>
-      {/if}
-      {#if !externalFilters}
-          <select aria-label="Chart order" value={chart.sort} onchange={event => choose({ sort: event.currentTarget.value as RegionalChartSort })}>
-            <option value="country">Country rank</option>
-            <option value="higher">Higher locally</option>
-            <option value="unmatched">No exact match</option>
-          </select>
-      {/if}
-      <InfoPopover label="How ranks compare">
-        <p>{result.entries.length} rank positions in each chart. {coverage.matched} exact matches · {coverage.unmatched} without an exact match · {coverage.ambiguous} ambiguous.</p>
-        <p>Matches use the artist and full title for the same week. A missing or ambiguous match has no verified worldwide rank.</p>
-        <p>Higher locally sorts by the gap in chart positions. Shazam counts song identifications, so these ranks cannot tell us the share of listeners in a country.</p>
-        {#if countryUrl || worldUrl}
-          <div class="sources" aria-label="Original charts" role="group">
-            {#if countryUrl}<a href={countryUrl} target="_blank" rel="noopener noreferrer">{country} chart ↗</a>{/if}
-            {#if worldUrl}<a href={worldUrl} target="_blank" rel="noopener noreferrer">Worldwide chart ↗</a>{/if}
-          </div>
-        {/if}
-      </InfoPopover>
-    </div>
+  {#if result}
     {#if rows.length}
       <TrackList presentation="playlist" listLabel="Chart songs" tracks={shown}
         selectionContext={`regional-chart:${result.countryCode}:${chart.sort}`} selectionTracks={tracks}
@@ -150,17 +97,13 @@
 
 <style>
   .song-chart { min-width: 0; }
-  form, .chart-header, .sources { display: flex; flex-wrap: wrap; align-items: end; gap: .6rem; margin: .5rem 0; }
-  .chart-header { align-items: center; flex-wrap: nowrap; gap: .45rem; }
-  .chart-header > p { flex: 1 1 auto; min-width: 0; margin: 0; }
-  .chart-header select { width: auto; max-width: 45%; min-width: 0; }
   p { font-size: .8rem; color: var(--muted); margin: .3rem 0; }
-  label { display: grid; width: fit-content; max-width: 100%; min-width: 0; gap: .2rem; margin: 0; }
-  :is(select, button) { min-width: 0; max-width: 100%; min-height: 34px; }
-  .sources a { color: var(--accent); }
-  :is(button, select, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  @media (max-width: 600px), (pointer: coarse) {
-    :is(select, form > button) { min-height: 44px; }
-    .sources a { min-height: 44px; line-height: 32px; }
-  }
+  button { min-width: 0; max-width: 100%; min-height: 34px; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  /* Charts keep the position on a phone too, in a narrow column before the cover. */
+  :global(.app-shell.phone) .song-chart :global(.track-list-viewport li .position-slot) { display: flex; flex: 0 0 22px; justify-content: flex-end; }
+  :global(.app-shell.phone) .song-chart :global(.track-list-viewport li .position-slot .track-position) { display: block; flex: 0 0 auto; max-width: 24px; margin: 0; font-size: 12px; }
+  /* The worldwide rank gives way before the artist does. */
+  .song-chart :global(.shared-track-list li .track-copy .track-subtitle > :is(.row-artist, .artist-link, .credits)) { flex: 0 0 auto; max-width: 100%; }
+  .song-chart :global(.shared-track-list li .track-copy .track-subtitle > .row-meta-tail.row-meta-tail) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 </style>

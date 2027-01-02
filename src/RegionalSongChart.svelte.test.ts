@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import RegionalSongChart from "./RegionalSongChart.svelte";
 import { CHART_TRACK_ACTIONS } from "./lib/chart-track-actions";
-import { applyChartFilter, chartFilterState, chartSongTrack } from "./lib/regional-song-chart";
+import { applyChartFilter, chartFilterState, chartRankText, chartSongTrack } from "./lib/regional-song-chart";
 import { initialRegionalChart, type RegionalChart } from "./lib/regional-song-chart-types";
 
 const chart: RegionalChart = {
@@ -33,8 +33,8 @@ it("shows the chart as songs that play, with the chart as the queue and the worl
   const onPlay = vi.fn(), onFavorite = vi.fn();
   show({}, { onPlay, onFavorite });
   await settle();
-  expect(document.body.textContent).toContain("World #12 · +11 places");
-  expect(document.body.textContent).toContain("No world match");
+  expect(document.body.textContent).toContain("#12 worldwide");
+  expect(document.body.textContent).not.toMatch(/No world match|places/);
   expect(document.body.textContent).not.toContain("Fixture 26");
   document.querySelector<HTMLButtonElement>('[aria-label="Play Fixture 3"]')!.click();
   await settle();
@@ -46,14 +46,12 @@ it("shows the chart as songs that play, with the chart as the queue and the worl
   expect(onFavorite.mock.calls[0]![0].id).toBe(chartSongTrack(chart.entries[0]!, "CL").id);
 });
 
-it("leaves country and order to the page's filter window when asked to", async () => {
-  show({ externalFilters: true });
-  await settle();
-  expect(document.querySelector("select")).toBeNull();
+it("changes order and country through the filter values, and Reset keeps the country", () => {
   const state = { ...initialRegionalChart(), countryCode: "CL", result: chart, visible: 75 };
   const filters = chartFilterState(state);
   expect(applyChartFilter(state, { ...filters, sort: "higher" })).toMatchObject({ sort: "higher", visible: 25, result: chart });
   expect(applyChartFilter(state, { ...filters, extras: { country: "AR" } })).toMatchObject({ countryCode: "AR", result: null });
+  expect(applyChartFilter(state, { ...filters, extras: { country: "" } })).toBe(state);
   expect(applyChartFilter(state, filters)).toBe(state);
 });
 
@@ -63,15 +61,30 @@ it("names a chart song as a radio observation of it would", () => {
   expect(track.id).toBe(chartSongTrack({ artist: "fixture artist", title: "SONG" }, "AR").id);
 });
 
-it("takes the country from the page when it has one, without a chooser of its own", async () => {
-  const props = $state({ call: vi.fn(), selectedCountries: ["AR"] as string[], state: { ...initialRegionalChart(), countryCode: "CL", result: chart } });
+it("loads the list when shown, follows the page's countries and keeps a country picked since", async () => {
+  const props = $state({ call: vi.fn(async (_command: string, args: { countryCode: string }) => ({ ...chart, countryCode: args.countryCode })), selectedCountries: ["AR"] as string[], state: { ...initialRegionalChart(), countryCode: "CL", result: chart as RegionalChart | null } });
   app = mount(RegionalSongChart, { target: document.body, props: props as never });
   await settle();
-  expect(document.querySelector('[aria-label="Chart country"], select option[value="AR"]')).toBeNull();
-  expect(document.body.textContent).not.toContain("Fixture 3");
+  expect(props.call).toHaveBeenCalledExactlyOnceWith("get_regional_song_chart", { countryCode: "AR" });
+  expect(document.body.querySelector("select, form")).toBeNull();
+  props.state = { ...props.state, countryCode: "FI", result: null };
+  await settle();
+  expect(props.state.countryCode).toBe("FI");
   props.selectedCountries = ["CL"];
   await settle();
-  document.querySelector<HTMLFormElement>(".song-chart form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  expect(props.state.countryCode).toBe("CL");
+  expect(props.call.mock.calls.map(call => call[1].countryCode)).toEqual(["AR", "FI", "CL"]);
+});
+
+it("shows no worldwide part for a song without a rank there, and offers Retry when the list fails", async () => {
+  expect(chartRankText(chart.entries[0]!)).toBe("#12 worldwide");
+  expect(chartRankText(chart.entries[1]!)).toBeNull();
+  const call = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(chart);
+  show({ call, state: { ...initialRegionalChart(), countryCode: "CL" } });
   await settle();
-  expect(props.call).toHaveBeenCalledWith("get_regional_song_chart", { countryCode: "CL" });
+  expect(call).toHaveBeenCalledTimes(1);
+  [...document.querySelectorAll("button")].find(button => button.textContent?.trim() === "Retry")!.click();
+  await settle();
+  expect(document.body.textContent).toContain("Fixture 2");
+  expect(call).toHaveBeenCalledTimes(2);
 });

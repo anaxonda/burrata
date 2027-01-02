@@ -83,10 +83,11 @@ export function chartFilterState(chart: RegionalChartState): ListFilterState {
 
 /** Another country starts over; another order starts at the top of the same chart. */
 export function applyChartFilter(chart: RegionalChartState, next: ListFilterState): RegionalChartState {
-  const countryCode = next.extras.country ?? "";
+  // Reset in the window keeps the country: a chart needs one.
+  const countryCode = next.extras.country || chart.countryCode;
   const sort = (next.sort || "country") as RegionalChartSort;
-  if (countryCode !== chart.countryCode && (!countryCode || hasRegionalChart(countryCode))) {
-    return { countryCode, result: null, sort, visible: CHART_PAGE_SIZE };
+  if (countryCode !== chart.countryCode && hasRegionalChart(countryCode)) {
+    return { countryCode, result: null, sort, visible: CHART_PAGE_SIZE, from: chart.from };
   }
   return sort === chart.sort ? chart : { ...chart, sort, visible: CHART_PAGE_SIZE };
 }
@@ -102,9 +103,7 @@ export function chartSongTrack(row: Pick<RegionalChartEntry, "artist" | "title">
   });
 }
 
-export function chartRankText(row: RegionalChartEntry): string {
-  const gap = regionalRankGap(row);
-  if (gap === null) return row.comparison === "ambiguous" ? "World match unclear" : "No world match";
-  const signed = gap > 0 ? `+${gap}` : gap < 0 ? `−${Math.abs(gap)}` : "0";
-  return `World #${row.worldRank} · ${signed} ${Math.abs(gap) === 1 ? "place" : "places"}`;
+/** The worldwide part of a row's second line; nothing when there is no rank to show. */
+export function chartRankText(row: RegionalChartEntry): string | null {
+  return row.comparison === "matched" && row.worldRank !== null ? `#${row.worldRank} worldwide` : null;
 }

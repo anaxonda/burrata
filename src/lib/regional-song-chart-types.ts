@@ -24,6 +24,8 @@ export interface RegionalChartState {
   visible: number;
   failed?: boolean;
   evicted?: boolean;
+  /** The page's countries this country was last taken from. */
+  from?: string;
 }
 
 export const CHART_PAGE_SIZE = 25;
