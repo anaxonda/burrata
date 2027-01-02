@@ -4,7 +4,7 @@
   import { escapeLayer } from "./lib/dismiss";
   import { closeWhenHidden, openModal, openOverPage } from "./lib/modal-stack";
   import { keepFromLabel } from "./lib/keep-from-label";
-  import { onMount, type Snippet } from "svelte";
+  import { onMount, untrack, type Snippet } from "svelte";
   import { positionContextMenu, type MenuAnchorRect } from "./lib/menu-geometry";
 
   let { label, title, subtitle, closeLabel = "Close actions", anchor = null, anchorRect = null, anchorAlign = "end", playerHeight = 90, role = "dialog", class: className = "", children, badge, page = false, dismissOnScroll = true, onClose }: {
@@ -15,13 +15,17 @@
     role?: "dialog" | "menu"; class?: string; children: Snippet; badge?: Snippet; /** The page behind stays in reach, as while text is selected in it. Fixed when it opens. */ page?: boolean; onClose: () => void;
   } = $props();
   let dialog: HTMLDialogElement;
+  // A menu opened by keyboard comes with the point 0,0: it opens at the button that was pressed instead.
+  const opener = typeof document !== "undefined" && document.activeElement !== document.body ? document.activeElement : null;
+  const openerRect = untrack(() => anchor && !anchor.x && !anchor.y ? opener?.getBoundingClientRect() ?? null : null);
   let viewportWidth = $state(1024), viewportHeight = $state(768);
   let menuWidth = $state(320), menuHeight = $state(240);
   const anchored = $derived(Boolean(anchor || anchorRect));
   const position = $derived.by(() => {
     const width = Math.min(menuWidth || 320, Math.max(0, viewportWidth - 16));
     const height = menuHeight || 240;
-    if (anchorRect) return positionContextMenu(anchorRect, { width, height }, { width: viewportWidth, height: viewportHeight }, playerHeight, 8, anchorAlign);
+    const rect = anchorRect ?? openerRect;
+    if (rect) return positionContextMenu(rect, { width, height }, { width: viewportWidth, height: viewportHeight }, playerHeight, 8, anchorAlign);
     const bottom = Math.max(8, viewportHeight - Math.max(0, playerHeight) - 8);
     return { left: Math.max(8, Math.min(anchor?.x ?? 8, viewportWidth - width - 8)), top: Math.max(8, Math.min(anchor?.y ?? 8, bottom - height)), maxHeight: Math.max(0, bottom - 8) };
   });

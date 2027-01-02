@@ -450,7 +450,11 @@ fn leave_out_concert_songs(a: &mut Value) -> Result<usize, CommandError> {
         return Ok(0);
     };
     let asked = rows.len();
-    rows.retain(|row| row["provider"] != burrata_providers::relisten::PROVIDER);
+    rows.retain(|row| {
+        !row["provider"]
+            .as_str()
+            .is_some_and(burrata_providers::relisten::download::own_source)
+    });
     let left_out = asked - rows.len();
     if left_out > 0 && rows.is_empty() {
         return Err(CommandError::new(
@@ -668,7 +672,7 @@ pub(super) fn call<'a>(
                 // A concert song has one source, its own tape: nothing is searched.
                 if a.get("trackId").is_some() || a.get("track").is_some() {
                     let track = crate::tracks::track_arg(&ctx.store, &a)?;
-                    if track.provider == burrata_providers::relisten::PROVIDER {
+                    if burrata_providers::relisten::download::own_source(&track.provider) {
                         let own = burrata_providers::relisten::download::candidate(&track);
                         return Ok(json!({"items": [candidate_row(1, &own, None)]}));
                     }
@@ -836,7 +840,7 @@ pub(super) fn call<'a>(
                     ));
                 };
                 // A concert song has one source, its own tape.
-                let concert = track.provider == burrata_providers::relisten::PROVIDER;
+                let concert = burrata_providers::relisten::download::own_source(&track.provider);
                 let explicit = if concert {
                     if explicit
                         .as_ref()

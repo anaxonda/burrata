@@ -106,7 +106,16 @@
             <button type="button" class="fp-chip" aria-pressed={chosen.some(value => value.toLowerCase() === choice.id.toLowerCase())} onclick={() => choose(extra, choice.id)}>{choice.label}</button>
           {/each}
         </div>
-        {#if !short}
+        {#if !short && extra.multi.search}
+          {@const wanted = (typedValues[extra.id] ?? "").trim().toLocaleLowerCase()}
+          <input type="search" class="fp-input" autocomplete="off" placeholder={extra.placeholder ?? "Find…"} aria-label={`Find ${(extra.ariaLabel ?? extra.label).toLocaleLowerCase()}`} value={typedValues[extra.id] ?? ""}
+            oninput={event => { typedValues = { ...typedValues, [extra.id]: event.currentTarget.value }; }} />
+          <div class="fp-chips">
+            {#each extra.choices.filter(choice => !chosen.includes(choice.id) && choice.label.toLocaleLowerCase().includes(wanted)).slice(0, 12) as choice (choice.id)}
+              <button type="button" class="fp-chip" aria-pressed="false" onclick={() => { choose(extra, choice.id); typedValues = { ...typedValues, [extra.id]: "" }; }}>{choice.label}</button>
+            {/each}
+          </div>
+        {:else if !short}
           {@const find = (findValues[extra.id] ?? "").trim().toLocaleLowerCase()}
           {#if extra.multi.dropdown && extra.choices.length > 24}
             <input type="search" class="fp-input" autocomplete="off" placeholder={`Find ${extra.label.toLocaleLowerCase()}…`} aria-label={`Find ${extra.label.toLocaleLowerCase()}`} value={findValues[extra.id] ?? ""}
@@ -155,8 +164,10 @@
           </button>
         {/each}
       </div>
-      <button type="button" class="fp-dir" aria-label={filter.dir === "asc" ? "Ascending" : "Descending"} aria-pressed={filter.dir === "desc"}
-        onclick={() => set({ ...filter, dir: filter.dir === "asc" ? "desc" : "asc" })}>{filter.dir === "asc" ? "Ascending ↑" : "Descending ↓"}</button>
+      {#if !spec.sorts.find(option => option.id === filter.sort)?.fixed}
+        <button type="button" class="fp-dir" aria-label={filter.dir === "asc" ? "Ascending" : "Descending"} aria-pressed={filter.dir === "desc"}
+          onclick={() => set({ ...filter, dir: filter.dir === "asc" ? "desc" : "asc" })}>{filter.dir === "asc" ? "Ascending ↑" : "Descending ↓"}</button>
+      {/if}
     </section>
   {/if}
 

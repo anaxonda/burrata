@@ -88,18 +88,27 @@
 
   const DEFAULT_SOURCES: Source[] = [
     { id: "library", name: "My library" }, { id: "musicbrainz", name: "MusicBrainz" }, { id: "discogs", name: "Discogs" }, { id: "monochrome", name: "Monochrome", kinds: ["track", "artist", "album"] },
-    { id: "deezer", name: "Deezer", kinds: ["track"] }, { id: "itunes", name: "iTunes Search", kinds: ["track"] },
+    { id: "deezer", name: "Deezer", kinds: ["track"] }, { id: "itunes", name: "iTunes Search", kinds: ["track"] }, { id: "archive78", name: "78 rpm records", kinds: ["track"] },
     { id: "youtube", name: "YouTube" }, { id: "youtube-music", name: "YouTube Music", kinds: ["track", "artist", "album"] }, { id: "soundcloud", name: "SoundCloud" }, { id: "soulseek", name: "Soulseek" }, { id: "bandcamp", name: "Bandcamp", kinds: ["track", "artist", "album"] },
   ];
-  const ONLINE_SOURCE_IDS = ["spotify", "musicbrainz", "discogs", "deezer", "itunes", "youtube", "youtube-music", "soundcloud", "soulseek", "monochrome", "bandcamp"];
+  const ONLINE_SOURCE_IDS = ["spotify", "musicbrainz", "discogs", "deezer", "itunes", "youtube", "youtube-music", "soundcloud", "soulseek", "monochrome", "bandcamp", "archive78"];
+  // Old 78 rpm records come after every other source and, in All, as a few rows
+  // that never hold anything up or report a failure there.
+  const RECORDS_SOURCE = "archive78";
+  const RECORDS_IN_ALL = 5;
+  const RECORDS_ALL_DEADLINE_MS = 2500;
+  /** The search whose records All cut short: a last row then opens the source itself. */
+  let recordsCut = $state("");
   const PREF_KEY = "burrata.discovery.search-scope.v2";
   const OLD_PREF_KEY = "burrata.discovery.sources.v1";
-  const CONTINUE_PREF_KEY = "burrata.discovery.continue-search.v1";
+  // "Play the rest of the results", on unless turned off; written only when the person flips it.
+  const PLAY_REST_PREF_KEY = "burrata.discovery.play-rest.v1";
+  // The older switch "Automatically queue newly loaded results" was only stored when someone flipped it: its "off" stays off.
   const AUTO_QUEUE_PREF_KEY = "burrata.discovery.auto-queue-search-results.v1";
   const kinds = MUSIC_DISCOVERY_TYPES;
   let {
     query: initialQuery = "", navigationSnapshotKey = null, initialSources, availableSources, sourceCapabilities = {}, searchSource, enrichSource, enrichTrack, searchPreset, startupReadStorage,
-    onRemoteResult = () => {}, onAddRemotePlaylist, onOpenBandcampPlaylist, onOpenSpotifyLink, onOpenYoutubePlaylist, onPlaylistTracks, onQueueTracks, onDownloadTracks, onArtist = () => {}, loadArtistProfile, searchArtists, artistLinks, matchingCollections, onOpenConcertCollection, federatedArtistSuggestions, searchSuggestionsEnabled = true, onArtistTrack = () => {}, onAlbum = () => {}, onSearchAlbumYouTube, onDownloadAlbum, onSearchAlbumSoulseek, onTrackAlbum, onQueryChange = () => {}, onPlay = () => {}, onDownload = () => {}, onFavorite, onNext, onQueue, onContext,
+    onRemoteResult = () => {}, onAddRemotePlaylist, onOpenBandcampPlaylist, onOpenSpotifyLink, onOpenYoutubePlaylist, onPlaylistTracks, onContinueQueue, onQueueTracks, onDownloadTracks, onArtist = () => {}, loadArtistProfile, searchArtists, artistLinks, matchingCollections, onOpenConcertCollection, federatedArtistSuggestions, searchSuggestionsEnabled = true, onArtistTrack = () => {}, onAlbum = () => {}, onSearchAlbumYouTube, onDownloadAlbum, onSearchAlbumSoulseek, onTrackAlbum, onQueryChange = () => {}, onPlay = () => {}, onDownload = () => {}, onFavorite, onNext, onQueue, onContext,
     onPlayChapter = () => {}, onQueueChapter = () => {}, onDownloadChapter = () => {}, onInfoChapter = () => {}, onInspectedChapters,
     partyButton, discoveryDestinations = [], onOpenDiscovery, onNavigate, guest = false,
     hideLibrary = false,
@@ -121,6 +130,8 @@
     onAddRemotePlaylist?: (row: SearchRow, options: { signal: AbortSignal; onProgress: (message: string) => void }) => Promise<{ partial?: boolean; cancelled?: boolean } | void> | void;
     onPlaylistTracks?: (tracks: Track[]) => Promise<void> | void;
     onDownloadTracks?: (tracks: Track[]) => Promise<void> | void;
+    /** Later pages of a played search: they continue that list, they are not songs queued by hand. */
+    onContinueQueue?: (tracks: Track[]) => void;
     onQueueTracks?: (tracks: Track[], mode: "append" | "next") => void;
     onQueryChange?: (query: string) => void;
     discoveryDestinations?: readonly DiscoveryDestination[];
@@ -278,9 +289,7 @@
   let navigationRestorePending = $state(false);
   let lastPresetRequestId = 0;
   let presetRequestPending = $state(false);
-  let continueSearch = $state(false);
-  let continuePreferenceLoaded = $state(false);
-  let autoQueueSearchResults = $state(false);
+  let continueSearch = $state(true);
   let seenSearchRows = new Set<string>();
   let collectingSearch = $state(false);
   let collectionProgress = $state("");
@@ -353,10 +362,6 @@
   $effect(() => {
     if (!initialized) return;
     try { localStorage.setItem(PREF_KEY, JSON.stringify({ mode: searchMode, sourceId: sourceChoice, merged: mergeCatalogs, ...(configuredSourceMode(sourceChoice) ? { sourceIds: customSourceIds } : {}) })); } catch { /* storage can be unavailable in private contexts */ }
-  });
-  $effect(() => {
-    if (!continuePreferenceLoaded) return;
-    try { localStorage.setItem(CONTINUE_PREF_KEY, String(continueSearch)); } catch { /* storage can be unavailable */ }
   });
   $effect(() => {
     const preset = searchPreset;
@@ -572,11 +577,12 @@
     // Tapping the Search tab on a phone opens the keyboard straight away.
     if (phone && !initialQuery.trim()) void tick().then(() => searchInputElement?.focus({ preventScroll: true }));
     searchHistory = readSearchHistory(startupReadStorage ?? localStorage);
-    try { autoQueueSearchResults = (startupReadStorage ?? localStorage).getItem(AUTO_QUEUE_PREF_KEY) === "true"; } catch { autoQueueSearchResults = false; }
+    try {
+      const store = startupReadStorage ?? localStorage;
+      continueSearch = (store.getItem(PLAY_REST_PREF_KEY) ?? store.getItem(AUTO_QUEUE_PREF_KEY)) !== "false";
+    } catch { continueSearch = true; }
     if (navigationSnapshotKey) return; // App owns the awaited history restoration.
     navigationReady = true;
-    try { continueSearch = (startupReadStorage ?? localStorage).getItem(CONTINUE_PREF_KEY) === "true"; } catch { continueSearch = false; }
-    continuePreferenceLoaded = true;
     if (automationSearch?.requestId) return;
     if (!initialQuery.trim()) return;
     await tick();
@@ -585,7 +591,7 @@
 
   // Capture only on explicit route navigation, never on playback/scroll ticks.
   function searchNavigationSnapshot() {
-    return { controls:{text,submitted,kind,uploadedFilter,searchMode,sourceChoice,mergeCatalogs,customSourceIds:[...customSourceIds],collectedSort,collectedDirection,minimumDuration,maximumDuration,releaseFrom,releaseTo,downloadAvailability,resultFilter,groupBySource,continueSearch,autoQueueSearchResults},
+    return { controls:{text,submitted,kind,uploadedFilter,searchMode,sourceChoice,mergeCatalogs,customSourceIds:[...customSourceIds],collectedSort,collectedDirection,minimumDuration,maximumDuration,releaseFrom,releaseTo,downloadAvailability,resultFilter,groupBySource,continueSearch},
       rowsBySource:{...rowsBySource},overflowRows:{...overflowRows},cursors:{...cursors},
       seenSearchRows:[...seenSearchRows],
       consumed:Object.fromEntries(Object.entries(consumedPageCursors).map(([id,values])=>[id,[...values]])),
@@ -642,18 +648,17 @@
       const ids=[...new Set([...Object.keys(saved.rowsBySource),...Object.keys(saved.overflowRows),...Object.keys(saved.cursors)])];
       const scopes=await searchNavigationScopes(call,ids);
       if(!current())return;
-      ({text,submitted,searchMode,sourceChoice,collectedSort,collectedDirection,minimumDuration,maximumDuration,continueSearch}=saved.controls);
+      ({text,submitted,searchMode,sourceChoice,collectedSort,collectedDirection,minimumDuration,maximumDuration}=saved.controls);
       ({ releaseFrom = "", releaseTo = "" } = saved.controls);
       kind = currentKind(saved.controls.kind);
       uploadedFilter = saved.controls.uploadedFilter ?? "any";
       mergeCatalogs = saved.controls.mergeCatalogs ?? true;
       if (sourceChoice === "merged") sourceChoice = "custom";
-      autoQueueSearchResults = saved.controls.autoQueueSearchResults ?? false;
       downloadAvailability = saved.controls.downloadAvailability ?? "all";
       resultFilter = saved.controls.resultFilter ?? "";
       groupBySource = saved.controls.groupBySource ?? false;
       customSourceIds = validConfiguredSources(saved.controls.customSourceIds);
-      lastQueryProp=initialQuery;continuePreferenceLoaded=true;
+      lastQueryProp=initialQuery;
       //Only a really changed account invalidates rows. A stopped session or unknown scope keeps the public catalog rows.
       const invalid=new Set(ids.filter(id=>searchScopeChanged(saved.accountScopes[id],scopes[id])));
       const retained=<T,>(values:Record<string,T>)=>Object.fromEntries(Object.entries(values).filter(([id])=>!invalid.has(id)));
@@ -721,7 +726,8 @@
     const available = searchMode === "library"
       ? sources.filter(source => source.id === "library" && sourceEnabled(source.id))
       : (sourceChoice === "all" ? enabledOnlineSources : enabledOnlineSources.filter(source => configuredSourceMode(sourceChoice) ? customSourceIds.includes(source.id) : source.id === sourceChoice)).filter(source => sourceSupports(source.id));
-    return [...available].sort((left, right) => Number(left.id === "musicbrainz") - Number(right.id === "musicbrainz"));
+    const place = (id: string) => id === RECORDS_SOURCE ? 2 : Number(id === "musicbrainz");
+    return [...available].sort((left, right) => place(left.id) - place(right.id));
   });
   function activeSourceIds() {
     if (searchMode === "library") return sourceEnabled("library") ? ["library"] : [];
@@ -1004,28 +1010,37 @@
       .finally(() => { dateBusy = false; });
   });
 
+  // The queue a played result started: later pages of the same search go to its end while it still plays.
+  let restRequest = -1;
+  let restIds = new Set<string>();
+  let restSongs = new Map<string, { length: number; sourceId: string }[]>();
+  /** False when the queue already holds this recording from another source. One source's own repeats stay. */
+  function takeRest(track: Track, sourceId: string): boolean {
+    const key = `${foldedArtistName(track.artist)}\n${foldedArtistName(track.title)}`;
+    const length = Number(track.durationSeconds) || 0;
+    const held = restSongs.get(key);
+    if (held?.some(other => other.sourceId !== sourceId && (!other.length || !length || Math.abs(other.length - length) <= 3))) return false;
+    restSongs.set(key, [...(held ?? []), { length, sourceId }]);
+    restIds.add(track.id);
+    return true;
+  }
   function queueNewSearchRows(incoming: SearchRow[], request: number) {
-    if (!onQueueTracks || request !== generation || navigationDestroyed) return;
+    if (!onContinueQueue || request !== generation || navigationDestroyed) return;
+    const playing = playingTrack?.id ?? playingTrackId;
+    const appending = continueSearch && restRequest === request && (!playing || restIds.has(playing));
     const fresh: Track[] = [];
     for (const row of incoming) {
       if (!row.track || !matchesLoadedRelease(row) || upcomingOnlineResult(row.sourceId, row.track)) continue;
       const key = identity(row);
       if (seenSearchRows.has(key)) continue;
-      const group = mergedMode && autoQueueSearchResults ? mergedGroupByRow.get(key) : undefined;
-      const queuedGroup = group?.items.some(item => seenSearchRows.has(identity(item)));
       seenSearchRows.add(key);
-      if (autoQueueSearchResults && !queuedGroup) {
-        const chosen = group ? preferredPlaybackRow(group.items) : row;
-        if (chosen.track && matchesLoadedRelease(chosen) && !upcomingOnlineResult(chosen.sourceId, chosen.track)) {
-          fresh.push(trackWithSearchChapters(chosen.track, chosen));
-        }
-      }
+      if (appending && takeRest(row.track, row.sourceId)) fresh.push(trackWithSearchChapters(row.track, row));
     }
-    if (fresh.length) onQueueTracks(fresh, "append");
+    if (fresh.length) onContinueQueue(fresh);
   }
-  function setAutoQueueSearchResults(enabled: boolean) {
-    autoQueueSearchResults = enabled;
-    try { localStorage.setItem(AUTO_QUEUE_PREF_KEY, String(enabled)); } catch { /* preference remains active for this session */ }
+  function setContinueSearch(enabled: boolean) {
+    continueSearch = enabled;
+    try { localStorage.setItem(PLAY_REST_PREF_KEY, String(enabled)); } catch { /* preference remains active for this session */ }
   }
   // A source that never answers must not leave the whole search "Searching…" with a Cancel button for good.
   const SOURCE_DEADLINE_MS = 90_000;
@@ -1038,6 +1053,18 @@
       && activeSources.length === 1 && activeSources[0] === "youtube";
     const uploaded = uploadApplicable && sourceId === "youtube" ? uploadedRequestValue(uploadedFilter) : undefined;
     const policy = { ...(exactVideoUrl ? { exactVideoUrl } : {}), ...(uploaded ? { uploaded } : {}) };
+    if (sourceId === RECORDS_SOURCE && sourceChoice === "all") {
+      const args = { query, sourceIds: [sourceId], kinds: requestedKinds(), cursor: null, limit: RECORDS_IN_ALL };
+      const expired = new AbortController();
+      const asked = searchSource ? searchSource(args) : reads.read<SearchPage>("search_source", args, expired.signal);
+      return withDeadline(asked, RECORDS_ALL_DEADLINE_MS, SOURCE_TIMED_OUT, () => expired.abort()).then(
+        page => {
+          recordsCut = page.nextCursor || (page.results?.length ?? 0) > RECORDS_IN_ALL ? query : "";
+          return { ...page, results: page.results?.slice(0, RECORDS_IN_ALL), nextCursor: null, complete: true, warnings: [] };
+        },
+        () => ({ sourceId, results: [], complete: true }),
+      );
+    }
     if (searchSource) return withDeadline(searchSource({ query, sourceIds: [sourceId], kinds: requestedKinds(), cursor, limit, ...policy }), SOURCE_DEADLINE_MS, SOURCE_TIMED_OUT);
     const args = { query, sourceIds: [sourceId], kinds: requestedKinds(), cursor: cursor ?? null, limit, ...policy };
     // Soulseek creates a separately polled job; its dedicated cancellation command owns that lifecycle.
@@ -1335,8 +1362,7 @@
     if (searchControlRevision !== expectedRevision) return { status: "stale", revision: searchControlRevision };
     const appliedAtMs = Date.now();
     if (searchUiControlExpired(expiresAtMs, appliedAtMs)) return { status: "expired" };
-    continueSearch = enabled;
-    try { localStorage.setItem(CONTINUE_PREF_KEY, String(enabled)); } catch { /* preference remains active for this session */ }
+    setContinueSearch(enabled);
     await tick();
     syncSearchControlRevision();
     return { status: "complete", revision: searchControlRevision, enabled: continueSearch, appliedAtMs };
@@ -1758,7 +1784,9 @@
     const term = nominationName(submitted);
     const artistTerm = artistNameTokens(submitted);
     const exactArtistTerm = artistNameTokens(submitted, canonicalMatchingText);
-    const sourceOrder = new Map(activeSourceIds().map((id, index) => [id, index]));
+    const ordered = activeSourceIds();
+    // A transfer never outranks another source's match of the same relevance.
+    const sourceOrder = new Map(ordered.map((id, index) => [id, id === RECORDS_SOURCE ? ordered.length : index]));
     const sourcePositions = new Map(Object.values(rowsBySource).flatMap(rows =>
       rows.map((row, index) => [identity(row), index] as const)));
     const unranked = Number.MAX_SAFE_INTEGER;
@@ -1882,11 +1910,14 @@
   let holdPlaces = $state(false);
   const sections = $derived.by(() => {
     const places = rowPlaces, hold = holdPlaces;
+    // In All, records stay under the other sources' rows, whichever answered first.
+    const recordsLast = (rows: SearchRow[]) => sourceChoice !== "all" || effectiveSort !== "sourceOrder" ? rows
+      : [...rows.filter(row => row.sourceId !== RECORDS_SOURCE), ...rows.filter(row => row.sourceId === RECORDS_SOURCE)];
     if (mergedMode) return resultSections([{ id: "merged", name: "Merged catalogs", rows: rankedMergedRows }],
       { arrange: rows => rows[0]?.kind === "artist" ? artistGrouping.ordered
-        : keepPlaces(phone ? orderResults(rows, effectiveSort, effectiveDirection) : rows, places, hold, identity) });
+        : recordsLast(keepPlaces(phone ? orderResults(rows, effectiveSort, effectiveDirection) : rows, places, hold, identity)) });
     return resultSections(displayedSources.map(source => ({ ...source, rows: rowsBySource[source.id] ?? [] })),
-      { shown: matchesLoadedResult, field: effectiveSort, direction: effectiveDirection, bySource: groupedBySource, arrange: rows => keepPlaces(rows, places, hold, identity) });
+      { shown: matchesLoadedResult, field: effectiveSort, direction: effectiveDirection, bySource: groupedBySource, arrange: rows => recordsLast(keepPlaces(rows, places, hold, identity)) });
   });
   // Names that more than one shown artist row carries: a phone row then says which is which.
   const namesakes = $derived.by(() => {
@@ -2205,14 +2236,17 @@
     }
     const selection = playing.provenance as { userSelectedSource?: boolean } | null;
     if (!explicitSource && !selection?.userSelectedSource) playing = preferredLocalByTrack.get(track.id) ?? playing;
-    if (!continueSearch) { onPlay?.(playing); return; }
+    // A party guest adds one song to the party's queue.
+    if (!continueSearch || webDevice.party) { restRequest = -1; onPlay?.(playing); return; }
     let index = sourceId && row ? playableOccurrences.findIndex(item => item.sourceId === sourceId && item.row === row) : -1;
     if (index < 0 && row && mergedMode) { const group = mergedGroupByRow.get(identity(row)); index = playableOccurrences.findIndex(item => group?.items.includes(item.row)); }
     if (index < 0) index = playableOccurrences.findIndex(item => item.track === track);
-    let queue = playableOccurrences.map(item => trackWithSearchChapters(item.track, item.row));
-    if (index < 0) { queue = [playing, ...queue]; index = 0; }
-    else queue[index] = playing;
-    onPlay?.(playing, queue, index);
+    restRequest = generation;
+    restIds = new Set();
+    restSongs = new Map();
+    takeRest(playing, playableOccurrences[index]!.sourceId);
+    const queue = [playing, ...playableOccurrences.slice(index + 1).filter(item => takeRest(item.track, item.sourceId)).map(item => trackWithSearchChapters(item.track, item.row))];
+    onPlay?.(playing, queue, 0);
   }
   async function collectMoreSearchResults() {
     const request = ++collectionRequest;
@@ -2763,8 +2797,7 @@
   {/if}
   {#if navigationNotice}<p role="status" class="navigation-notice">{navigationNotice}</p>{/if}
   {#snippet searchMore()}
-    <SearchMoreMenu groups={searchMoreGroups} disabled={!trackControlsApplicable} queueRest={guest || webDevice.party ? undefined : continueSearch} onQueueRest={enabled => continueSearch = enabled}
-      autoQueue={onQueueTracks ? autoQueueSearchResults : undefined} onAutoQueue={setAutoQueueSearchResults} />
+    <SearchMoreMenu groups={searchMoreGroups} disabled={!trackControlsApplicable} queueRest={webDevice.party ? undefined : continueSearch} onQueueRest={setContinueSearch} />
   {/snippet}
   {#snippet sourceCoverage(inPhoneOptions: boolean)}
           {#if submitted && displayedSources.length}
@@ -2869,8 +2902,7 @@
     {#if searchMoreItems}
       <div class="phone-result-actions" role="group" aria-label="More result actions">
         {#each searchMoreGroups.flatMap(group => group.entries) as entry (entry.id)}<button type="button" disabled={entry.disabled} onclick={() => { closeSearchOptions(); void entry.run(); }}>{entry.label}</button>{/each}
-        {#if !guest && !webDevice.party}<label><span>Queue the rest of the results</span><input type="checkbox" aria-label="Play remaining loaded search results" checked={continueSearch} onchange={event => continueSearch = event.currentTarget.checked} /></label>{/if}
-        {#if onQueueTracks}<label><span>Automatically queue newly loaded results</span><input type="checkbox" aria-label="Automatically queue newly loaded search results" checked={autoQueueSearchResults} onchange={event => setAutoQueueSearchResults(event.currentTarget.checked)} /></label>{/if}
+        {#if !webDevice.party}<label><span>Play the rest of the results</span><input type="checkbox" aria-label="Play the rest of the results" checked={continueSearch} onchange={event => setContinueSearch(event.currentTarget.checked)} /></label>{/if}
       </div>
     {/if}
         {/if}
@@ -2936,7 +2968,7 @@
                 {#if bandcampAliasUrl(row)}<a href={bandcampAliasUrl(row)} target="_blank" rel="noreferrer">Open Bandcamp source ↗︎</a>{/if}
                 {#if track}
                   {#if onPlaylistTracks && searchSelectionMode}<label class="search-track-select"><input type="checkbox" aria-label={`Select ${track.title} for playlist`} checked={isSearchTrackSelected(row)} onchange={() => toggleSelectedSearchTrack(row)} />Select</label>{/if}
-                  <div class="compact-track"><TrackList queueOnly={guest} showNotes={!guest} {showProviderCounts} showLibraryStatus libraryMembership={searchLibraryMembership} showUpcomingAvailability={searchMode === "online" && row.sourceId === "youtube"} tracks={[track]} videoDescription={row.sourceId === "youtube" && row.kind === "video" ? boundedDescription((row.data as { description?: unknown } | null)?.description) : null} presentation="playlist" fixedRowHeight={searchTrackHeight} position={() => rows.slice(0, _index + 1).filter(item => item.track).length} listLabel={`${providerName} track result`} onPlay={guest || isUndownloadedSoulseek(track, row.sourceId) ? undefined : () => playSearchResult(track, row.sourceId, row)} onDownload={guest || !onDownload ? undefined : item => onDownload?.(playbackRow.track ?? item)} onFavorite={guest ? undefined : onFavorite} onNext={onNext ? (item) => onNext(queueSearchTrack(item, row)) : undefined} onQueue={onQueue ? (item) => onQueue(queueSearchTrack(item, row)) : undefined} onArtist={guest ? undefined : onArtistTrack} onAlbum={onTrackAlbum && !guest ? (item) => onTrackAlbum(item, searchMode === "library" && row.sourceId === "library") : undefined} onContext={onContext && !guest ? (item, event) => openResultActions(item, row, event) : undefined} onInfo={guest ? undefined : () => { expanded = { ...expanded, [identity(row)]: !expanded[identity(row)] }; }} meta={() => phone ? track.provider === "slskd" ? "Download to play" : null : [groupedBySource ? null : providerName, playbackRow.sourceId !== row.sourceId ? `Play from ${sourceName(playbackRow.sourceId)}` : track.provider === "slskd" ? "Download to play" : null, searchMode === "online" ? dateLabel : track.releaseDate].filter(Boolean).join(" · ")} metaTail={() => track.durationSeconds ? `${Math.floor(track.durationSeconds / 60)}:${String(Math.floor(track.durationSeconds % 60)).padStart(2, "0")}` : null} playingTrack={playbackDisplayTrack(playingTrack, playingTrackId, track, alternatives)} bufferingTrack={playbackDisplayTrack(bufferingTrack, bufferingTrackId, track, alternatives)} {playingTrackId} {bufferingTrackId} {paused} /></div>
+                  <div class="compact-track"><TrackList queueOnly={guest} showNotes={!guest} {showProviderCounts} showLibraryStatus libraryMembership={searchLibraryMembership} showUpcomingAvailability={searchMode === "online" && row.sourceId === "youtube"} tracks={[track]} videoDescription={row.sourceId === "youtube" && row.kind === "video" ? boundedDescription((row.data as { description?: unknown } | null)?.description) : null} presentation="playlist" fixedRowHeight={searchTrackHeight} position={() => rows.slice(0, _index + 1).filter(item => item.track).length} listLabel={`${providerName} track result`} onPlay={guest || isUndownloadedSoulseek(track, row.sourceId) ? undefined : () => playSearchResult(track, row.sourceId, row)} onDownload={guest || !onDownload ? undefined : item => onDownload?.(playbackRow.track ?? item)} onFavorite={guest ? undefined : onFavorite} onNext={onNext ? (item) => onNext(queueSearchTrack(item, row)) : undefined} onQueue={onQueue ? (item) => onQueue(queueSearchTrack(item, row)) : undefined} onArtist={guest ? undefined : onArtistTrack} onAlbum={onTrackAlbum && !guest ? (item) => onTrackAlbum(item, searchMode === "library" && row.sourceId === "library") : undefined} onContext={onContext && !guest ? (item, event) => openResultActions(item, row, event) : undefined} onInfo={guest ? undefined : () => { expanded = { ...expanded, [identity(row)]: !expanded[identity(row)] }; }} meta={() => phone ? track.provider === "slskd" ? "Download to play" : null : [groupedBySource ? null : providerName, playbackRow.sourceId !== row.sourceId ? `Play from ${sourceName(playbackRow.sourceId)}` : track.provider === "slskd" ? "Download to play" : null, searchMode === "online" ? dateLabel : track.releaseDate].filter(Boolean).join(" · ")} metaTail={() => track.durationSeconds ? `${Math.floor(track.durationSeconds / 60)}:${String(Math.floor(track.durationSeconds % 60)).padStart(2, "0")}` : phone && track.provider === RECORDS_SOURCE ? [track.album, track.releaseDate].filter(Boolean).join(" · ") : null} playingTrack={playbackDisplayTrack(playingTrack, playingTrackId, track, alternatives)} bufferingTrack={playbackDisplayTrack(bufferingTrack, bufferingTrackId, track, alternatives)} {playingTrackId} {bufferingTrackId} {paused} /></div>
                   {@const cachedChapterState = chapterState(row)}
                   {@const pendingRecordingCredits = row.sourceId === "musicbrainz" ? recordingCredits[track.providerId] : undefined}
                   {#if expanded[identity(row)]}<p class="result-details">{detailLines(track).join(" · ")}</p>
@@ -2994,13 +3026,13 @@
     </VirtualResults>
   {/snippet}
   {#if !phone || coverageNeedsAttention}{@render sourceCoverage(false)}{/if}
+  <!-- The start page lists the places; this only offers one for what was typed, as one ordinary first row. -->
+  {#if shortcut}
+    <ListRow class="intent" title={shortcut.label} onclick={() => onOpenDiscovery?.(shortcut.destination, shortcut.draft, shortcut.target)}>
+      {#snippet art()}<MenuIcon name={shortcut.destination === "radio" ? "radio" : shortcut.destination === "places" ? "place" : shortcut.destination === "concerts" ? "music" : "list"} />{/snippet}
+    </ListRow>
+  {/if}
   {#snippet extraRows()}
-    <!-- The start page lists the places; this only offers one for what was typed, as one ordinary row. -->
-    {#if shortcut}
-      <ListRow class="intent" title={shortcut.label} onclick={() => onOpenDiscovery?.(shortcut.destination, shortcut.draft, shortcut.target)}>
-        {#snippet art()}<MenuIcon name={shortcut.destination === "radio" ? "radio" : shortcut.destination === "places" ? "place" : shortcut.destination === "concerts" ? "music" : "list"} />{/snippet}
-      </ListRow>
-    {/if}
     {#each concertCollections as collection (collection.id)}
       <ListRow class="collection-row" title={collection.name} subtitle={`Collection · ${collection.recordings.toLocaleString("en-US")} ${collection.recordings === 1 ? "recording" : "recordings"}`}
         onclick={() => onOpenConcertCollection?.(collection.id, collection.name)}>
@@ -3048,6 +3080,9 @@
     <div class="search-tail" aria-hidden="true" use:autoPage={automaticSearchPage}></div>
     {#if submitted && sourcesWithMore.length && !(groupedBySource && kind !== "all")}
       <button type="button" class="load-more more-results" disabled={loadingResults || collectingSearch} onclick={() => { for (const { id } of sourcesWithMore) void runSearch(id); }}>Load more results</button>
+    {/if}
+    {#if sourceChoice === "all" && submitted && recordsCut === submitted && (kind === "all" || kind === "tracks") && rowsBySource[RECORDS_SOURCE]?.length}
+      <button type="button" class="load-more more-results" onclick={() => selectSources([RECORDS_SOURCE])}>All 78 rpm records</button>
     {/if}
   </div>
   </div>

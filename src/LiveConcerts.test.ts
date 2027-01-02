@@ -152,7 +152,7 @@ it("browses a selected artist by year, keeps tapes separate and restores the ori
   expect(document.body.textContent).toContain(venue.name);
   expect(instance.forward()).toBe(true);
   await settle();
-  expect(document.querySelector<HTMLSelectElement>(".tape-choice select")?.value).toBe("different");
+  expect(document.querySelector<HTMLSelectElement>("select.tape-choice")?.value).toBe("different");
   expect(reads()).toBe(beforeBack);
 });
 

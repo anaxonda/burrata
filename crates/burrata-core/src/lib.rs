@@ -45,6 +45,7 @@ pub mod portable_playlist;
 pub mod profile_name_evidence;
 pub mod public_url;
 pub mod radio_types;
+pub mod record78;
 pub mod recording_filename;
 pub mod recording_identity;
 pub mod recording_match;

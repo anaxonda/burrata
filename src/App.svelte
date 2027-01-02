@@ -14,7 +14,6 @@
   import { liveArtistDraft, liveConcertCall, liveConcertSnapshotRows, matchingCollections, MAX_LIVE_QUERY_LENGTH, type LiveCollection, stripLiveConcertResults, withoutConcertYoutube, type LiveConcertsEntry, type LiveConcertsState } from "./lib/live-concerts";
   import type { AlbumRows } from "./PopularAlbums.svelte";
   import { artistPlacesSnapshotRows, stripArtistPlaces, type ArtistPlace, type ArtistPlacesEntry, type ArtistPlacesState } from "./lib/artist-places";
-  import type { RegionalChartEntry } from "./lib/regional-song-chart-types";
   import { stripWorksResults, workDiscoverySnapshotRows, worksDraft, type WorksDiscoveryState } from "./lib/works-discovery";
   import ArtworkImage from "./ArtworkImage.svelte";
   import { createStationLogoResolver, directStationLogo, radioCover, resolveStationLogo, type StationLogoLookup } from "./lib/radio-station-art";
@@ -236,6 +235,7 @@
   import { PAGE_OPTIONS_EVENT } from "./lib/page-options";
   import { NAME_FALLBACK_PROVIDERS, resolveNameOnlyArtist, type PublicArtistEvidence } from "./lib/artist-name-fallback";
   import { FAVORITE_MEMBERSHIP, type FavoriteMembership } from "./lib/favorite-membership";
+  import { CHART_TRACK_ACTIONS } from "./lib/chart-track-actions";
   import { createQueuedPlaybackOutbox, type QueuedPlayRequest } from "./lib/queued-playback";
   import { startupMark, takeStartupTimingReport, timeStartupStep } from "./lib/startup-timing";
   import { createAutomationPlaybackPublisher, queueProjectionRevision, type PlaybackStateAck } from "./lib/automation-playback-publisher";
@@ -257,7 +257,7 @@
   import { visibleLyricsTrack as makeVisibleLyricsTrack, lyricsTrackWithPlaybackDuration, writableLyricsAsset } from "./lib/lyrics-request";
   import { autoplayTrackWithLibraryMetadata, createAutoplayMetadataLookup } from "./lib/autoplay-track-metadata";
   import { showSpotifyLinkNote } from "./lib/artist-fallback";
-  import { performerChoices, resolveSongArtist, storedArtist, type ArtistChoice } from "./lib/song-artist";
+  import { performerChoices, resolveSongArtist, storedArtist, type ArtistChoice, provenArtist } from "./lib/song-artist";
   import { withDeadline } from "./lib/deadline";
   import { ALBUM_LOOKUP_PENDING, albumLookupTimeout, albumHint, albumLookupArtist, youtubeMusicLeadArtist, freshSpotifyAlbumContext, normalizeArtistLookup, trackAlbumTarget, youtubeMusicArtist, exactYouTubeMusicTrack } from "./lib/album-navigation";
   import ArtistSourceOrder from "./ArtistSourceOrder.svelte";
@@ -2876,7 +2876,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function loadSearchAlbumTracks(release: ArtistReleaseRef, artistHint?: ArtistRef | null) {
     let artist = release.credits.find(credit => credit.artist && canOpenGuestCatalogProvider(credit.artist.provider))?.artist ?? artistHint;
     if (artist && !canOpenGuestCatalogProvider(artist.provider)) artist = undefined;
-    if (hostTools && !artist && !["discogs", "bandcamp", "youtube-music", "spotify", "monochrome"].includes(release.release.provider)) {
+    if (hostTools && !artist && !["discogs", "bandcamp", "youtube-music", "spotify", "monochrome", "archive78"].includes(release.release.provider)) {
       const name = release.credits.find(credit => credit.name.trim())?.name.trim();
       if (name && name.length <= 120) {
         const found = await searchArtists(name, 1);
@@ -9250,6 +9250,18 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const uniqueSpotifyCredits = completeSpotifyTrackCredits(track);
     if (uniqueSpotifyCredits.length === 1) { await openSpotifyTrackArtist(uniqueSpotifyCredits[0]!); return; }
     if (uniqueSpotifyCredits.length > 1) { artistChoices = uniqueSpotifyCredits; return; }
+    if (track.provider === "archive78" && hostTools) {
+      // A name on a record label proves nothing: without proof this is a search for the name.
+      if (track.artist === "Unknown performer") return void setNotice("Could not find this artist.");
+      const owner = navigationRequest;
+      const proven = await provenArtist(track, {
+        search: name => searchArtists(name, 1),
+        recording: candidates => artistFromSong(track, track.artist, candidates,
+          search => call("search_source", { ...search, cursor: null })),
+      });
+      if (request !== artistLinkRequest || owner !== navigationRequest) return;
+      return proven ? discoverArtistRef(proven, "overview", [], track.artist) : searchForArtist(track.artist);
+    }
     const started = Date.now();
     void openSharedArtistByName(track.artist, track);
     const owner = navigationRequest;
@@ -9323,7 +9335,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       return discoverArtistRef(result.artist, "overview", [], track.artist);
     }
     if (result) { artistChoices = result.choices; return; }
-    query = track.artist.trim();
+    searchForArtist(track.artist);
+  }
+  function searchForArtist(name: string) {
+    query = name.trim();
     catalogSearchSource = "all";
     catalogSearchKind = "artists";
     catalogSearchRequest++;
@@ -9550,6 +9565,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
      void nativeCommand({action:"queue",tracks:items,mode,loudnessAlbumResource:albumResource,origin:"userQueued"}); return;
 
   }
+  /** "Play the rest of the results": added to the end as part of the list being played, not to "Next up". */
+  function continueSearchQueue(items: Track[]) { void nativeCommand({action:"queue",tracks:items,mode:"append",origin:"context"}); }
   function sortUpcoming(field:TrackSortField,direction:SortDirection) {
 
     void nativeCommand({action:"sort_upcoming",field,direction});
@@ -12136,18 +12153,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
     return active.connection.call<T>(command, args);
   }
-  async function openChartSong(song: RegionalChartEntry) {
-    if (view !== "places" || !currentArtistPlaces(artistPlaces) || !regionalChartAllowed || restoringRoute) return;
-    leaveNowPlaying();
-    rememberRoute();
-    searchNavigationSnapshotKey = null;
-    automationSearch = null;
-    query = `${song.title} ${song.artist}`;
-    catalogSearchSource = "all";
-    catalogSearchKind = "tracks";
-    catalogSearchRequest++;
-    await navigate("search", false);
-  }
   async function openWorksDiscovery(value: string, fromAddress = false) {
     if (!worksDiscoveryAllowed || restoringRoute) return;
     const draft = worksDraft(value), scope = worksDiscoveryScope;
@@ -14127,7 +14132,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     onOpenBandcampPlaylist: (url: string) => void openBandcampPlaylist(url),
     onOpenSpotifyLink: (link: SpotifyLink) => void openSpotifyLink(link),
     onOpenYoutubePlaylist: (url: string) => void openRemotePlaylist("youtube", url),
-    onPlaylistTracks: addTracksToPlaylist, onQueueTracks: remoteParty ? undefined : queueArtistTracks,
+    onPlaylistTracks: addTracksToPlaylist, onQueueTracks: remoteParty ? undefined : queueArtistTracks, onContinueQueue: remoteParty ? undefined : continueSearchQueue,
     onFavorite: (track: Track) => void favorite(track), availableSources, query,
     searchPreset: catalogSearchRequest ? { sourceId: catalogSearchSource, kind: catalogSearchKind, requestId: catalogSearchRequest } : undefined,
     // A guest cannot read the host's connection settings; the server's source list is already cut to what it may search.
@@ -14293,6 +14298,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     onAlbum: (track: Track) => void openTrackAlbum(track), onInfo: (track: Track) => void openPlayerPanel("info", track),
     onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; },
   });
+  // Chart rows are songs like any other list's; the chart sits inside the By place page.
+  setContext(CHART_TRACK_ACTIONS, () => remotePlaylistsProps);
   // ---- Phone layout (single breakpoint, see phone-layout.css) -----------------
   $effect(() => { const failure = webDevice.error; if (failure) { error = failure; untrack(() => { webDevice.error = ""; }); } });
   /** The station's own page (Library → Radio). Used wherever the station name is what is shown. */
@@ -16152,7 +16159,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             albumRows: popularAlbumsAllowed ? popularAlbumRows : undefined,
             onModeChange: (mode: "artists" | "charts" | "popular") => placesMode = mode,
             onOpenArtist: (item: ArtistPlace) => void discoverArtistRef(item.artist, "overview", [], item.name),
-            onOpenChartSong: (song: RegionalChartEntry) => void openChartSong(song),
           }} />
       {/key}
     {:else if view === "works" && worksDiscovery && worksDiscoveryAllowed && worksDiscovery.scope === worksDiscoveryScope}

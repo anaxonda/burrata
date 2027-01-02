@@ -1,6 +1,8 @@
-//! Saving a tape song: that recording and no other, fetched under the archive-only rule.
+//! Saving from a public archive (a concert tape song or a 78 rpm side): that recording and no
+//! other, fetched under the archive-only rule.
 
 use super::{playback, Relisten};
+use crate::archive78;
 use burrata_core::{
     audio_source::TransportPolicy,
     models::{Candidate, Track},
@@ -13,26 +15,41 @@ use tokio::{io::AsyncWriteExt, sync::watch};
 
 const MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
-/// The only source a concert song can be saved from: itself.
+/// Whether songs of this provider are saved only from their own archive file.
+pub fn own_source(provider: &str) -> bool {
+    provider == playback::PROVIDER || provider == archive78::PROVIDER
+}
+
+/// The only source such a song can be saved from: itself.
 pub fn candidate(track: &Track) -> Candidate {
-    // The tape's page, with the song, so that no two songs share an address.
-    let song = track.provider_id.rsplit('.').next().unwrap_or_default();
-    let url = url::Url::parse(&track.source_url)
-        .ok()
-        .map(|mut url| {
-            url.query_pairs_mut().append_pair("track", song);
-            url.to_string()
-        })
-        .unwrap_or_default();
+    let record = track.provider == archive78::PROVIDER;
+    let url = if record {
+        // Each side has a page of its own.
+        track.source_url.clone()
+    } else {
+        // The tape's page, with the song, so that no two songs share an address.
+        let song = track.provider_id.rsplit('.').next().unwrap_or_default();
+        url::Url::parse(&track.source_url)
+            .ok()
+            .map(|mut url| {
+                url.query_pairs_mut().append_pair("track", song);
+                url.to_string()
+            })
+            .unwrap_or_default()
+    };
     Candidate {
         id: track.id.clone(),
-        provider: playback::PROVIDER.into(),
+        provider: track.provider.clone(),
         url,
         title: track.title.clone(),
         duration_seconds: track.duration_seconds,
         confidence: "exact".into(),
         score: 1.0,
-        reasons: vec!["This concert recording".into()],
+        reasons: vec![if record {
+            "This record's own transfer".into()
+        } else {
+            "This concert recording".into()
+        }],
         ..Default::default()
     }
 }
@@ -69,20 +86,53 @@ fn client() -> Result<reqwest::Client, String> {
         .map_err(|_| playback::AUDIO_UNREACHABLE.into())
 }
 
-/// The tape's own file, lossless when the tape has it, as the archive stores it.
+/// The song's own file, lossless when the archive has it, as the archive stores it.
 pub async fn fetch(
+    provider: &str,
     provider_id: &str,
     staging: &Path,
     mut cancel: watch::Receiver<bool>,
 ) -> Result<PathBuf, String> {
+    if provider == archive78::PROVIDER {
+        let lookup = archive78::default_fetch();
+        let hop = playback::default_hop();
+        let audio = tokio::select! {
+            audio = archive78::audio(&lookup, &hop, provider_id, true) => audio?,
+            _ = cancel.changed() => return Err("Cancelled".into()),
+        };
+        return save(audio.url, audio.codec, staging, cancel)
+            .await
+            .map_err(record_wording);
+    }
     let relisten = Relisten::shared().map_err(|_| playback::UNREACHABLE)?;
     let audio = tokio::select! {
         audio = playback::original(relisten, provider_id) => audio.map_err(refusal)?,
         _ = cancel.changed() => return Err("Cancelled".into()),
     };
+    save(audio.url, audio.codec, staging, cancel).await
+}
+
+/// The concert wording for the same refusal, said about a record.
+fn record_wording(error: String) -> String {
+    match error.as_str() {
+        playback::NO_AUDIO => archive78::GONE.into(),
+        playback::AUDIO_UNREACHABLE => archive78::UNREACHABLE.into(),
+        playback::AUDIO_REFUSED => {
+            "The record's audio address is not a trusted archive.org address.".into()
+        }
+        _ => error,
+    }
+}
+
+async fn save(
+    url: url::Url,
+    codec: &str,
+    staging: &Path,
+    mut cancel: watch::Receiver<bool>,
+) -> Result<PathBuf, String> {
     let client = client()?;
     let mut response = tokio::select! {
-        response = client.get(audio.url).send() => response.map_err(|error| {
+        response = client.get(url).send() => response.map_err(|error| {
             if error.is_redirect() {
                 playback::AUDIO_REFUSED
             } else {
@@ -103,7 +153,7 @@ pub async fn fetch(
     {
         return Err("Audio file exceeds 2 GB limit".into());
     }
-    let path = staging.join(format!("source.{}", audio.codec));
+    let path = staging.join(format!("source.{codec}"));
     let mut file = tokio::fs::File::create(&path)
         .await
         .map_err(|e| e.to_string())?;

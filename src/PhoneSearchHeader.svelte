@@ -15,7 +15,7 @@
   import PhoneSheet from "./PhoneSheet.svelte";
   import FilterWindow from "./FilterWindow.svelte";
 
-  let { back, party, types, type, onType, field, typeButton = $bindable(), showType = true, pages, filters, onReset, onFilter, filterExpanded = false, filterControls, filterButton = $bindable(), badge = 0, alert = false, filterLabel = "Filters", typeLabel, filtersOpen = $bindable(false) }: Partial<PhoneSearchNav> & {
+  let { back, party, types, type, onType, field, typeButton = $bindable(), showType = true, pages, filters, onReset, onFilter, filterExpanded = false, filterControls, filterButton = $bindable(), badge = 0, alert = false, filterLabel = "Filters", typeLabel, typeName, filtersOpen = $bindable(false) }: Partial<PhoneSearchNav> & {
     /** The field with its own controls (clear, submit, cancel). */
     field: Snippet;
     typeButton?: HTMLButtonElement;
@@ -37,6 +37,8 @@
     filtersOpen?: boolean;
     /** What the type button reads when the page says more than its type ("Chile · Albums"). */
     typeLabel?: string;
+    /** Its accessible name, when the visible words alone do not say which page type this is. */
+    typeName?: string;
   } = $props();
 
   let typesOpen = $state(false);
@@ -61,7 +63,7 @@
   {@render back?.()}
   <div class="phone-search-field">{@render field()}</div>
   {#if showType && types && (types.length > 1 || pages)}
-    <button type="button" class="phone-search-type" aria-haspopup="dialog" aria-expanded={typesOpen} aria-label={`Show: ${typeLabel ?? current?.label ?? "All"}`}
+    <button type="button" class="phone-search-type" aria-haspopup="dialog" aria-expanded={typesOpen} aria-label={`Show: ${typeName ?? typeLabel ?? current?.label ?? "All"}`}
       bind:this={typeButton} onclick={() => typesOpen = true}><span>{typeLabel ?? current?.label ?? "All"}</span><span aria-hidden="true">▾</span></button>
   {/if}
   {#if filters || onFilter}

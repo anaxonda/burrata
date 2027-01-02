@@ -15273,7 +15273,7 @@ describe("native playback frontend", () => {
         await click('.search-panel [data-tab-id="places"]');
         await submit("section.places .place-query input", "Canada");
         await click("section.places .country-shortcut, section.places ul .result");
-        await click("section.places .artists .result");
+        await click("section.places .artists .phone-row-main");
       } else {
         await click('.search-panel [data-tab-id="works"]');
         await submit(".works-discovery input", "Composer Fixture");
@@ -18606,16 +18606,16 @@ describe("narrow phone navigation", () => {
       await waitFor(() => expect(year()).not.toBeNull());
     };
     const closeWindow = async () => { document.querySelector<HTMLButtonElement>(".phone-sheet .sheet-close")!.click(); await waitFor(() => expect(year()).toBeNull()); };
-    await waitFor(() => expect(document.querySelector(".concert-view .result")?.textContent).toContain(latest.venue.name));
+    await waitFor(() => expect(document.querySelector(".concert-view .concert-row")?.textContent).toContain(latest.venue.name));
     await yearWindow();
     year()!.value = "1977";
     year()!.dispatchEvent(new Event("change", { bubbles: true }));
     await closeWindow();
-    await waitFor(() => expect(document.querySelector(".concert-view .result")?.textContent).toContain(venue.name));
+    await waitFor(() => expect(document.querySelector(".concert-view .concert-row")?.textContent).toContain(venue.name));
     expect(liveReads()[2]?.[1]).toMatchObject({ artistId: artist.id, year: 1977 });
     const list = document.querySelector<HTMLElement>(".concert-view")!;
     list.scrollTop = 123;
-    document.querySelector<HTMLButtonElement>(".concert-view .result")!.click();
+    document.querySelector<HTMLButtonElement>(".concert-view .concert-row button.phone-row-main")!.click();
     await waitFor(() => expect(more()).not.toBeNull());
     (await sources())[1]!.click();
     await settle();

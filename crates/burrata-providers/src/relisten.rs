@@ -1108,13 +1108,9 @@ fn show_details(row: wire::ShowDetails, artist: &Artist) -> Option<ShowDetails> 
                 });
             }
         }
-        let rating = source
-            .avg_rating_weighted
-            .filter(|rating| rating.is_finite())
-            .unwrap_or(0.0);
-        let playable = tracks.iter().filter(|track| track.playable).count();
+        let every_song_plays = playable > 0 && playable == tracks.len();
         sources.push((
-            rating,
+            every_song_plays,
             playable,
             Source {
                 flac_24_bit: source.flac_type.as_deref() == Some("Flac24Bit"),
@@ -1125,8 +1121,15 @@ fn show_details(row: wire::ShowDetails, artist: &Artist) -> Option<ShowDetails> 
             },
         ));
     }
-    // The best tape first, the one the page opens with: best rated, then the most complete.
-    sources.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
+    // The page opens with the first: complete recordings (every song plays, and not a
+    // fragment under three quarters of the fullest one), then more songs, then the id.
+    let fullest = sources.iter().map(|tape| tape.2.tracks.len()).max().unwrap_or(0);
+    let complete = |tape: &(bool, usize, Source)| tape.0 && tape.2.tracks.len() * 4 >= fullest * 3;
+    sources.sort_by(|a, b| {
+        (complete(b), b.1)
+            .cmp(&(complete(a), a.1))
+            .then_with(|| a.2.id.cmp(&b.2.id))
+    });
     let sources = number_tapes(sources.into_iter().map(|(_, _, source)| source).collect());
     Some(ShowDetails {
         show,

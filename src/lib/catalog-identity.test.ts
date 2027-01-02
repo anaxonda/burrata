@@ -201,3 +201,14 @@ describe("catalog identities", () => {
   });
 
 });
+
+it("keeps a 78 rpm transfer apart from a modern recording of the same song", () => {
+  const row = (sourceId: string, id: string, url: string, duration?: number) => ({ sourceId, id, kind: "track", url,
+    track: { title: "Night Drive", artist: "The Harbour Band", durationSeconds: duration, sourceUrl: url } });
+  const groups = groupCatalogItems([
+    row("deezer", "1", "https://www.deezer.com/track/1", 180),
+    row("archive78", "archive78:78_night-drive_gbia0000001a", "https://archive.org/details/78_night-drive_gbia0000001a"),
+    row("archive78", "archive78:78_night-drive_gbia0000002a", "https://archive.org/details/78_night-drive_gbia0000002a"),
+  ], searchCatalogIdentity);
+  expect(groups).toHaveLength(3);
+});

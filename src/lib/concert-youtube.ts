@@ -98,10 +98,10 @@ function showsDate(value: string, context: ConcertYoutubeContext, atPlace: boole
   if (!forms.length) return false;
   if (forms.slice(1).some(form => words(value).includes(words(form)))) return true;
   const [year, month, day] = context.date.split("-").map(Number) as [number, number, number];
-  for (const match of value.matchAll(/(?<!\d)(\d{4})([-./ ])(\d{1,2})\2(\d{1,2})(?!\d)/g)) {
+  for (const match of value.matchAll(/(?:^|\D)(\d{4})([-./ ])(\d{1,2})\2(\d{1,2})(?!\d)/g)) {
     if (Number(match[1]) === year && Number(match[3]) === month && Number(match[4]) === day) return true;
   }
-  for (const match of value.matchAll(/(?<![\d./-])(\d{1,2})([-./])(\d{1,2})\2(\d{4}|\d{2})(?![\d./-]*\d)/g)) {
+  for (const match of value.matchAll(/(?:^|[^\d./-])(\d{1,2})([-./])(\d{1,2})\2(\d{4}|\d{2})(?![\d./-]*\d)/g)) {
     const [a, b, written] = [Number(match[1]), Number(match[3]), Number(match[4])];
     if (written !== (match[4]!.length === 4 ? year : year % 100)) continue;
     if (!(a === month && b === day) && !(a === day && b === month)) continue;
