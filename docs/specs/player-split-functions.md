@@ -100,7 +100,7 @@ These stay for guests and paired devices and must never apply to the window: all
 | `record_radio_song_playback` | SAME | same name |  |  |  | T/lib.rs:4087; S/handlers/ui_gaps.rs:780 |
 | `search_playback_history` | SAME (P) | same name |  |  |  | T/lib.rs:2115; S/handlers/history.rs:26 |
 | `clear_playback_history` | MISSING | same name | B/S |  | As above. | T/lib.rs:2136; S/handlers/destructive.rs:145 |
-| `remove_playback_history_entry` | MISSING |  | A/S |  | No tool. | T/lib.rs:2141 |
+| `remove_playback_history_entry` | MISSING |  | A/S |  | No tool. Wiring: two calls, dryRun then confirmationToken. | T/lib.rs:2141 |
 | `set_loudness_album_context` | UNUSED |  |  |  | No caller in the interface. | T/lib.rs:9604 |
 | `get_loudness_decision_for_asset` | UNUSED |  |  |  | No caller in the interface. | T/lib.rs:9592 |
 | `get_loudness_settings` | SAME | same name |  |  |  | T/lib.rs:9574; S/handlers/webui.rs:1141 |
@@ -112,8 +112,8 @@ These stay for guests and paired devices and must never apply to the window: all
 | `get_playback_diagnostics_status` | SAME | same name |  |  |  | T/lib.rs:8441; S/handlers/diagnostics.rs:40 |
 | `set_playback_diagnostics_enabled` | SAME | same name |  |  | Same service function. | T/lib.rs:8452; S/handlers/settings.rs:323 |
 | `clear_playback_diagnostics` | SAME | same name |  |  |  | T/lib.rs:8459; S/handlers/diagnostics.rs:63 |
-| `export_playback_diagnostics` | MISSING |  | A/M | LWM | Report is assembled in the app (T/lib.rs:8727-8830); move to service, window only saves. | T/lib.rs:8727 |
-| `get_diagnostics` | MISSING |  | A/S |  | Startup problems of the player; web returns []. | T/lib.rs:8433 |
+| `export_playback_diagnostics` | MISSING |  | A/M | LWM | Report is assembled in the app (T/lib.rs:8727-8830); move to service, window only saves. Wiring: the tool returns {report, eventCount}; the window saves the file. | T/lib.rs:8727 |
+| `get_diagnostics` | MISSING |  | A/S |  | Startup problems of the player; web returns []. Wiring: the restore-cleanup warning of server libraries is not included. | T/lib.rs:8433 |
 
 ### Library, tracks and notes (44)
 
@@ -204,9 +204,9 @@ These stay for guests and paired devices and must never apply to the window: all
 | `set_playlist_shortcut_binding` | SAME | same name |  |  |  | T/lib.rs:2010; S/handlers/extras.rs:123 |
 | `set_favorites_playlist` | SAME | same name |  |  |  | T/lib.rs:1965; S/handlers/extras.rs:136 |
 | `scan_local_playlists` | MISSING | same name | A/S |  | Tool hides paths and answers ids; interface expects paths. | T/lib.rs:1840; S/handlers/portable.rs:332 |
-| `sync_playlists` | MISSING (P) | same name | A/M |  | App asks Replace / Keep both / Cancel for changed DJ files (T/lib.rs:1892); tool forces without asking. | T/lib.rs:1892; S/handlers/portable.rs:471 |
+| `sync_playlists` | MISSING (P) | same name | A/M |  | App asks Replace / Keep both / Cancel for changed DJ files (T/lib.rs:1892); tool forces without asking. Wiring: a DJ file another app changed comes back as djConflict; call again with djChoice "replace" or "keepBoth". | T/lib.rs:1892; S/handlers/portable.rs:471 |
 | `playlist_watcher_running` | MISSING |  | A/M | LWM | Playlist folder watcher (T/playlist_watch.rs) runs only in the app, with event playlist-sync. | T/lib.rs:1874 |
-| `import_local_playlist` | MISSING (P) | same name | A/S |  | Tool takes a playlist id, app takes a path (also needs asset grant in window). | T/lib.rs:1929; S/handlers/portable.rs:354 |
+| `import_local_playlist` | MISSING (P) | same name | A/S |  | Tool takes a playlist id, app takes a path (also needs asset grant in window). Wiring: the window passes `path` (other callers pass playlistId), then grants asset access itself. | T/lib.rs:1929; S/handlers/portable.rs:354 |
 | `redownload_legacy_chapters` | SAME | same name |  |  |  | T/lib.rs:7351; S/handlers/library_maintenance.rs:44 |
 
 ### Remote playlists, accounts and sign-in (38)
@@ -278,8 +278,8 @@ These stay for guests and paired devices and must never apply to the window: all
 | `preview_import_tracks` | SAME (P) | same name |  |  |  | T/lib.rs:7526; S/handlers/ui_gaps.rs:830 |
 | `pick_import_audio_sources` | UI ONLY |  |  |  | Folder/file dialog; the window only passes the path on. | T/lib.rs:7539 |
 | `preview_local_audio_import` | MISSING |  | A/M |  | No tool; needs file seals. | T/lib.rs:7605 |
-| `apply_local_audio_import` | MISSING |  | A/S |  | No tool; seals re-checked. | T/lib.rs:7641 |
-| `import_local_file` | MISSING |  | A/M |  | No tool; service local_import::import_file exists. | T/lib.rs:9769 |
+| `apply_local_audio_import` | MISSING |  | A/S |  | No tool; seals re-checked. Wiring: after the call the window grants the webview access to the imported files itself; the player cannot. | T/lib.rs:7641 |
+| `import_local_file` | MISSING |  | A/M |  | No tool; service local_import::import_file exists. Wiring: after the call the window grants the webview access to the imported files itself; the player cannot. | T/lib.rs:9769 |
 | `import_onetagger_discogs` | SAME | same name |  |  |  | T/lib.rs:1614; S/handlers/connections.rs:239 |
 | `take_launch_spotify_link` | UI ONLY |  |  | LWM | Single instance and launch link stay with the window; with no window, the launcher must start one. | T/lib.rs:540 |
 | `get_playlist_enrichment_status` | MISSING | same name | A/M |  | Tool exists but daemon has no enrichment host (D/lib.rs:942) and never starts the job. | T/lib.rs:8255; S/handlers/enrichment.rs:27 |
@@ -572,14 +572,14 @@ These stay for guests and paired devices and must never apply to the window: all
 | `set_party_settings` | ADAPTED | same name |  |  | Same party tools; app wraps them in {arguments} (src/lib/party.ts:193). | T/network_share.rs:875 |
 | `party_block_guest` | ADAPTED | same name |  |  | Same party tools; app wraps them in {arguments} (src/lib/party.ts:193). | T/network_share.rs:886 |
 | `party_remove_queue_item` | UNUSED | same name |  |  | No caller in the interface. | T/network_share.rs:897 |
-| `get_automation_status` | MISSING |  | D/S |  | No tool (server state + UI switch). | T/lib.rs:4192 |
-| `set_automation_permissions` | MISSING |  | D/S |  | No tool sets the switches. | T/lib.rs:4201 |
+| `get_automation_status` | MISSING |  | D/S |  | No tool (server state + UI switch). Wiring: only running, permissions, playback and startupTimings; the app's other status fields are not there. | T/lib.rs:4192 |
+| `set_automation_permissions` | MISSING |  | D/S |  | No tool sets the switches. Wiring: the window alone may call it. | T/lib.rs:4201 |
 | `automation_playback_state` | UI ONLY |  |  |  | Only for the old WebView engine (native_enabled() is always true, E/playback.rs:3689); no-op in the split. | T/lib.rs:4339 |
-| `automation_playback_complete` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). | T/lib.rs:4496 |
-| `automation_queued_playback_update` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). | T/lib.rs:4484 |
+| `automation_playback_complete` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). Wiring: ignored by the player (old WebView engine). | T/lib.rs:4496 |
+| `automation_queued_playback_update` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). Wiring: ignored by the player (old WebView engine). | T/lib.rs:4484 |
 | `automation_identify_complete` | UI ONLY |  |  |  | Only for the old WebView engine (native_enabled() is always true, E/playback.rs:3689); no-op in the split. | T/lib.rs:4472 |
-| `set_automation_frontend_ready` | MISSING |  | D/L |  | UI bridge: daemon has no ui_bridge (D/lib.rs:949), so UI tools are unsupported. One channel daemon<->window replaces all these; also startup timings. | T/lib.rs:4368 |
-| `automation_layout_complete` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). | T/lib.rs:4392 |
+| `set_automation_frontend_ready` | MISSING |  | D/L |  | UI bridge: daemon has no ui_bridge (D/lib.rs:949), so UI tools are unsupported. One channel daemon<->window replaces all these; also startup timings. Wiring: send it again after the event stream reconnects; the player forgets it when the last window goes. Requests arrive as events on /v1/window/events with the app's names. | T/lib.rs:4368 |
+| `automation_layout_complete` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). Wiring: the layout report lacks nativeArtwork and artworkResource, which only a native window can add. capture_main_ui and resize_app_window are not answered by the player yet. | T/lib.rs:4392 |
 | `automation_search_ui_complete` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). | T/lib.rs:4439 |
 | `automation_search_controls_complete` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). | T/lib.rs:4461 |
 | `automation_player_panel_complete` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). | T/lib.rs:4403 |
