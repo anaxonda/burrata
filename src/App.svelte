@@ -14258,7 +14258,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   const phoneHomeShown = $derived(phone && phoneHome && phoneRoot !== null);
   const shownKind = $derived(phoneHomeShown ? "history" as const : pageKind(view, libraryBrowser.tab,
-    view === "library" ? libraryBrowser.entity?.kind : view === "search" && searchRelease ? "album" : null));
+    view === "library" ? libraryBrowser.entity?.kind : view === "search" && searchRelease ? "album" : null, phone ? phoneRoot : null));
   const ravePaper = $derived(isRavePreset(printTheme.preset) ? ravePaperFor(shownKind) : undefined);
   // These views repeat the compact shell's identity in their detail banner.
   // Keep generic route labels and provider context when they differ.

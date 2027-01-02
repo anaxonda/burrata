@@ -142,6 +142,8 @@ it("gives each kind of page its paper: by what the page is about, never by what 
   expect([paper("collections"), paper("favorites"), paper("library", "playlists")]).toEqual(Array(3).fill(green));
   expect([paper("search"), paper("charts"), paper("source-browser")]).toEqual(Array(3).fill(lime));
   expect([paper("radio"), paper("concerts"), paper("places")]).toEqual(Array(3).fill(coral));
+  // the phone's Playlists and Radio sections sit over the Library's track list and have their own paper
+  expect([paper("library", "tracks", null, "playlists"), paper("library", "tracks", null, "radio"), paper("library", "tracks", null, "tracks")]).toEqual([green, coral, yellow]);
 });
 
 it("washes cover colour over the page fully in Dark and Light, weakly in Print, not at all elsewhere", () => {

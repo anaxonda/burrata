@@ -38,7 +38,9 @@ const LIBRARY_KINDS: Record<string, PageKind> = { tracks: "tracks", albums: "alb
 
 /** `tab` is the open Library tab; `open` is an album or artist page shown inside the view. Settings, History, Downloads,
  * the phone's Library start and the other Library tabs share the history kind (Rave: yellow). */
-export function pageKind(view: string, tab?: string, open?: "album" | "artist" | null): PageKind {
+export function pageKind(view: string, tab?: string, open?: "album" | "artist" | null, section?: string | null): PageKind {
+  // the phone's Playlists and Radio sections are lists of their own over the Library view
+  if (section === "playlists" || section === "radio") return section;
   if (open) return open === "album" ? "albums" : "artists";
   return (view === "library" ? LIBRARY_KINDS[tab ?? ""] : VIEW_KINDS[view]) ?? "history";
 }
