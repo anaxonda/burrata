@@ -3627,7 +3627,7 @@ describe("saved recording navigation", () => {
     await settle();
     expect(document.querySelector('[aria-label="Play Example undated song"]')).not.toBeNull();
 
-    for (const label of ["Released from", "Released through"]) {
+    for (const label of ["Released from", "Released to"]) {
       const bound = document.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
       bound.value = "1985";
       bound.dispatchEvent(new Event("input", { bubbles: true }));
@@ -4744,6 +4744,23 @@ describe("saved recording navigation", () => {
     expect([...playlistMenu.querySelectorAll<HTMLButtonElement>("button")].some((item) => menuActionText(item) === "Add to queue")).toBe(false);
   });
 
+  it("asks before removing every missing download, and removes nothing on Cancel", async () => {
+    const answer = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: unknown) => command === "list_collections"
+      ? [{ id: "00000000-0000-4000-8000-000000000001", name: "Downloads", trackCount: 1, durationSeconds: 100 }]
+      : await answer(command, args));
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    eventHandlers.get("automation-ui-navigation")!({ event: "automation-ui-navigation", id: 1, payload: { requestId: "missing-downloads", target: { kind: "local_playlist", collectionId: "00000000-0000-4000-8000-000000000001" } } });
+    await waitFor(() => expect(document.querySelector('[aria-label^="More playlist actions for "]')).not.toBeNull());
+    document.querySelector<HTMLButtonElement>('[aria-label^="More playlist actions for "]')!.click(); await settle();
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent?.trim() === "Remove missing")!.click(); await settle();
+    expect(document.body.textContent).toContain("Remove all missing downloads?");
+    await answerConfirm(false);
+    expect(mocks.call.mock.calls.some(([command]) => command === "remove_missing_downloads")).toBe(false);
+  });
+
   it("explicitly removes all occurrences of a recording from the active playlist only", async () => {
     delayedBrowserImports = Promise.resolve([]);
     const unrelated = { ...collectionTrack, id: "unrelated-playlist-recording", title: "Unrelated Playlist Recording", provenance: { playlistPosition: 3 } };
@@ -4760,11 +4777,14 @@ describe("saved recording navigation", () => {
     expect([...document.querySelectorAll(".shared-track-list .track-title")].filter(item => item.textContent?.trim() === "Existing Collection Member")).toHaveLength(2);
     mocks.call.mockClear();
     await chooseTrackAction("Remove all occurrences of this recording", "Existing Collection Member");
-    expect(mocks.call).toHaveBeenCalledWith("remove_from_collection", { collectionId: "collection-full", trackIds: [collectionTrack.id] });
-    expect(mocks.call.mock.calls.filter(([command]) => command === "remove_from_collection")).toHaveLength(1);
+    // Every copy goes as one entry removal, so one Undo puts each back in its place.
+    expect(mocks.call).toHaveBeenCalledWith("remove_playlist_entries", { playlistId: "collection-full", entries: [{ trackId: collectionTrack.id, ordinal: 1 }, { trackId: collectionTrack.id, ordinal: 0 }] });
+    expect(mocks.call.mock.calls.some(([command]) => command === "remove_from_collection")).toBe(false);
     expect(document.querySelector(".shared-track-list")?.textContent).not.toContain("Existing Collection Member");
     expect(document.querySelector(".shared-track-list")?.textContent).toContain("Unrelated Playlist Recording");
-    expect(document.body.textContent).toContain("Removed all occurrences of this recording from the playlist.");
+    expect(document.body.textContent).toContain("Removed 2 songs from the playlist.");
+    [...document.querySelectorAll<HTMLButtonElement>(".banner.notice button")].find(button => button.textContent === "Undo")!.click(); await settle(); await settle();
+    expect(mocks.call).toHaveBeenCalledWith("append_playlist_entries", { collectionId: "collection-full", undoTokens: ["batch-one"] });
     expect(collectionCard("Empty Collection")).not.toBeNull();
     expect(mocks.call).toHaveBeenCalledWith("list_track_prefix", expect.objectContaining({view:"collections",collectionId:"collection-full",limit:3}));
     expect(mocks.call.mock.calls.some(([command]) => command === "list_tracks")).toBe(false);
@@ -9781,7 +9801,7 @@ describe("saved recording navigation", () => {
       press("Saved stations");
       await waitFor(() => expect(radioText()).toContain("Could not load shared stations."));
       expect(radioText()).not.toContain("No saved stations yet");
-      press("Try again");
+      press("Retry");
       await waitFor(() => expect(radioText()).toContain("Loading shared stations"));
       expect(requests).toHaveLength(2);
       requests[1].resolve([]);
@@ -9849,7 +9869,7 @@ describe("saved recording navigation", () => {
       lookup.click(); await settle();
       expect(localStorage.getItem("burrata.lyrics-lookup.v1")).toBe("1");
       expect(document.querySelector("#lyrics-click-setting")).not.toBeNull();
-      expect(document.querySelector('[aria-label="Dictionary to download"]')).toBeNull();
+      expect(document.querySelector('[aria-label^="Dictionary to download"]')).toBeNull();
       expect(document.querySelector("button[aria-label^='Remove the']")).toBeNull();
       lookup.click();
       expect(document.querySelector("#np-ring")).not.toBeNull();
@@ -15005,9 +15025,9 @@ describe("native playback frontend", () => {
     const live = (await moreTrackActions()).find(button => button.textContent?.trim() === "Find live versions")!;
     expect(mocks.call.mock.calls.some(([name]) => name === "search_live_artists")).toBe(false);
     live.click();
-    await waitFor(() => expect(document.querySelector<HTMLInputElement>(".concert-view input")?.value).toBe(savedTrack.artist));
-    expect(mocks.call.mock.calls.some(([name]) => name === "search_live_artists")).toBe(false);
-    document.querySelector<HTMLFormElement>(".concert-view form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    // The named artist is searched at once, with no second press.
+    await waitFor(() => expect(mocks.call.mock.calls.filter(([name]) => name === "search_live_artists")).toHaveLength(1));
+    expect(document.querySelector<HTMLInputElement>(".concert-view input")?.value).toBe(savedTrack.artist);
     await waitFor(() => expect(document.querySelector(".concert-view .result")?.textContent).toContain(savedTrack.artist));
     expect(document.querySelector(".playing-info")).toBeNull();
     expect(mocks.call.mock.calls.some(([name]) => name === "search_live_songs")).toBe(false);
@@ -15067,7 +15087,7 @@ describe("native playback frontend", () => {
     unmountApp = () => { void unmount(instance); };
     await settle();
     [...document.querySelectorAll<HTMLButtonElement>("nav button")].find(button => button.textContent?.includes("Search"))!.click();
-    await waitFor(() => expect(document.querySelector('[aria-label="Browse music"]')).not.toBeNull());
+    await waitFor(() => expect(document.querySelector('[aria-label="Search music"]')).not.toBeNull());
     const input = document.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     const draft = "Radio stations in Canada";
     input.value = draft;
@@ -15088,7 +15108,7 @@ describe("native playback frontend", () => {
     unmountApp = () => { void unmount(instance); };
     await settle();
     document.querySelector<HTMLButtonElement>('nav button[aria-label="Search"]')!.click();
-    await waitFor(() => expect(document.querySelector('[aria-label="Browse music"]')).not.toBeNull());
+    await waitFor(() => expect(document.querySelector('[aria-label="Search music"]')).not.toBeNull());
     const search = () => document.querySelector<HTMLInputElement>('[aria-label="Search music"]');
     const draft = "folk artists in Chile";
     search()!.value = draft;
@@ -16055,14 +16075,18 @@ describe("native playback frontend", () => {
       document.querySelector<HTMLButtonElement>("footer .phone-recording-links ." + link + "-link")!.click();
       await settle();
     }
+    const bottomTab = () => document.querySelector(".phone-tabs [aria-current=page]")?.getAttribute("aria-label");
     await tap("artist");
     await waitFor(() => expect(document.querySelector(".artist-heading h2")?.textContent).toBe(track.artist));
+    // Opened from the library, these pages stay under Library.
+    if (surface === "row") expect(bottomTab()).toBe("Library");
     if (surface === "row") {
       document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();
       await settle();
     }
     await tap("album");
     await waitFor(() => expect(document.querySelector(".release-view h1")?.textContent).toBe(track.album));
+    if (surface === "row") expect(bottomTab()).toBe("Library");
     expect(document.querySelector(".phone-np")).toBeNull();
   });
 
@@ -18358,10 +18382,18 @@ describe("narrow phone navigation", () => {
     document.querySelector<HTMLFormElement>(".concert-view form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await waitFor(() => expect(document.querySelector(".concert-view .result")?.textContent).toContain(artist.name));
     document.querySelector<HTMLButtonElement>(".concert-view .result")!.click();
-    await waitFor(() => expect(year()).not.toBeNull());
-    expect(document.querySelector(".concert-view .result")?.textContent).toContain(latest.venue.name);
+    // The year filter lives in the filter window of the phone's one top row.
+    const yearWindow = async () => {
+      await waitFor(() => expect(document.querySelector(".concert-view .phone-filters-open")).not.toBeNull());
+      if (!year()) document.querySelector<HTMLButtonElement>(".concert-view .phone-filters-open")!.click();
+      await waitFor(() => expect(year()).not.toBeNull());
+    };
+    const closeWindow = async () => { document.querySelector<HTMLButtonElement>(".phone-sheet .sheet-close")!.click(); await waitFor(() => expect(year()).toBeNull()); };
+    await waitFor(() => expect(document.querySelector(".concert-view .result")?.textContent).toContain(latest.venue.name));
+    await yearWindow();
     year()!.value = "1977";
     year()!.dispatchEvent(new Event("change", { bubbles: true }));
+    await closeWindow();
     await waitFor(() => expect(document.querySelector(".concert-view .result")?.textContent).toContain(venue.name));
     expect(liveReads()[2]?.[1]).toMatchObject({ artistId: artist.id, year: 1977 });
     const list = document.querySelector<HTMLElement>(".concert-view")!;
@@ -18375,9 +18407,11 @@ describe("narrow phone navigation", () => {
     touch(page, "pointerdown", 4);
     touch(page, "pointermove", 241);
     touch(page, "pointerup", 241);
-    await waitFor(() => expect(year()?.value).toBe("1977"));
+    await waitFor(() => expect(source()).toBeNull());
     expect(document.querySelector<HTMLElement>(".concert-view")?.scrollTop).toBe(123);
-    expect(source()).toBeNull();
+    await yearWindow();
+    expect(year()?.value).toBe("1977");
+    await closeWindow();
     expect([...document.querySelectorAll(".concert-view button")].map(button => button.textContent)).not.toContain("Forward");
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", altKey: true, bubbles: true }));
     await waitFor(() => expect(source()?.value).toBe(`source_${second}`));
@@ -18737,21 +18771,24 @@ describe("narrow phone navigation", () => {
     expect(header.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.disabled).toBe(true);
     expect(header.querySelector('[aria-label="New playlist"]')).toBeNull();
     const submit = document.querySelector<HTMLButtonElement>('.search-form button[type="submit"]')!;
-    expect(submit.getAttribute("aria-label")).toBe("Search");
-    expect(submit.textContent?.trim()).toBe("");
-    const filters = document.querySelector<HTMLButtonElement>(".phone-filters-open")!;
-    expect(filters.getAttribute("aria-label")).toBe("Search options");
-    expect(filters.querySelector(".phone-filters-badge")).toBeNull();
+    expect(submit.textContent?.trim()).toBe("Search");
+    expect(submit.classList.contains("sr-only")).toBe(true);
+    // The start page is one field: no type or filter button until there is something to filter.
+    expect(document.querySelector(".phone-filters-open")).toBeNull();
+    expect(document.querySelector(".phone-search-type")).toBeNull();
   });
   it("keeps Radio under Search on a phone and restores an unsubmitted draft with Back", async () => {
     await mountPhone();
     document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Search"]')!.click();
-    await waitFor(() => expect(document.querySelector(".initial-type-tabs [data-tab-id=radio]")).not.toBeNull());
+    await waitFor(() => expect(document.querySelector(".phone-start .explore button.radio")).not.toBeNull());
     const input = document.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     input.value = "Unsubmitted station name";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
-    document.querySelector<HTMLButtonElement>(".initial-type-tabs [data-tab-id=radio]")!.click();
+    // With text typed the start page is gone: the type button carries the draft to Radio.
+    document.querySelector<HTMLButtonElement>(".phone-search-type")!.click();
+    await settle();
+    [...document.querySelectorAll<HTMLButtonElement>(".type-sheet button")].find(button => button.querySelector("span")?.textContent === "Radio")!.click();
     await waitFor(() => expect(document.querySelector(".radio-page")).not.toBeNull());
     expect(document.querySelector('.phone-tabs [aria-label="Search"]')?.getAttribute("aria-current")).toBe("page");
     document.querySelector<HTMLButtonElement>('.radio-page [aria-label="Go back"]')!.click();

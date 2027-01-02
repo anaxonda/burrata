@@ -274,26 +274,26 @@
   .folder-tree-heading { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 2px 2px 5px 8px; color: var(--muted, #9a9da9); font-size: .72rem; letter-spacing: .08em; text-transform: uppercase; }
   .folder-tree-heading-actions { display: flex; align-items: center; gap: 1px; }
   .folder-tree-heading button { border: 0; background: transparent; color: inherit; border-radius: var(--preset-corner, 5px); min-width: 24px; height: 24px; cursor: pointer; font-size: 1rem; }
-  .folder-tree-heading button:hover, .folder-tree-heading button:focus-visible { background: var(--surface-hover, #ffffff12); color: var(--text, #fff); }
+  .folder-tree-heading button:hover, .folder-tree-heading button:focus-visible { background: var(--raised); color: var(--text, #fff); }
   .folder-tree-heading .folder-tree-title { min-width: 0; padding: 2px 4px; text-align: left; font: inherit; letter-spacing: inherit; text-transform: inherit; }
   .folder-tree-list { display: grid; gap: 1px; max-height: 220px; overflow: auto; }
   .folder-tree-node { min-width: 0; position: relative; display: flex; align-items: center; }
   .folder-tree-node [role=treeitem] { flex: 1; width: 100%; min-width: 0; min-height: 29px; display: flex; align-items: center; gap: 5px; padding: 3px 28px 3px calc(7px + var(--folder-depth) * 13px); border: 0; border-radius: var(--preset-corner, 6px); background: transparent; color: var(--text, #e5e7eb); text-align: left; cursor: pointer; font: inherit; font-size: .82rem; }
-  .folder-tree-node [role=treeitem]:hover, .folder-tree-node [role=treeitem]:focus-visible { background: var(--surface-hover, #ffffff12); outline: none; }
+  .folder-tree-node [role=treeitem]:hover, .folder-tree-node [role=treeitem]:focus-visible { background: var(--raised); outline: none; }
   .folder-tree-node [role=treeitem]:focus-visible { box-shadow: var(--preset-focus, none); }
-  .folder-tree-node [role=treeitem].selected { background: var(--accent-soft, #ffffff16); color: var(--accent, #f1f1f1); }
+  .folder-tree-node [role=treeitem].selected { background: var(--row-selected-bg); color: var(--accent, #f1f1f1); }
   .folder-tree-chevron { width: 12px; flex: 0 0 12px; text-align: center; color: var(--muted, #9a9da9); cursor: pointer; }
   .folder-tree-icon :global(svg) { width:16px; height:16px; }
   .selected .folder-tree-icon { color:var(--accent); }
   .folder-tree-icon { display:grid; place-items:center; flex: 0 0 16px; color: var(--muted, #9a9da9); }
   .folder-tree-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .folder-tree-remove { position: absolute; right: 3px; width: 23px; height: 23px; border: 0; border-radius: var(--preset-corner, 5px); background: transparent; color: var(--muted, #9a9da9); cursor: pointer; }
-  .folder-tree-remove:hover, .folder-tree-remove:focus-visible { background: var(--surface-hover, #ffffff12); color: var(--text, #fff); }
+  .folder-tree-remove:hover, .folder-tree-remove:focus-visible { background: var(--raised); color: var(--text, #fff); }
   .folder-tree-empty, .folder-tree-error { margin: 3px 8px; color: var(--muted, #9a9da9); font-size: .76rem; }
   .folder-tree-error-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 3px 8px; }
   .folder-tree-error-row .folder-tree-error { margin: 0; }
   .folder-tree-error { color: var(--danger, #e89a9a); }
   .folder-tree-retry { border: 1px solid currentColor; background: transparent; color: var(--text, #e5e7eb); border-radius: var(--preset-corner, 5px); padding: 2px 7px; cursor: pointer; font: inherit; font-size: .74rem; }
-  .folder-tree-retry:hover, .folder-tree-retry:focus-visible { background: var(--surface-hover, #ffffff12); }
+  .folder-tree-retry:hover, .folder-tree-retry:focus-visible { background: var(--raised); }
   .folder-tree-retry:disabled { opacity: .6; cursor: default; }
 </style>

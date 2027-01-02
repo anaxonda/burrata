@@ -41,7 +41,7 @@ function render(props: Record<string, unknown> = {}) {
   return target;
 }
 
-it("puts the phone results filter in the sticky list and keeps a single page action outside the sheet", async () => {
+it("keeps the phone results filter in the filter window and keeps a single page action outside the sheet", async () => {
   vi.spyOn(phone, "isPhone").mockReturnValue(true);
   const row = (id: string, title: string) => ({ id, kind: "track", sourceId: "youtube-music", title,
     track: { id, provider: "youtube-music", providerId: id, artist: "Fixture Artist", title, sourceUrl: "", favorite: false } });
@@ -51,15 +51,11 @@ it("puts the phone results filter in the sticky list and keeps a single page act
   const target = render({ query: "fixture", initialSources: ["youtube-music"],
     availableSources: [{ id: "youtube-music", name: "YouTube Music", kinds: ["track"] }], searchSource });
   await settle();
-  target.querySelector<HTMLButtonElement>(".phone-results-filter.sticky-toolbar .list-header-options")!.click();
-  await settle();
-  const query = target.querySelector<HTMLInputElement>('.phone-results-filter.sticky-toolbar input[aria-label="Filter results"]')!;
-  expect(query).not.toBeNull();
-  expect(query.closest(".search-content")).toBeTruthy();
-  expect(query.closest(".search-toolbar")).toBeNull();
-  expect(target.querySelector(".phone-results-heading")).toBeNull();
+  expect(target.querySelector(".results-text-filter")).toBeNull();
   target.querySelector<HTMLButtonElement>(".phone-filters-open")!.click();
   await settle();
+  const query = target.querySelector<HTMLInputElement>('.search-toolbar input[aria-label="Filter results"]')!;
+  expect(query).not.toBeNull();
   expect(target.querySelector(".phone-filters-badge")).toBeNull();
   expect(target.querySelector(".search-toolbar .collect-more")).toBeNull();
   expect(target.querySelectorAll(".source-results .load-more")).toHaveLength(1);
@@ -88,12 +84,15 @@ it.each([{ narrow: true, merged: false }, { narrow: false, merged: true }])(
       availableSources: [{ id: "musicbrainz", name: "MusicBrainz", kinds: ["artist", "album"] }], searchSource });
     await settle();
     if (narrow) {
-      [...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Artists")!.click();
+      target.querySelector<HTMLButtonElement>(".phone-search-type")!.click();
+      await settle();
+      [...document.querySelectorAll<HTMLButtonElement>(".type-sheet button")].find(button => button.querySelector("span")?.textContent === "Artists")!.click();
+      await settle();
+      target.querySelector<HTMLButtonElement>(".phone-filters-open")!.click();
       await settle();
     }
-    if (narrow) { target.querySelector<HTMLButtonElement>(".list-header-options")!.click(); await settle(); }
     const field = target.querySelector<HTMLInputElement>('input[aria-label="Filter results"]')!;
-    expect(field.closest(".sticky-toolbar")).not.toBeNull();
+    expect(field.closest(narrow ? ".search-toolbar" : ".sticky-toolbar")).not.toBeNull();
     const count = searchSource.mock.calls.length;
     const setFilter = async (text: string) => {
       field.value = text;
@@ -2988,7 +2987,7 @@ describe("SearchPanel", () => {
     target.querySelector<HTMLFormElement>(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
 
-    for (const label of ["Released from", "Released through"]) {
+    for (const label of ["Released from", "Released to"]) {
       const bound = target.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
       bound.value = "1985";
       bound.dispatchEvent(new Event("input", { bubbles: true }));

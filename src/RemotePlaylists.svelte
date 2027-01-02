@@ -11,6 +11,8 @@
   import { appendPageWithinLimit } from "./remote-playlist-paging";
   import TrackList from "./TrackList.svelte";
   import { isPhone } from "./lib/phone.svelte";
+  import ListHeader from "./ListHeader.svelte";
+  import { matchesListFilter } from "./lib/list-filter";
   import type { RemoteYoutubeChannelVideosPage, Track } from "./lib/types";
   type Provider = "spotify" | "youtube";
   type RemotePlaylist = {
@@ -73,6 +75,9 @@
   let channelTab = $state<"videos" | "playlists">("videos");
   let channelPage = $state<RemoteYoutubeChannelVideosPage | null>(null);
   let channelTracks = $state<Track[]>([]);
+  // Narrows the loaded uploads only; it never reads the channel again.
+  let channelFilter = $state("");
+  const shownChannelTracks = $derived(channelTracks.filter(track => matchesListFilter(channelFilter, track.title)));
   let channelCursor = $state<string | null>(null);
   let channelSeenCursors = new Set<string>();
   let channelLoading = $state(false);
@@ -662,11 +667,16 @@
     {/if}
     {#if provider === "youtube" && initialOwner.trim() && channelTab === "videos"}
       <section class="remote-channel-videos" aria-label="YouTube channel videos">
-        {#if channelPage}<p class="remote-profile-scope">Public uploads from {channelPage.title}. Uploader names are source context, not recording-artist credits.</p>{/if}
+        {#if channelTracks.length}
+          <ListHeader bind:value={channelFilter} ariaLabel="Filter loaded videos" listName="loaded videos" resultCount={shownChannelTracks.length} totalCount={channelTracks.length} noun="video" />
+          {#if channelCursor && channelFilter.trim()}<p class="remote-notice">Covers only the {channelTracks.length} loaded; more exist.</p>{/if}
+          {#if !shownChannelTracks.length}<p class="remote-empty" role="status">No loaded videos match.</p>{/if}
+        {/if}
+        {#if channelPage}<p class="remote-profile-scope" class:scope-behind-filter={channelTracks.length > 0}>Public uploads from {channelPage.title}. Uploader names are source context, not recording-artist credits.</p>{/if}
         {#if channelLoading}<p class="remote-loading" role="status">Loading channel videos…</p>{/if}
         {#if channelError}<p class="remote-error" role="alert">{cleanErrorText(channelError)}</p>{/if}
         {#if channelNotice}<p class="remote-notice" role="status">{channelNotice}</p>{/if}
-        {#if channelTracks.length}<TrackList presentation="playlist" tracks={channelTracks} scrollContainer={phoneScroller} showUpcomingAvailability selectionContext={`youtube-channel:${channelPage?.channelId || profileUrl}`} listLabel={`${channelPage?.title || "YouTube channel"} videos`} meta={isPhone() ? undefined : (track) => {
+        {#if shownChannelTracks.length}<TrackList presentation="playlist" tracks={shownChannelTracks} scrollContainer={phoneScroller} showUpcomingAvailability selectionContext={`youtube-channel:${channelPage?.channelId || profileUrl}`} listLabel={`${channelPage?.title || "YouTube channel"} videos`} meta={isPhone() ? undefined : (track) => {
           const provenance = track.provenance && typeof track.provenance === "object" ? track.provenance as Record<string, unknown> : {};
           const uploader = typeof provenance.uploaderChannelTitle === "string" ? provenance.uploaderChannelTitle : "YouTube channel";
           return `Uploaded by ${uploader} · recording artist unverified`;
@@ -756,13 +766,15 @@
 </section>
 
 <style>
+  /* On a phone the filter field takes this sentence's place; screen readers still hear it. */
+  :global(.app-shell.phone) .remote-profile-scope.scope-behind-filter { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .remote-playlists { container-type:inline-size; min-width:0; min-height:0; height:100%; overflow:auto; align-content:start; display:grid; gap:6px; color:var(--text); }
   .remote-provider-tabs .remote-close { flex:none; margin-left:auto; padding:3px 9px; font-size:20px; line-height:1; }
   .remote-provider-tabs { display:flex; align-items:center; }
   /* The name takes its own line where the two actions would squeeze it. */
   .remote-profile-heading { min-width:0; display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:5px 8px; border-bottom:1px solid var(--line); }
   .remote-profile-heading>div { flex:1 1 200px; min-width:0; display:grid; gap:2px; }
-  .remote-open-channel { display:inline-flex; align-items:center; min-height:var(--button-min-height,32px); padding:0 8px; border:1px solid var(--button-edge,transparent); border-radius:var(--button-radius,8px); background:var(--button-fill); color:var(--text); font-size:11px; text-decoration:none; white-space:nowrap; }
+  .remote-open-channel { display:inline-flex; align-items:center; min-height:var(--button-min-height,32px); padding:0 8px; border:1px solid var(--button-edge,transparent); border-radius:var(--preset-corner, var(--button-radius,8px)); background:var(--button-fill); color:var(--text); font-size:11px; text-decoration:none; white-space:nowrap; }
   .remote-profile-heading span,.remote-profile-scope { color:var(--muted); font-size:11px; }
   .remote-profile-heading strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
   .remote-profile-heading button { flex:none; margin-left:auto; padding:4px 8px; font-size:11px; }
@@ -773,12 +785,12 @@
   .remote-selection-actions { display:flex; flex-wrap:wrap; gap:6px; }
   .remote-selection-actions button { padding:5px 8px; font-size:10px; }
   .remote-picker-grid { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; align-items:start; }
-  .remote-picker-main { min-width:0; padding:7px; border:1px solid var(--line); border-radius:8px; background:var(--surface); }
+  .remote-picker-main { min-width:0; padding:7px; border:1px solid var(--line); border-radius:var(--preset-corner, 8px); background:var(--surface); }
   .remote-picker-main { display:grid; gap:6px; }
   .remote-search-form { min-width:0; display:flex; gap:6px; }
   .remote-profile-choices { display:grid; gap:5px; margin:0; padding:0; list-style:none; }
-  .remote-profile-choices li { min-width:0; display:flex; align-items:center; justify-content:space-between; gap:8px; padding:7px; border-radius:6px; background:var(--raised); }
-  .profile-art { position:relative; display:grid; flex:0 0 34px; place-items:center; width:34px; height:34px; overflow:hidden; border-radius:50%; background:var(--surface); color:var(--muted); }
+  .remote-profile-choices li { min-width:0; display:flex; align-items:center; justify-content:space-between; gap:8px; padding:7px; border-radius:var(--preset-corner, 6px); background:var(--raised); }
+  .profile-art { position:relative; display:grid; flex:0 0 34px; place-items:center; width:34px; height:34px; overflow:hidden; border-radius:var(--cover-round, 50%); background:var(--surface); color:var(--muted); }
   .profile-art img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
   .remote-profile-choices li>div { min-width:0; display:grid; gap:3px; }
   .remote-profile-choices strong,.remote-profile-choices span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -787,7 +799,7 @@
   .remote-profile-choices button { flex:none; padding:5px 8px; font-size:10px; }
   .remote-url-help { margin:0; color:var(--muted); font-size:10px; line-height:1.4; }
   .remote-url-list { display:grid; gap:5px; max-height:140px; overflow:auto; margin:0; padding:0; list-style:none; }
-  .remote-url-list li { min-width:0; display:flex; align-items:center; gap:6px; padding:6px; border-radius:6px; background:var(--raised); }
+  .remote-url-list li { min-width:0; display:flex; align-items:center; gap:6px; padding:6px; border-radius:var(--preset-corner, 6px); background:var(--raised); }
   .remote-url-list label { min-width:0; flex:1; display:flex; align-items:center; gap:6px; font-size:10px; }
   .remote-url-list label span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .remote-url-list li button { flex:none; padding:2px 6px; }
@@ -795,9 +807,9 @@
   .remote-search-form button,.remote-mine-bar button,.remote-more { flex:none; padding:6px 10px; font-size:11px; }
   .remote-mine-bar { display:flex; align-items:center; justify-content:space-between; gap:8px; color:var(--muted); font-size:11px; }
   .remote-result-list,.remote-import-results { display:grid; gap:4px; min-width:0; max-height:none; overflow:visible; margin:0; padding:0; list-style:none; }
-  .remote-result-row { min-width:0; display:grid; grid-template-columns:18px 32px minmax(0,1fr) auto; gap:6px; align-items:center; padding:4px; border-radius:6px; background:var(--raised); }
+  .remote-result-row { min-width:0; display:grid; grid-template-columns:18px 32px minmax(0,1fr) auto; gap:6px; align-items:center; padding:4px; border-radius:var(--preset-corner, 6px); background:var(--raised); }
   .remote-select { display:grid; place-items:center; }
-  .remote-artwork { width:32px; height:32px; border-radius:5px; object-fit:cover; background:var(--surface); }
+  .remote-artwork { width:32px; height:32px; border-radius:var(--preset-corner, 5px); object-fit:cover; background:var(--surface); }
   .remote-no-art { display:grid; place-items:center; color:var(--muted); font-size:19px; }
   .remote-result-copy { min-width:0; display:grid; gap:3px; }
   .remote-result-copy span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -817,4 +829,6 @@
   .remote-notice { color:var(--success,#5bab8a); }
   @container (max-width:650px) { .remote-picker-grid { grid-template-columns:minmax(0,1fr); } }
   @container (max-width:390px) { .remote-result-row { grid-template-columns:18px 32px minmax(0,1fr); } .remote-artwork { width:32px;height:32px; }.remote-imported { grid-column:3; } .remote-search-form { flex-wrap:wrap; }.remote-search-form input { flex:1 1 120px; } }
+  .remote-error::before { content: "✕ "; }
+  .remote-notice::before { content: "✓ "; }
 </style>

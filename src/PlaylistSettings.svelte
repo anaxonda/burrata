@@ -107,7 +107,7 @@
   </details>
 {/if}
 {#if part === "all" || part === "exports"}
-  <SettingRow id="playlist-export-settings" label="Include yt-dlp search links in exports" info="Adds optional search links to exported playlist files by default. Each export can override this.">
+  <SettingRow id="playlist-export-settings" label="Search links in exported playlists" info="Songs without a link get a search that some players use to find them online. Each export can change this.">
     <input type="checkbox" class="setting-switch" role="switch" id="playlist-export-search-links-setting" checked={includeYtdlpSearchDefault}
       onchange={event => onYtdlpSearchDefaultChange(event.currentTarget.checked)} />
   </SettingRow>
@@ -118,11 +118,11 @@
   p { margin:0 0 8px; color:var(--muted); font-size:12px; }
   .playlist-shortcuts > summary { cursor:pointer; font-weight:600; padding:10px 0; font-size:13px; }
   .slots { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin-bottom:8px; }
-  .slot-card { min-width:0; display:grid; gap:6px; padding:8px; border:1px solid var(--line); border-radius:8px; }
+  .slot-card { min-width:0; display:grid; gap:6px; padding:8px; border:1px solid var(--line); border-radius:var(--preset-corner, 8px); }
   .binding { margin-left:34px; }
   .binding > span { width:25px; color:var(--muted); font-size:10px; }
   .slot-card label { display:flex; flex-direction:row; align-items:center; gap:8px; min-width:0; margin:0; }
-  .key { display:grid; place-items:center; width:26px; height:26px; flex:none; border:1px solid var(--line); border-radius:6px; color:var(--muted); font-size:11px; }
+  .key { display:grid; place-items:center; width:26px; height:26px; flex:none; border:1px solid var(--line); border-radius:var(--preset-corner, 6px); color:var(--muted); font-size:11px; }
   .slot-card select,.slot-card input,form input { min-width:0; width:100%; }
   form { display:flex; gap:8px; }
   form button { flex:none; }

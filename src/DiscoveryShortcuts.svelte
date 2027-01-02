@@ -80,8 +80,8 @@
     gap: 4px;
     overflow-wrap: anywhere;
   }
-  .explore .concerts { --tint: color-mix(in srgb, #f09a5b 83%, var(--text)); }
-  .explore .works { --tint: color-mix(in srgb, #b087df 83%, var(--text)); }
+  .explore .concerts { --tint: var(--cat-6); }
+  .explore .works { --tint: var(--cat-5); }
   .explore svg { flex: none; width: 25px; height: 18px; color: var(--tint); }
   .explore strong { font-size: .9rem; }
   .explore button:hover, .explore button:focus-visible { border-color: var(--tint); background: color-mix(in srgb, var(--tint) 13%, var(--surface)); }

@@ -21,7 +21,7 @@
 </label>
 
 <style>
-  fieldset { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 8px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+  fieldset { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 8px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--preset-corner, 8px); }
   legend { padding: 0 4px; color: var(--muted); font-size: 11px; font-weight: 650; }
   label { display: flex; gap: 6px; align-items: center; font-size: 13px; }
   .source { display: grid; justify-items: start; gap: 4px; margin: 8px 0; color: var(--muted); }

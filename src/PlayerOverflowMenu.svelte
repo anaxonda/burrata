@@ -62,7 +62,7 @@
 
 <style>
   .player-overflow { position:relative; flex:0 0 auto; }
-  .player-overflow-trigger { display:grid; place-items:center; min-width:36px; width:36px; height:36px; padding:0; border:0; border-radius:8px; background:transparent; color:var(--muted); font-size:20px; line-height:1; cursor:pointer; }
+  .player-overflow-trigger { display:grid; place-items:center; min-width:36px; width:36px; height:36px; padding:0; border:0; border-radius:var(--preset-corner, 8px); background:transparent; color:var(--muted); font-size:20px; line-height:1; cursor:pointer; }
   .player-overflow-trigger:hover, .player-overflow-trigger[aria-expanded="true"] { background:var(--raised); color:var(--accent); }
   .player-overflow-trigger:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   :global(.player-overflow-item[aria-pressed="true"]) { color:var(--accent); background:var(--raised); }

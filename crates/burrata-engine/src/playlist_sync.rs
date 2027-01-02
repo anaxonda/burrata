@@ -2126,7 +2126,9 @@ pub async fn preview_portable_playlist_import_with_options(
                     .find(|section| section.id == id)
                     .map(|section| section.name.clone())
             }),
-            status: if tracks
+            status: if entry.track.concert_track().is_some() {
+                "exactSource".into()
+            } else if tracks
                 .get(index)
                 .is_some_and(|track| track.provider != "import")
             {
@@ -2154,7 +2156,9 @@ pub async fn preview_portable_playlist_import_with_options(
     let mut provider_failures = 0usize;
     if !provider_ids.is_empty() {
         for (index, entry) in input.entries.iter().enumerate() {
-            if entries[index].status == "exactLocal" || !searched.insert(tracks[index].id.clone()) {
+            if matches!(entries[index].status.as_str(), "exactLocal" | "exactSource")
+                || !searched.insert(tracks[index].id.clone())
+            {
                 continue;
             }
             // Bound latency and provider traffic for large files. Each repeated
@@ -2691,7 +2695,7 @@ fn portable_import_target(
                 .get_json_preference("playlistPreferences.v1")?
                 .and_then(|value| value["favoritesPlaylistId"].as_str().map(str::to_owned));
             if favorites_id.as_deref() == Some(id) {
-                return Err("Choose a regular named playlist instead of Favorites".into());
+                return Err("Choose a regular named playlist instead of Liked Songs".into());
             }
             let tracks = store.list_tracks("collection", Some(id))?;
             let hierarchy = crate::playlist_hierarchy::load(store)?;
@@ -3220,6 +3224,14 @@ fn resolve_portable_import_tracks(
     let mut exact = 0;
     let mut ambiguous = 0;
     for entry in &input.entries {
+        // A concert song is that song on that tape: no library copy of the name stands in.
+        if let Some(track) = entry.track.concert_track() {
+            tracks.push(match store.get_track(&track.id)? {
+                Some(saved) => ReadSong::Known(saved),
+                None => ReadSong::New(track),
+            });
+            continue;
+        }
         let candidates = assets
             .iter()
             .filter(|asset| portable_identity_matches(&entry.track, &asset.track))
@@ -6125,7 +6137,7 @@ fn write_mirrors(
             ) {
                 Ok((_, _, Some(sections))) if !sections.sections.is_empty() => {
                     warnings.push(format!(
-                    "{}: this Liked Songs file contains playlist sections that Favorites cannot store; import it as a playlist to preserve them. The file and favorites were kept for review",
+                    "{}: this Liked Songs file contains playlist sections that Liked Songs cannot store; import it as a playlist to preserve them. The file and Liked Songs were kept for review",
                     original_favorites_path.display()
                 ));
                     state.paused_mirrors.insert("favorites".into());
@@ -6157,7 +6169,7 @@ fn write_mirrors(
                 }
                 Ok((_, unresolved, _)) => {
                     warnings.push(format!(
-                    "{}: Liked Songs mirror has {unresolved} unresolved entries; the file and favorites were kept for review",
+                    "{}: Liked Songs mirror has {unresolved} unresolved entries; the file and Liked Songs were kept for review",
                     original_favorites_path.display()
                 ));
                     state.paused_mirrors.insert("favorites".into());
@@ -6165,7 +6177,7 @@ fn write_mirrors(
                 }
                 Err(error) => {
                     warnings.push(format!(
-                    "{}: Liked Songs edit could not be applied ({error}); the file and favorites were kept for review",
+                    "{}: Liked Songs edit could not be applied ({error}); the file and Liked Songs were kept for review",
                     original_favorites_path.display()
                 ));
                     state.paused_mirrors.insert("favorites".into());
@@ -14945,7 +14957,7 @@ mod tests {
             .warnings
             .iter()
             .any(|warning| warning.contains("import it as a playlist")
-                && warning.contains("favorites were kept")));
+                && warning.contains("Liked Songs were kept")));
         assert_eq!(fs::read_to_string(&favorites_path).unwrap(), sectioned);
         assert_eq!(
             read_state(&store).unwrap().mirror_hashes["favorites"],
@@ -16854,3 +16866,7 @@ mod tests {
 #[cfg(test)]
 #[path = "playlist_cross_local_tests.rs"]
 mod cross_local_tests;
+
+#[cfg(test)]
+#[path = "playlist_idle_cost_tests.rs"]
+mod idle_cost_tests;

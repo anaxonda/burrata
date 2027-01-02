@@ -377,7 +377,7 @@
   .persons th { width: var(--person); }
   .others { margin-bottom: 8px; }
   .met { font-weight: 700; color: var(--accent); }
-  .inside { border-radius: 3px; }
+  .inside { border-radius: var(--preset-corner, 3px); }
   @media (hover: hover) { .inside:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); cursor: help; } }
   .none { color: var(--context-menu-muted, var(--muted)); }
   /* The actions stay in view below what scrolls. */

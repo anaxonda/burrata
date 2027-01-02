@@ -521,7 +521,7 @@ describe("RadioView for a guest", () => {
     if (status === "failed") {
       expect(document.body.textContent).toContain("Could not load shared stations.");
       expect(document.body.textContent).not.toContain("No stations are shared.");
-      document.querySelector<HTMLButtonElement>('[aria-label="Retry loading shared stations"]')!.click();
+      document.querySelector<HTMLButtonElement>('.page-error-retry')!.click();
       expect(retry).toHaveBeenCalledOnce();
     } else {
       expect(document.body.textContent).toContain("No stations are shared.");
@@ -537,11 +537,21 @@ describe("RadioView for a guest", () => {
     await vi.advanceTimersByTimeAsync(120_000);
     expect(new Set(mocks.call.mock.calls.map(([tool]) => tool))).toEqual(new Set(["resolve_radio_station_artwork"]));
     expect(document.querySelector("h1")?.textContent).toBe("Jazz Harbour");
-    for (const absent of [".history", ".radio-playlist-capture", ".identify-button", ".edit-station-url", '[aria-label^="More actions"]', '[aria-label="Filter stations"]']) {
+    for (const absent of [".history", ".radio-playlist-capture", ".identify-button", ".edit-station-url", '[aria-label="Filter stations"]']) {
       expect(document.querySelector(absent), absent).toBeNull();
     }
     document.querySelector<HTMLButtonElement>('[aria-label="Pause Jazz Harbour"]')!.click();
     expect(onPausePlayback).toHaveBeenCalled();
+  });
+
+  it("gives a guest's station a menu with only what a guest may do", async () => {
+    const play = vi.fn(), queue = vi.fn(), toggleSaved = vi.fn(), source = vi.fn();
+    await show({ savedStations: [found], selectedStationId: found.id, stationActions: () => ({ play, queue, saved: false, toggleSaved, source }),
+      directory: { search: { ...nothing, query: "jazz", found: [found] }, onSearch: vi.fn(), onOpen: vi.fn() } });
+    document.querySelector<HTMLButtonElement>('.station-actions [aria-label="More actions for Jazz Harbour"]')!.click();
+    await tick();
+    const entries = [...document.querySelectorAll(".action-menu [data-action], .phone-sheet [data-action]")].map(item => item.getAttribute("data-action"));
+    expect(entries.sort()).toEqual(["favorite", "play", "queue", "source"]);
   });
 });
 

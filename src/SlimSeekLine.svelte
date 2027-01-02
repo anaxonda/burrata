@@ -55,13 +55,13 @@
 
 <style>
   .slim { position: relative; height: 16px; display: flex; align-items: center; cursor: pointer; touch-action: none; }
-  .track { position: relative; width: 100%; height: 3px; border-radius: 2px; background: color-mix(in srgb, currentColor 46%, transparent); }
-  .fill { position: absolute; inset: 0; border-radius: 2px; transform-origin: 0 50%; background: var(--sl-accent); will-change: transform; }
+  .track { position: relative; width: 100%; height: 3px; border-radius: var(--preset-corner, 2px); background: color-mix(in srgb, currentColor 46%, transparent); }
+  .fill { position: absolute; inset: 0; border-radius: var(--preset-corner, 2px); transform-origin: 0 50%; background: var(--sl-accent); will-change: transform; }
   .knob { position: absolute; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 3px color-mix(in srgb, var(--sl-accent) 35%, transparent), 0 1px 4px rgba(0,0,0,.4); opacity: 0; transition: opacity .15s; pointer-events: none; }
   .slim:hover .knob { opacity: 1; }
   .bm { position: absolute; top: 50%; width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px; border-radius: 50%; background: var(--sl-accent); box-shadow: 0 0 0 1.5px rgba(255,255,255,.85); }
-  .slim-loading { position: absolute; inset: 0; overflow: hidden; border-radius: 2px; pointer-events: none; animation: slim-load-in .2s ease .15s backwards; }
-  .slim-loading i { position: absolute; inset: 0 auto 0 0; width: 32%; border-radius: 2px; background: currentColor; animation: slim-load 1.4s ease-in-out infinite; }
+  .slim-loading { position: absolute; inset: 0; overflow: hidden; border-radius: var(--preset-corner, 2px); pointer-events: none; animation: slim-load-in .2s ease .15s backwards; }
+  .slim-loading i { position: absolute; inset: 0 auto 0 0; width: 32%; border-radius: var(--preset-corner, 2px); background: currentColor; animation: slim-load 1.4s ease-in-out infinite; }
   @keyframes slim-load-in { from { opacity: 0; } }
   @keyframes slim-load { from { transform: translateX(-100%); } to { transform: translateX(313%); } }
   @keyframes slim-load-calm { from { opacity: .35; } to { opacity: .9; } }

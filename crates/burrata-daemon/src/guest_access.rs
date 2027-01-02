@@ -452,7 +452,7 @@ const ARTIST_PLACE_TOOLS: &[&str] = &[
     "get_artist_popularity",
 ];
 
-const REGIONAL_CHART_TOOLS: &[&str] = &["get_regional_song_chart"];
+const REGIONAL_CHART_TOOLS: &[&str] = &["get_regional_song_chart", "get_period_popularity"];
 
 pub(crate) fn public_music_metadata(name: &str) -> bool {
     LIVE_CONCERT_TOOLS.contains(&name)
@@ -1279,6 +1279,7 @@ pub const ONLINE_STREAM_PROVIDERS: &[&str] = &[
     "monochrome",
     "itunes",
     "deezer",
+    "relisten",
 ];
 
 /// A guest with Search online at a Spotify level that allows `get_remote_track` may play (and, with

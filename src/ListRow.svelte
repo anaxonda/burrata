@@ -6,7 +6,7 @@
   import { touchGestures } from "./lib/touch-gestures";
 
   export interface RowMenuPoint { x: number; y: number; rect: DOMRect | null }
-  let { title, subtitle = "", subtitleEnd, meta = "", round = false, active = false, selected = false, offline = "", device = "", art, icon = "", leading, below, trailing, onclick, oncontextmenu, onmenu, menuLabel = "", label, as = "div", class: className = "" }: {
+  let { title, subtitle = "", subtitleEnd, meta = "", round = false, active = false, selected = false, offline = "", device = "", art, icon = "", leading, below, trailing, onclick, oncontextmenu, onmenu, menuLabel = "", label, as = "div", kind, class: className = "" }: {
     title: string;
     /** One secondary line, ellipsised. */
     subtitle?: string;
@@ -40,6 +40,8 @@
     menuLabel?: string;
     label?: string;
     as?: "div" | "li";
+    /** What the row stands for (lib/print-theme.ts PageKind): colours its tile. */
+    kind?: string;
     class?: string;
   } = $props();
 
@@ -68,7 +70,7 @@
   {#if meta}<span class="phone-row-meta">{meta}</span>{/if}
 {/snippet}
 
-<svelte:element this={as} class={`phone-row list-row ${className}`} class:active class:selected oncontextmenu={contextMenu} use:touchGestures={gestures}>
+<svelte:element this={as} data-kind={kind} class={`phone-row list-row ${className}`} class:active class:selected oncontextmenu={contextMenu} use:touchGestures={gestures}>
   {@render leading?.()}
   {#if onclick}
     <button type="button" class="phone-row-main" aria-label={label} aria-current={active ? "true" : undefined} {onclick}>{@render inner()}</button>
@@ -94,9 +96,9 @@
   .phone-row.active { background: color-mix(in srgb, var(--accent) 12%, transparent); }
   .phone-row.active .phone-row-title { color: var(--accent); }
   .phone-row.selected { outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent); outline-offset: -2px; }
-  .phone-row-art { display: grid; flex: none; width: 48px; height: 48px; overflow: hidden; border-radius: 6px; background: var(--raised, #22262b); place-items: center; }
+  .phone-row-art { display: grid; flex: none; width: 48px; height: 48px; overflow: hidden; border-radius: var(--preset-corner, 6px); background: var(--raised, #22262b); place-items: center; }
   .phone-row-art:empty { background: none; }
-  .phone-row-art.round { border-radius: 50%; }
+  .phone-row-art.round { border-radius: var(--cover-round, 50%); }
   .phone-row-art :global(img) { width: 100%; height: 100%; object-fit: cover; }
   .phone-row-glyph { font-size: 20px; color: var(--muted); }
   .phone-row-copy { display: grid; gap: 1px; flex: 1 1 0; min-width: 0; }

@@ -8,14 +8,12 @@ export const PRINT_PALETTES = [
 ] as const;
 
 export const RAVE_PAPERS = {
-  yellow: [255, 233, 77],
-  orange: [255, 187, 116],
-  coral: [255, 160, 130],
-  pink: [253, 148, 211],
-  lilac: [213, 161, 251],
-  blue: [145, 193, 255],
-  green: [128, 243, 134],
-  turquoise: [109, 232, 231],
+  yellow: [251, 229, 58],
+  sky: [134, 213, 247],
+  orange: [255, 183, 102],
+  green: [162, 232, 168],
+  lime: [214, 244, 95],
+  coral: [255, 159, 144],
 } as const;
 
 export type RavePaper = keyof typeof RAVE_PAPERS;
@@ -28,33 +26,43 @@ export const APPEARANCE_PRESETS = [
   { value: "monochrome-dark", label: "Monochrome Dark" },
 ] as const;
 
-export function ravePaperForView(view: string): RavePaper {
-  switch (view) {
-    case "radio": return "turquoise";
-    case "search":
-    case "source-browser": return "blue";
-    case "collections": return "green";
-    case "artist":
-    case "works": return "lilac";
-    case "downloads":
-    case "charts": return "orange";
-    case "favorites": return "pink";
-    case "concerts":
-    case "history": return "coral";
-    default: return "yellow";
-  }
+/** What a page is about. It picks the Rave paper and the title mark; the playing song and open panels never change it. */
+export type PageKind = "tracks" | "albums" | "artists" | "playlists" | "liked" | "radio" | "history" | "search";
+
+const VIEW_KINDS: Record<string, PageKind> = {
+  radio: "radio", concerts: "radio", places: "radio",
+  search: "search", "source-browser": "search", charts: "search",
+  collections: "playlists", favorites: "liked", artist: "artists", works: "artists",
+};
+const LIBRARY_KINDS: Record<string, PageKind> = { tracks: "tracks", albums: "albums", artists: "artists", works: "artists", playlists: "playlists" };
+
+/** `tab` is the open Library tab; `open` is an album or artist page shown inside the view. Settings, History, Downloads,
+ * the phone's Library start and the other Library tabs share the history kind (Rave: yellow). */
+export function pageKind(view: string, tab?: string, open?: "album" | "artist" | null, section?: string | null): PageKind {
+  // the phone's Playlists and Radio sections are lists of their own over the Library view
+  if (section === "playlists" || section === "radio") return section;
+  if (open) return open === "album" ? "albums" : "artists";
+  return (view === "library" ? LIBRARY_KINDS[tab ?? ""] : VIEW_KINDS[view]) ?? "history";
 }
+
+/** The kind of a Library section, result-type tab or result heading: the one `data-kind` attribute that colours tiles, tab
+ * marks and empty covers (style.css). Undefined for anything that is not a kind of thing. */
+export function sectionKind(id: string): PageKind | undefined {
+  return SECTION_KINDS[id];
+}
+const SECTION_KINDS: Record<string, PageKind> = {
+  tracks: "tracks", albums: "albums", works: "albums", artists: "artists", playlists: "playlists", folders: "playlists",
+  radio: "radio", concerts: "radio", places: "radio", history: "history", downloaded: "history", bookmarks: "history", notes: "history",
+};
+
+const KIND_PAPERS: Record<PageKind, RavePaper> = {
+  tracks: "yellow", history: "yellow", albums: "sky", artists: "orange",
+  playlists: "green", liked: "green", search: "lime", radio: "coral",
+};
+export const ravePaperFor = (kind: PageKind): RavePaper => KIND_PAPERS[kind];
 
 export const ravePaperColor = (paper: RavePaper): string =>
   "#" + RAVE_PAPERS[paper].map(channel => channel.toString(16).padStart(2, "0")).join("");
-
-const ravePapers = Object.keys(RAVE_PAPERS) as RavePaper[];
-
-export function raveLabelColor(name: string): string {
-  let hash = 0;
-  for (const letter of name) hash = (Math.imul(31, hash) + letter.codePointAt(0)!) >>> 0;
-  return ravePaperColor(ravePapers[hash % ravePapers.length]!);
-}
 
 export const PRINT_CORNERS = [
   { value: "sharp", label: "Sharp" },
@@ -72,6 +80,12 @@ export function isRavePreset(palette: AppearancePalette | null | undefined): boo
 
 export function isMonochromePreset(palette: AppearancePalette | null): boolean {
   return palette === "monochrome" || palette === "monochrome-dark";
+}
+
+/** How strong the colour washed out of cover art is (Now Playing and headers). The same numbers as --wash in style.css. */
+export function coverWash(palette: AppearancePalette | null): number {
+  if (palette === null) return 1;
+  return PRINT_PALETTES.some(option => option.value === palette) ? 0.45 : 0;
 }
 
 export function palettePrefersLight(palette: AppearancePalette | null, baseLight: boolean): boolean {

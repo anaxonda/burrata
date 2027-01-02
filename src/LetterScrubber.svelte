@@ -25,5 +25,5 @@
   .letter-scrubber { position: fixed; z-index: 20; right: 2px; top: 22%; bottom: calc(var(--phone-tabs-height, 56px) + var(--phone-mini-height, 56px) + 12px); width: 22px; display: flex; flex-direction: column; justify-content: space-between; align-items: center; touch-action: none; user-select: none; }
   button { all: unset; flex: 1 1 0; min-height: 0; display: grid; place-items: center; width: 100%; font-size: 10px; font-weight: 700; line-height: 1; color: var(--accent); }
   button[data-active] { color: var(--text); }
-  .letter-bubble { position: absolute; right: 36px; top: 50%; transform: translateY(-50%); display: grid; place-items: center; width: 56px; height: 56px; border-radius: 12px; background: var(--raised, #2a2f35); color: var(--text); font-size: 28px; font-weight: 700; box-shadow: 0 6px 20px #0006; pointer-events: none; }
+  .letter-bubble { position: absolute; right: 36px; top: 50%; transform: translateY(-50%); display: grid; place-items: center; width: 56px; height: 56px; border-radius: var(--preset-corner, 12px); background: var(--raised, #2a2f35); color: var(--text); font-size: 28px; font-weight: 700; box-shadow: 0 6px 20px #0006; pointer-events: none; }
 </style>

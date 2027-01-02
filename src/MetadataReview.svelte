@@ -76,15 +76,15 @@
 </section>
 
 <style>
-  .metadata-review{display:grid;gap:10px;margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:9px;background:var(--base);font-size:12px}
+  .metadata-review{display:grid;gap:10px;margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:var(--preset-corner, 9px);background:var(--base);font-size:12px}
   header{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
   header div, label span{display:grid;gap:4px;min-width:0}
   small{display:block;color:var(--muted);font-size:10px;line-height:1.45}
   p{margin:0;color:var(--muted);line-height:1.5}
-  fieldset{display:grid;gap:6px;min-width:0;margin:0;padding:8px;border:1px solid var(--line);border-radius:7px}
+  fieldset{display:grid;gap:6px;min-width:0;margin:0;padding:8px;border:1px solid var(--line);border-radius:var(--preset-corner, 7px)}
   legend{padding:0 4px;font-size:11px;font-weight:650}
-  label{display:flex;align-items:flex-start;gap:8px;margin:0;padding:7px;border-radius:6px;background:var(--surface)}
+  label{display:flex;align-items:flex-start;gap:8px;margin:0;padding:7px;border-radius:var(--preset-corner, 6px);background:var(--surface)}
   input{flex:none;accent-color:var(--accent)}
-  .warning{color:#dda984}
+  .warning{color:var(--warning)}
   a{color:var(--accent)}
 </style>

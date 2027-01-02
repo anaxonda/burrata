@@ -84,10 +84,10 @@
   .seek-control .seek:disabled{cursor:default}
   .detection-marker{position:absolute;z-index:1;top:-4px;height:3px;min-width:2px;opacity:.9;pointer-events:none}
   .bookmark-marker{position:absolute;z-index:2;top:-13px;width:9px;height:9px;min-width:0;min-height:0;margin:0 0 0 -4.5px;padding:0;border:1px solid var(--surface,#17191c);border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:var(--accent,#71bda2);cursor:pointer;box-shadow:0 1px 3px #0006}
-  .bookmark-cluster{width:auto;min-width:16px;height:16px;top:-17px;padding:0 4px;font-size:.62rem;line-height:14px;color:var(--bg,#101311);text-align:center;border-radius:8px}
+  .bookmark-cluster{width:auto;min-width:16px;height:16px;top:-17px;padding:0 4px;font-size:.62rem;line-height:14px;color:var(--accent-ink);text-align:center;border-radius:var(--preset-corner, 8px)}
   .bookmark-marker:hover,.bookmark-marker:focus-visible{background:var(--text,#eef5f0);outline:none}
   .bookmark-marker:disabled{cursor:default;opacity:.6}
-  .detection-color-0{background:#62d6b0}.detection-color-1{background:#f2b84b}.detection-color-2{background:#e879a9}.detection-color-3{background:#78aaff}.detection-color-4{background:#bf91f5}.detection-color-5{background:#f27d61}
+  .detection-color-0{background:var(--cat-1)}.detection-color-1{background:var(--cat-2)}.detection-color-2{background:var(--cat-3)}.detection-color-3{background:var(--cat-4)}.detection-color-4{background:var(--cat-5)}.detection-color-5{background:var(--cat-6)}
   .seek-hover-guide{position:absolute;top:-6px;bottom:-6px;width:1px;background:var(--text,#eef5f0);opacity:.65;pointer-events:none}
-  .seek-hover-time{position:absolute;bottom:14px;transform:translateX(-50%);padding:3px 6px;border-radius:4px;background:var(--surface,#17191c);color:var(--text,#eef5f0);font-size:10px;line-height:1.2;font-variant-numeric:tabular-nums;pointer-events:none;box-shadow:0 1px 5px #0006;white-space:nowrap}
+  .seek-hover-time{position:absolute;bottom:14px;transform:translateX(-50%);padding:3px 6px;border-radius:var(--preset-corner, 4px);background:var(--surface,#17191c);color:var(--text,#eef5f0);font-size:10px;line-height:1.2;font-variant-numeric:tabular-nums;pointer-events:none;box-shadow:0 1px 5px #0006;white-space:nowrap}
 </style>

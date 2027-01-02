@@ -20,6 +20,7 @@ import { startupMark, timeStartupStep } from "./lib/startup-timing";
 import { animationPrefs } from "./lib/animation-prefs.svelte"; // marks the page before anything is drawn
 import "./lib/old-safari";
 import "./lib/restore-focus"; // tracks pointer or keyboard from the first input (focus rings)
+import "./fonts.css";
 import "./style.css";
 import "./desktop-layout.css";
 import "./player.css";

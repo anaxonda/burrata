@@ -754,7 +754,7 @@ import { playingSourceNote } from "./lib/playing-source";
 <style>
   .playing-info-backdrop { position: fixed; z-index: 41; inset: 0; display: flex; justify-content: flex-end; padding: 12px 12px calc(var(--player-height, 92px) + 12px + var(--sai-bottom)); pointer-events: none; }
   .playing-info-backdrop.docked { position:relative; z-index:auto; inset:auto; display:flex; justify-content:flex-end; min-width:0; min-height:0; height:100%; padding:0; pointer-events:auto; }
-  .playing-info { display: flex; flex-direction: column; position: relative; width: min(510px, calc(100vw - 24px)); min-width:0; min-height: 0; max-height: 100%; margin: 0; padding: 18px; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); color: var(--text); box-shadow: 0 18px 58px #0008; pointer-events: auto; }
+  .playing-info { display: flex; flex-direction: column; position: relative; width: min(510px, calc(100vw - 24px)); min-width:0; min-height: 0; max-height: 100%; margin: 0; padding: 18px; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: var(--preset-corner, 16px); background: var(--surface); color: var(--text); box-shadow: 0 18px 58px #0008; pointer-events: auto; }
   .docked .playing-info { width:var(--info-panel-width,340px); max-width:none; border-radius:0; border-block:0; box-shadow:none; }
   .panel-resize { position:absolute; z-index:2; left:0; top:0; width:8px; height:100%; padding:0; border:0; background:transparent; cursor:col-resize; touch-action:none; }
   .panel-resize:hover,.panel-resize:focus-visible { background:color-mix(in srgb,var(--accent) 35%,transparent); outline:0; }
@@ -765,7 +765,7 @@ import { playingSourceNote } from "./lib/playing-source";
   .eyebrow { margin: 0; color: var(--muted); font-size: 9px; font-weight: 650; letter-spacing: .12em; }
   .close, .more-actions { display: grid; place-items: center; width: 44px; height: 44px; flex: 0 0 44px; padding: 0; color: var(--muted); touch-action: manipulation; }
   .track-hero { display: grid; grid-template-columns: 132px minmax(0, 1fr); align-items: center; gap: 16px; }
-  img, .cover-placeholder { display: grid; width: 132px; aspect-ratio: 1; object-fit: cover; border-radius: 11px; box-shadow: 0 8px 24px #0004; }
+  img, .cover-placeholder { display: grid; width: 132px; aspect-ratio: 1; object-fit: cover; border-radius: var(--preset-corner, 11px); box-shadow: 0 8px 24px #0004; }
   .cover-placeholder { overflow: hidden; place-items: center; background: var(--raised); color: var(--muted); font-size: 54px; }
   .hero-copy { min-width: 0; }
   .info-origin { min-width: 0; margin-top: 8px; }
@@ -773,16 +773,16 @@ import { playingSourceNote } from "./lib/playing-source";
   .track-source .eyebrow { min-width: 0; overflow-wrap: anywhere; }
   .track-source .more-actions { margin-inline-start: auto; }
   h2 { margin: 0 0 6px; overflow-wrap: anywhere; font-size: clamp(19px, 2vw, 26px); line-height: 1.15; letter-spacing: -.025em; }
-  .bookmarks-open { min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--button-radius); background: transparent; color: var(--accent); font: inherit; white-space: nowrap; }
+  .bookmarks-open { min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--preset-corner, var(--button-radius)); background: transparent; color: var(--accent); font: inherit; white-space: nowrap; }
   .artist-link { display: block; width: 100%; min-width: 0; max-width: 100%; padding: 2px 0; overflow: visible; overflow-wrap: anywhere; white-space: normal; text-overflow: clip; background: transparent; color: var(--accent); text-align: left; font-size: 15px; }
   .unknown-artist { margin:2px 0; color:var(--muted); font-size:13px; }
   .track-version { margin: 0 0 6px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
   .chapter { display:grid; gap:3px; margin:9px 0 0; font-size:11px; }.chapter span { color:var(--muted); }.chapter strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:550; }
   .album-link{display:block;width:100%;min-width:0;max-width:100%;overflow:visible;overflow-wrap:anywhere;white-space:normal;text-overflow:clip;text-align:left;color:var(--accent);font-size:13px}
   .album { margin: 5px 0 0; overflow-wrap: anywhere; color: var(--muted); font-size: 12px; }
-  .downloaded-badge { display:flex;align-items:center;gap:6px;align-self:flex-start;margin:14px 0 0;padding:5px 9px;border:1px solid color-mix(in srgb,var(--accent) 55%,var(--line));border-radius:999px;color:var(--accent);font-size:11px;font-weight:650; }
+  .downloaded-badge { display:flex;align-items:center;gap:6px;align-self:flex-start;margin:14px 0 0;padding:5px 9px;border:1px solid color-mix(in srgb,var(--accent) 55%,var(--line));border-radius:var(--preset-corner, 999px);color:var(--accent);font-size:11px;font-weight:650; }
   .downloaded-badge span { display:grid;place-items:center;width:16px;height:16px;border-radius:50%;background:color-mix(in srgb,var(--accent) 20%,transparent);font-size:11px; }
-  .track-library-summary{display:grid;gap:8px;margin:12px 0;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--raised)}
+  .track-library-summary{display:grid;gap:8px;margin:12px 0;padding:10px 12px;border:1px solid var(--line);border-radius:var(--preset-corner, 10px);background:var(--raised)}
   .track-library-summary > dl{display:grid;grid-template-columns:minmax(0,1fr);gap:0;margin:0}
   .track-library-summary > dl>div{align-items:baseline;padding:5px 0}
   .track-library-summary dt,.track-library-summary dd{font-size:11px}
@@ -802,10 +802,10 @@ import { playingSourceNote } from "./lib/playing-source";
   .playlist-membership strong{font-size:11px}
   .playlist-membership ul{padding-left:16px;overflow-wrap:anywhere}
   .history-occurrence,.playlist-membership-link{min-height:28px;padding:2px 4px;border:0;background:transparent;color:var(--accent);text-align:left;text-decoration:underline;cursor:pointer}
-  .history-occurrence:focus-visible,.playlist-membership-link:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:3px}
+  .history-occurrence:focus-visible,.playlist-membership-link:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--preset-corner, 3px)}
   .track-library-loading{margin:12px 0 0;color:var(--muted);font-size:11px}
   .stream-loudness{margin:6px 0 0;color:var(--muted);font-size:11px}
-  .loudness-details{display:grid;gap:5px;margin-top:12px;padding:9px;border:1px solid var(--line);border-radius:8px}.loudness-details strong{font-size:12px}.loudness-details p{margin:0;color:var(--muted);font-size:11px;line-height:1.4}.loudness-details progress{width:100%}.loudness-details button{justify-self:start}
+  .loudness-details{display:grid;gap:5px;margin-top:12px;padding:9px;border:1px solid var(--line);border-radius:var(--preset-corner, 8px)}.loudness-details strong{font-size:12px}.loudness-details p{margin:0;color:var(--muted);font-size:11px;line-height:1.4}.loudness-details progress{width:100%}.loudness-details button{justify-self:start}
   dl { display: grid; grid-template-columns: 1fr 1fr; gap: 0 20px; margin: 18px 0 0; }
   dl > div { display: flex; justify-content: space-between; gap: 10px; min-width: 0; padding: 8px 0; border-bottom: 1px solid var(--line); }
   dt { flex: 0 0 auto; color: var(--muted); font-size: 11px; }
@@ -832,7 +832,7 @@ import { playingSourceNote } from "./lib/playing-source";
   .playing-info button:focus-visible { outline:2px solid var(--accent);outline-offset:2px; }
   @media (max-width: 1199px) {
     .playing-info-backdrop { padding: 8px 8px calc(var(--player-height, 100px) + 8px + var(--sai-bottom)); }
-    .playing-info { width: 100%; padding: 14px; border-radius: 15px; }
+    .playing-info { width: 100%; padding: 14px; border-radius: var(--preset-corner, 15px); }
     .docked .playing-info { width:100%; }
     .track-hero { grid-template-columns: 96px minmax(0, 1fr); gap: 12px; }
     img, .cover-placeholder { width: 96px; }

@@ -230,7 +230,7 @@ fn validate_collection_id(store: &Store, collection_id: &str) -> Result<()> {
     {
         Ok(())
     } else {
-        Err("Choose an existing playlist, Favorites, or Listening History".into())
+        Err("Choose an existing playlist, Liked Songs, or Listening History".into())
     }
 }
 

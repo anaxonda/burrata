@@ -15,11 +15,28 @@ function landPath(context: CanvasRenderingContext2D, view: MapView, width: numbe
   }
 }
 
+type Rgb = readonly [number, number, number];
+/** A computed CSS colour ("rgb(…)" or "color(srgb …)") as 0–255 channels. */
+function channels(value: string | undefined, fallback: Rgb): Rgb {
+  const numbers = value?.match(/-?\d*\.?\d+(?:e-?\d+)?/g)?.map(Number);
+  if (!value || !numbers || numbers.length < 3) return fallback;
+  const scale = value.startsWith("color(") ? 255 : 1;
+  return [numbers[0]! * scale, numbers[1]! * scale, numbers[2]! * scale];
+}
+
+/** The theme's map colours, as the canvas element resolves them (RadioStationMap.svelte); defaults outside a page. */
+function mapColours(canvas: HTMLCanvasElement): { land: Rgb; coast: Rgb; water: Rgb } {
+  const style = typeof Element === "function" && canvas instanceof Element ? getComputedStyle(canvas) : undefined;
+  return { land: channels(style?.color, [89, 121, 105]), coast: channels(style?.borderTopColor, [117, 145, 131]), water: channels(style?.caretColor, [33, 67, 84]) };
+}
+const css = (colour: Rgb) => `rgb(${colour.map(Math.round).join(", ")})`;
+
 export function drawRadioMap(context: CanvasRenderingContext2D, view: MapView) {
   const { width, height } = context.canvas;
   context.clearRect(0, 0, width, height);
-  context.fillStyle = "#547263";
-  context.strokeStyle = "#759183";
+  const colours = mapColours(context.canvas);
+  context.fillStyle = css(colours.land);
+  context.strokeStyle = css(colours.coast);
   context.lineWidth = 0.75;
   landPath(context, view, width, height);
   context.fill("evenodd");
@@ -28,27 +45,35 @@ export function drawRadioMap(context: CanvasRenderingContext2D, view: MapView) {
 
 const textureWidth = 640, textureHeight = 320;
 let landTexture: Uint8Array | undefined;
-const stillColors = new Uint32Array(256);
-const movingColors = new Uint32Array(256);
-const colorBytes = new Uint8Array(stillColors.buffer);
-for (let coverage = 0; coverage < stillColors.length; coverage++) {
-  const t = coverage / 255;
-  const offset = coverage * 4;
-  colorBytes[offset] = Math.round(33 + (89 - 33) * t);
-  colorBytes[offset + 1] = Math.round(67 + (121 - 67) * t);
-  colorBytes[offset + 2] = Math.round(84 + (105 - 84) * t);
-  colorBytes[offset + 3] = 255;
+/** The globe's water-to-land ramp, per pair of theme colours (still and dragged frames, and one per zoom step). */
+interface Ramp { still: Uint32Array; moving: Uint32Array; zoom: Uint32Array[] }
+const ramps = new Map<string, Ramp>();
+function rampFor(water: Rgb, land: Rgb): Ramp {
+  const key = `${water}/${land}`;
+  const known = ramps.get(key);
+  if (known) return known;
+  const still = new Uint32Array(256), moving = new Uint32Array(256);
+  const colorBytes = new Uint8Array(still.buffer);
+  for (let coverage = 0; coverage < still.length; coverage++) {
+    const t = coverage / 255;
+    const offset = coverage * 4;
+    for (let channel = 0; channel < 3; channel++) colorBytes[offset + channel] = Math.round(water[channel]! + (land[channel]! - water[channel]!) * t);
+    colorBytes[offset + 3] = 255;
+  }
+  moving.fill(still[0]!, 0, 128);
+  moving.fill(still[255]!, 128);
+  // A texture pixel spans more of the screen as the user zooms in. Narrow
+  // the transition around half coverage so coastlines stay crisp at 2–8×.
+  const zoom = Array.from({ length: maxMapZoom }, (_, index) => index === 0
+    ? still
+    : still.map((_, coverage) => {
+      const level = Math.round((coverage - 127.5) * (index + 1) + 127.5);
+      return still[Math.max(0, Math.min(255, level))]!;
+    }));
+  const ramp = { still, moving, zoom };
+  ramps.set(key, ramp);
+  return ramp;
 }
-movingColors.fill(stillColors[0]!, 0, 128);
-movingColors.fill(stillColors[255]!, 128);
-// A texture pixel spans more of the screen as the user zooms in. Narrow
-// the transition around half coverage so coastlines stay crisp at 2–8×.
-const zoomColors = Array.from({ length: maxMapZoom }, (_, index) => index === 0
-  ? stillColors
-  : stillColors.map((_, coverage) => {
-    const level = Math.round((coverage - 127.5) * (index + 1) + 127.5);
-    return stillColors[Math.max(0, Math.min(255, level))]!;
-  }));
 
 function surface(width: number, height: number): HTMLCanvasElement {
   const canvas = document.createElement("canvas");
@@ -114,6 +139,8 @@ export function drawRadioGlobe(context: CanvasRenderingContext2D, view: MapView,
   const frame = frameFor(context, moving);
   if (!frame) return;
   const { width, height } = frame.canvas;
+  const { water, land: ground } = mapColours(context.canvas);
+  const ramp = rampFor(water, ground);
   const radius = height / 2 * view.zoom;
   const project = globeTextureProjector(view);
   const source = { x: 0, y: 0 };
@@ -131,11 +158,11 @@ export function drawRadioGlobe(context: CanvasRenderingContext2D, view: MapView,
         }
         const row = Math.min(textureHeight - 1, Math.floor(source.y * textureHeight));
         const column = Math.min(textureWidth - 1, Math.floor(source.x * textureWidth));
-        frame.pixels[pixel++] = movingColors[landTexture[row * textureWidth + column]!]!;
+        frame.pixels[pixel++] = ramp.moving[landTexture[row * textureWidth + column]!]!;
       }
     }
   } else {
-    const colors = zoomColors[Math.round(view.zoom) - 1] ?? stillColors;
+    const colors = ramp.zoom[Math.round(view.zoom) - 1] ?? ramp.still;
     for (let y = 0; y < height; y++) {
       const v = (top - y) / radius;
       for (let x = 0; x < width; x++) {

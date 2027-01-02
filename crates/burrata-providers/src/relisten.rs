@@ -1,5 +1,6 @@
 //! Read-only Relisten catalog metadata. No access to the library or player.
 mod cache;
+pub mod playback;
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -81,6 +82,8 @@ pub struct Source {
     pub name: String,
     pub url: String,
     pub tracks: Vec<Track>,
+    #[serde(skip)]
+    pub flac_24_bit: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -89,6 +92,12 @@ pub struct Track {
     pub id: String,
     pub title: String,
     pub duration_seconds: Option<f64>,
+    pub playable: bool,
+    /// The setlist.fm page that gave this name, when the tape had none.
+    #[serde(skip)]
+    pub title_source: Option<String>,
+    #[serde(skip)]
+    pub audio: playback::Audio,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -97,6 +106,8 @@ pub struct ShowDetails {
     pub show: Show,
     pub sources: Vec<Source>,
     pub truncated: bool,
+    #[serde(skip)]
+    pub artist: Artist,
 }
 
 #[derive(Serialize)]
@@ -157,6 +168,8 @@ pub struct Relisten {
     shows: Cache<(String, String), ShowDetails>,
     songs: Cache<String, Vec<Song>>,
     performances: Cache<(String, String), Performances>,
+    #[cfg(any(test, feature = "test-support"))]
+    test_hop: std::sync::Mutex<Option<playback::Hop>>,
 }
 
 #[derive(Clone, Hash, Eq, PartialEq)]
@@ -199,6 +212,8 @@ impl Relisten {
             shows: Cache::new(12, 900),
             songs: Cache::new(12, 900),
             performances: Cache::new(24, 900),
+            #[cfg(any(test, feature = "test-support"))]
+            test_hop: Default::default(),
         })
     }
 
@@ -243,7 +258,12 @@ impl Relisten {
         serde_json::from_slice(&bytes).map_err(|_| LiveError::InvalidResponse)
     }
 
-    pub async fn search_artists(&self, query: &str, limit: usize) -> Result<(Vec<Artist>, bool)> {
+    pub async fn search_artists(
+        &self,
+        query: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(Vec<Artist>, Option<usize>)> {
         let query = match_key(query);
         let directory = self
             .directory
@@ -272,15 +292,7 @@ impl Relisten {
             })
             .collect();
         matches.sort_unstable_by(|a, b| (&a.0, &a.1, &a.2.id).cmp(&(&b.0, &b.1, &b.2.id)));
-        let truncated = matches.len() > limit;
-        Ok((
-            matches
-                .into_iter()
-                .take(limit)
-                .map(|(_, _, row)| row.clone())
-                .collect(),
-            truncated,
-        ))
+        Ok(page(matches.iter().map(|(_, _, row)| *row), offset, limit))
     }
 
     async fn artist(&self, id: &str) -> Result<Arc<Artist>> {
@@ -564,12 +576,19 @@ impl Relisten {
         id: &str,
         date: NaiveDate,
     ) -> Result<Arc<ShowDetails>> {
+        let detail = self.load_show(artist_id, id).await?;
+        if detail.show.date != date {
+            return Err(LiveError::NotFound);
+        }
+        Ok(detail)
+    }
+
+    async fn load_show(&self, artist_id: &str, id: &str) -> Result<Arc<ShowDetails>> {
         if !valid_show_id(id) {
             return Err(LiveError::Invalid);
         }
         let artist = self.artist(artist_id).await?;
-        let detail = self
-            .shows
+        self.shows
             .get((artist.id.clone(), id.to_owned()), async {
                 let row: wire::ShowDetails = self
                     .fetch(self.client.get(format!("{API}/shows/{id}")))
@@ -580,20 +599,47 @@ impl Relisten {
                 }
                 Ok(detail)
             })
-            .await?;
-        if detail.show.date != date {
-            return Err(LiveError::NotFound);
+            .await
+    }
+
+    fn hop(&self) -> playback::Hop {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(hop) = self.test_hop.lock().unwrap().clone() {
+            return hop;
         }
-        Ok(detail)
+        playback::default_hop()
+    }
+
+    /// Put synthetic catalog records where the network would: offline tests only.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn seed_show(&self, artist: &str, show: &str) -> Result<()> {
+        let row: wire::Artist =
+            serde_json::from_str(artist).map_err(|_| LiveError::InvalidResponse)?;
+        let artist = self::artist(row).ok_or(LiveError::InvalidResponse)?;
+        let row: wire::ShowDetails =
+            serde_json::from_str(show).map_err(|_| LiveError::InvalidResponse)?;
+        let detail = show_details(row, &artist).ok_or(LiveError::InvalidResponse)?;
+        let key = (artist.id.clone(), detail.show.id.clone());
+        self.artists
+            .get(artist.id.clone(), async { Ok(artist) })
+            .await?;
+        self.shows.get(key, async { Ok(detail) }).await?;
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_test_hop(&self, hop: playback::Hop) {
+        *self.test_hop.lock().unwrap() = Some(hop);
     }
 
     pub async fn search_songs(
         &self,
         artist_id: &str,
         query: &str,
+        offset: usize,
         limit: usize,
         viewed: &[ShowRef],
-    ) -> Result<(SongCoverage, Vec<Song>, bool)> {
+    ) -> Result<(SongCoverage, Vec<Song>, bool, Option<usize>)> {
         let artist = self.artist(artist_id).await?;
         let index = self
             .songs
@@ -614,7 +660,9 @@ impl Relisten {
             .await?;
         let query = match_key(query);
         if index.is_empty() {
-            return self.viewed_songs(artist_id, &query, limit, viewed).await;
+            return self
+                .viewed_songs(artist_id, &query, offset, limit, viewed)
+                .await;
         }
 
         let mut hits: Vec<_> = index
@@ -628,12 +676,18 @@ impl Relisten {
             })
             .collect();
         hits.sort_by_cached_key(|song| (match_key(&song.title) != query, match_key(&song.title)));
-        let mut truncated = hits.len() > limit;
+        let next_offset = (hits.len() > offset.saturating_add(limit)).then(|| offset + limit);
+        let mut truncated = next_offset.is_some();
         let artist = &artist;
-        let fetched = join_all(hits.into_iter().take(limit).map(|song| async move {
-            let result = self.song_performances(artist, &song.id).await;
-            (song, result)
-        }))
+        let fetched = join_all(
+            hits.into_iter()
+                .skip(offset)
+                .take(limit)
+                .map(|song| async move {
+                    let result = self.song_performances(artist, &song.id).await;
+                    (song, result)
+                }),
+        )
         .await;
         let mut songs = Vec::new();
         for (hit, result) in fetched {
@@ -649,7 +703,7 @@ impl Relisten {
             }
             songs.push(hit);
         }
-        Ok((SongCoverage::Catalog, songs, truncated))
+        Ok((SongCoverage::Catalog, songs, truncated, next_offset))
     }
 
     async fn song_performances(&self, artist: &Artist, song_id: &str) -> Result<Arc<Performances>> {
@@ -715,11 +769,12 @@ impl Relisten {
         &self,
         artist_id: &str,
         query: &str,
+        offset: usize,
         limit: usize,
         viewed: &[ShowRef],
-    ) -> Result<(SongCoverage, Vec<Song>, bool)> {
+    ) -> Result<(SongCoverage, Vec<Song>, bool, Option<usize>)> {
         if viewed.is_empty() {
-            return Ok((SongCoverage::Unavailable, Vec::new(), false));
+            return Ok((SongCoverage::Unavailable, Vec::new(), false, None));
         }
         let results = join_all(viewed.iter().take(MAX_VIEWED_SHOWS).map(|reference| async {
             let date = calendar_date(&reference.date).ok_or(LiveError::Invalid)?;
@@ -735,10 +790,21 @@ impl Relisten {
             }
         }
         if shows.is_empty() {
-            return Ok((SongCoverage::Unavailable, Vec::new(), false));
+            return Ok((SongCoverage::Unavailable, Vec::new(), false, None));
         }
-        let (songs, truncated) = viewed_matches(&shows, query, limit);
-        Ok((SongCoverage::ViewedShows, songs, truncated))
+        let (mut songs, truncated) = viewed_matches(
+            &shows,
+            query,
+            offset.saturating_add(limit).saturating_add(1),
+        );
+        let next_offset = (songs.len() > offset.saturating_add(limit)).then(|| offset + limit);
+        let songs = songs.drain(..).skip(offset).take(limit).collect();
+        Ok((
+            SongCoverage::ViewedShows,
+            songs,
+            truncated || next_offset.is_some(),
+            next_offset,
+        ))
     }
 }
 
@@ -987,7 +1053,15 @@ fn show_details(row: wire::ShowDetails, artist: &Artist) -> Option<ShowDetails> 
                     break;
                 }
                 total_tracks += 1;
+                let audio = playback::Audio::new(
+                    track.mp3_url,
+                    track.flac_url,
+                    track.playable != Some(false),
+                );
                 tracks.push(Track {
+                    playable: audio.is_playable(),
+                    title_source: None,
+                    audio,
                     id: track.id,
                     title: text(track.title, 300).unwrap_or_else(|| "Untitled track".to_owned()),
                     duration_seconds: track
@@ -997,6 +1071,7 @@ fn show_details(row: wire::ShowDetails, artist: &Artist) -> Option<ShowDetails> 
             }
         }
         sources.push(Source {
+            flac_24_bit: source.flac_type.as_deref() == Some("Flac24Bit"),
             id: source.id,
             name,
             url,
@@ -1007,6 +1082,7 @@ fn show_details(row: wire::ShowDetails, artist: &Artist) -> Option<ShowDetails> 
         show,
         sources,
         truncated,
+        artist: artist.clone(),
     })
 }
 

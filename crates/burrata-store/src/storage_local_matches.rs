@@ -241,7 +241,7 @@ pub fn accepts_with_aliases(
         burrata_core::playback_selection::exact_youtube_music_selection(request);
     if matches!(
         request.provider.as_str(),
-        "local" | "radio" | "soundcloud" | "import"
+        "local" | "radio" | "soundcloud" | "import" | "relisten"
     ) || (!exact_youtube_music
         && (request.provider == "youtube"
             || burrata_core::playback_selection::source_resolution_is_pinned(
@@ -468,7 +468,7 @@ pub(super) fn find_with_keys(
     }
     if matches!(
         request.provider.as_str(),
-        "local" | "radio" | "soundcloud" | "import"
+        "local" | "radio" | "soundcloud" | "import" | "relisten"
     ) || (request.provider == "youtube"
         && !burrata_core::playback_selection::exact_youtube_music_selection(request))
     {

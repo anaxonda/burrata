@@ -83,13 +83,13 @@ describe("ImportSources", () => {
     textarea.value = portable; textarea.dispatchEvent(new Event("input", { bubbles: true })); await settlePortable();
     expect(call).toHaveBeenCalledWith("preview_portable_playlist_import", { text: portable, options: { matchingLevel: "balanced", mode: "create", targetCollectionId: null, duplicatePolicy: "keep", destinationName: null, destinationFolderPath: null } });
     expect(call).not.toHaveBeenCalledWith("preview_import_tracks", expect.anything());
-    expect(document.body.textContent).toContain("3 entries ready to review");
-    expect(document.body.textContent).toContain("Order, repeated entries, sections, occurrence notes, cues, and playback ranges stay attached to their entries.");
-    expect(document.body.textContent).toContain("Provider conflict");
+    expect(document.body.textContent).toContain("3 songs ready to review");
+    expect(document.body.textContent).toContain("Order, repeats, sections, notes, cue points and start and end times stay with each song.");
+    expect(document.body.textContent).toContain("Online results disagree");
     expect(document.body.textContent).toContain("Provider version differs");
-    expect(document.body.textContent).toContain("2 entries will be added");
-    expect(document.body.textContent).toContain("1 repeated occurrences retained");
-    button("Create reviewed playlist").click(); await settle();
+    expect(document.body.textContent).toContain("2 songs will be added");
+    expect(document.body.textContent).toContain("1 repeats kept");
+    button("Create playlist").click(); await settle();
     expect(call).toHaveBeenCalledWith("apply_portable_playlist_import", { text: portable, previewId: "review-1", expectedSourceHash: "sha256:reviewed", destinationName: "Foldered mix", destinationFolderPath: null, providerSelections: [] });
     expect(onApply).not.toHaveBeenCalled();
   });
@@ -118,7 +118,7 @@ describe("ImportSources", () => {
     const target = [...document.querySelectorAll<HTMLSelectElement>("select")].find(select => [...select.options].some(option => option.value === "playlist-1"))!;
     target.value = "playlist-1"; target.dispatchEvent(new Event("change", { bubbles: true })); await settle();
     expect(call).toHaveBeenCalledWith("preview_portable_playlist_import", { text: portable, options: { matchingLevel: "balanced", mode: "update", targetCollectionId: "playlist-1", duplicatePolicy: "keep", destinationName: null, destinationFolderPath: null } });
-    button("Update reviewed playlist").click(); await settle();
+    button("Update playlist").click(); await settle();
     expect(call).toHaveBeenCalledWith("apply_portable_playlist_import", { text: portable, previewId: "target-review", expectedSourceHash: "sha256:target", destinationName: null, destinationFolderPath: null, providerSelections: [] });
     expect(document.body.textContent).toContain("Target changed; review again");
     expect(textarea.value).toBe(portable);
@@ -128,7 +128,7 @@ describe("ImportSources", () => {
     const duplicate = [...document.querySelectorAll<HTMLSelectElement>("select")].find(select => [...select.options].some(option => option.value === "skip"))!;
     duplicate.value = "skip"; duplicate.dispatchEvent(new Event("change", { bubbles: true })); await settle();
     expect(call).toHaveBeenCalledWith("preview_portable_playlist_import", { text: portable, options: { matchingLevel: "balanced", mode: "merge", targetCollectionId: "playlist-1", duplicatePolicy: "skip", destinationName: null, destinationFolderPath: null } });
-    expect(document.body.textContent).toContain("Skip applies only to matches already in the target.");
+    expect(document.body.textContent).toContain("Skipping only affects songs already in the playlist.");
   });
 
   it("keeps update and merge controls available after a missing-target preview fails, then applies a fresh review", async () => {
@@ -155,7 +155,7 @@ describe("ImportSources", () => {
       let destination = [...document.querySelectorAll<HTMLSelectElement>("select")].find(select => select.closest("label")?.textContent?.includes(label))!;
       expect(destination).toBeTruthy();
       expect(document.body.textContent).toContain("Choose an existing playlist");
-      const applyLabel = modeName === "update" ? "Update reviewed playlist" : "Merge reviewed playlist";
+      const applyLabel = modeName === "update" ? "Update playlist" : "Merge into playlist";
       expect(button(applyLabel).disabled).toBe(true);
       destination.value = "playlist-1"; destination.dispatchEvent(new Event("change", { bubbles: true })); await settlePortable();
       destination = [...document.querySelectorAll<HTMLSelectElement>("select")].find(select => select.closest("label")?.textContent?.includes(label))!;
@@ -182,16 +182,29 @@ describe("ImportSources", () => {
     mountSource("paste-playlist", call);
     const textarea = document.querySelector("textarea")!;
     textarea.value = portable; textarea.dispatchEvent(new Event("input", { bubbles: true })); await settlePortable();
-    const source = [...document.querySelectorAll<HTMLSelectElement>("select")].find(select => select.closest("label")?.textContent?.includes("Playback source"))!;
+    const source = [...document.querySelectorAll<HTMLSelectElement>("select")].find(select => select.closest("label")?.textContent?.includes("Play it from"))!;
     expect(source.value).toContain("youtube");
     source.value = [...source.options].find(option => option.textContent?.includes("soundcloud"))!.value;
     source.dispatchEvent(new Event("change", { bubbles: true })); await settle();
-    button("Create reviewed playlist").click(); await settle();
+    button("Create playlist").click(); await settle();
     expect(call).toHaveBeenCalledWith("apply_portable_playlist_import", expect.objectContaining({
       providerSelections: [{ entryOrder: 1, provider: "soundcloud", sourceId: "track-2" }],
     }));
     const applyArgs = call.mock.calls.find(([command]) => command === "apply_portable_playlist_import")?.[1];
     expect(JSON.stringify(applyArgs)).not.toContain("https://");
+  });
+
+  it("names a concert song that comes back from its own tape, and counts nothing as unresolved", async () => {
+    const preview = {
+      previewId: "tape", sourceHash: "sha256:tape", name: "Tapes", entryCount: 1, duplicateOccurrences: 0, exactLocalMatches: 0,
+      ambiguousLocalMatches: 0, unresolvedEntries: 0, providerMatchSuggestions: 0, providerAmbiguousEntries: 0, providerConflictEntries: 0,
+      targetEntryCount: 0, projectedAddedEntries: 1, projectedSkippedDuplicates: 0, warnings: [],
+      entries: [{ entryOrder: 1, order: 1, title: "Opening", artists: ["Fixture Band"], status: "exactSource", conflicts: [] }],
+    };
+    mountSource("paste-playlist", vi.fn(async (command: string) => command === "preview_portable_playlist_import" ? preview : undefined));
+    const textarea = document.querySelector("textarea")!;
+    textarea.value = "#EXTM3U\n#BURRATA-PLAYLIST:{\"version\":1}"; textarea.dispatchEvent(new Event("input", { bubbles: true })); await settlePortable();
+    expect(document.querySelector(".resolution")!.textContent).toBe("Concert recording");
   });
 
   it("routes a Burrata backup file to Restore Backup without parsing or consuming its contents", async () => {

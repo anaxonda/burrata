@@ -1,8 +1,12 @@
-//! Public concert metadata. This handler does not consult the service context.
+//! Public concert metadata and the ordinary tracks of a tape. Nothing is added to the library:
+//! an opened concert's songs are only cached, so they can be used by ID.
 use crate::{BoxFuture, CommandError, ErrorCode, ServiceCtx};
-use burrata_providers::relisten::{
-    self, calendar_date, LiveError, Relisten, ShowFilter, ShowRef, MAX_CURSOR, MAX_OFFSET,
-    MAX_PAGE, MAX_QUERY, MAX_SONGS, MAX_VIEWED_SHOWS, PROVIDER,
+use burrata_providers::{
+    relisten::{
+        self, calendar_date, playback, LiveError, Relisten, ShowDetails, ShowFilter, ShowRef,
+        Source, MAX_CURSOR, MAX_OFFSET, MAX_PAGE, MAX_QUERY, MAX_SONGS, MAX_VIEWED_SHOWS, PROVIDER,
+    },
+    setlistfm::{self, SetlistFm},
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -20,6 +24,7 @@ pub(super) const NAMES: &[&str] = &[
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SearchArtists {
     query: String,
+    offset: Option<usize>,
     limit: Option<usize>,
 }
 
@@ -50,6 +55,9 @@ struct GetShow {
     artist_id: String,
     date: String,
     show_id: String,
+    /// The second, slower step: ask setlist.fm for the missing song names.
+    #[serde(default)]
+    setlist: bool,
 }
 
 #[derive(Deserialize)]
@@ -57,6 +65,7 @@ struct GetShow {
 struct SearchSongs {
     artist_id: String,
     query: String,
+    offset: Option<usize>,
     limit: Option<usize>,
     #[serde(default)]
     viewed_shows: Vec<ShowRef>,
@@ -100,7 +109,11 @@ fn parse(name: &str, args: Value) -> Result<Request, CommandError> {
         }
     };
     let valid = match &request {
-        Request::Artists(args) => query(&args.query) && limit(args.limit, MAX_PAGE),
+        Request::Artists(args) => {
+            query(&args.query)
+                && args.offset.is_none_or(|offset| offset <= MAX_OFFSET)
+                && limit(args.limit, MAX_PAGE)
+        }
         Request::Shows(args) => {
             let imported = args
                 .venue_id
@@ -149,6 +162,7 @@ fn parse(name: &str, args: Value) -> Result<Request, CommandError> {
         Request::Songs(args) => {
             relisten::valid_artist_id(&args.artist_id)
                 && query(&args.query)
+                && args.offset.is_none_or(|offset| offset <= MAX_OFFSET)
                 && limit(args.limit, MAX_SONGS)
                 && args.viewed_shows.len() <= MAX_VIEWED_SHOWS
                 && args.viewed_shows.iter().all(|show| {
@@ -166,27 +180,175 @@ fn parse(name: &str, args: Value) -> Result<Request, CommandError> {
 }
 
 pub(super) fn call<'a>(
-    _ctx: &'a ServiceCtx,
+    ctx: &'a ServiceCtx,
     name: &'a str,
     args: Value,
 ) -> BoxFuture<'a, Result<Value, CommandError>> {
     Box::pin(async move {
         let request = parse(name, args)?;
         let relisten = Relisten::shared().map_err(error)?;
-        tokio::time::timeout(Duration::from_secs(12), execute(relisten, request))
+        let deadline = Duration::from_secs(12);
+        if let Request::Show(args) = &request {
+            let detail = tokio::time::timeout(deadline, async {
+                let date = calendar_date(&args.date).ok_or(LiveError::Invalid)?;
+                relisten
+                    .show_details(&args.artist_id, &args.show_id, date)
+                    .await
+            })
+            .await
+            .map_err(|_| error(LiveError::Timeout))?
+            .map_err(error)?;
+            return show(ctx, &detail, args.setlist).await;
+        }
+        tokio::time::timeout(deadline, execute(relisten, request))
             .await
             .map_err(|_| error(LiveError::Timeout))?
             .map_err(error)
     })
 }
 
+/// A concert with each playable song as the ordinary track the page queues, likes and saves.
+async fn show(
+    ctx: &ServiceCtx,
+    detail: &ShowDetails,
+    with_setlist: bool,
+) -> Result<Value, CommandError> {
+    let mut detail = detail.clone();
+    let key = setlist_key(ctx, &detail).await;
+    let available = key.is_some() && !with_setlist;
+    let setlist = match key {
+        Some(key) if with_setlist => add_setlist(&mut detail, &key).await,
+        _ => None,
+    };
+    let mut tracks = Vec::new();
+    let mut sources = serde_json::to_value(&detail.sources)
+        .map_err(|error| CommandError::failed(error.to_string()))?;
+    for (position, source) in detail.sources.iter().enumerate() {
+        for (index, song) in source.tracks.iter().enumerate() {
+            let row = &mut sources[position]["tracks"][index];
+            if let Some(url) = &song.title_source {
+                row["titleSource"] = json!({"name": "setlist.fm", "url": url});
+            }
+            if let Some(track) = playback::library_track(&detail, source, index) {
+                row["track"] = json!(track);
+                tracks.push(track);
+            }
+        }
+    }
+    let store = ctx.store.clone();
+    tokio::task::spawn_blocking(move || {
+        store.cache_missing_tracks(&tracks)?;
+        // The songs were saved when the concert opened, before their names were known.
+        for track in &tracks {
+            if track.provenance["concert"]["titleSource"].is_object()
+                && store
+                    .get_track(&track.id)?
+                    .is_some_and(|saved| setlistfm::unclear(&saved.title))
+            {
+                store.cache_track(track)?;
+            }
+        }
+        Ok::<_, String>(())
+    })
+    .await
+    .map_err(|error| CommandError::failed(error.to_string()))?
+    .map_err(|error| CommandError::failed(error.to_string()))?;
+    let mut result = json!({"provider": PROVIDER, "show": detail.show, "sources": sources, "truncated": detail.truncated});
+    if let Some(setlist) = setlist {
+        result["setlist"] = setlist;
+    }
+    if available {
+        // Names are missing and a key is saved: asking again with `setlist` fills them.
+        result["setlistAvailable"] = json!(true);
+    }
+    Ok(result)
+}
+
+/// The owner's setlist.fm key, when this concert lacks song names and the caller may use it:
+/// not a guest, and not a read-only credential.
+async fn setlist_key(ctx: &ServiceCtx, detail: &ShowDetails) -> Option<String> {
+    let lacking = |source: &Source| {
+        source
+            .tracks
+            .iter()
+            .any(|song| setlistfm::unclear(&song.title))
+    };
+    if !crate::dispatch::may_spend() || !detail.sources.iter().any(lacking) {
+        return None;
+    }
+    let connections = ctx.connections.clone();
+    tokio::task::spawn_blocking(move || connections.credential("setlistfm"))
+        .await
+        .ok()?
+        .ok()?
+}
+
+async fn add_setlist(detail: &mut ShowDetails, key: &str) -> Option<Value> {
+    let concert = setlistfm::Concert {
+        artist: &detail.artist.name,
+        musicbrainz_id: detail.artist.musicbrainz_id.as_deref(),
+        date: detail.show.date,
+    };
+    match SetlistFm::shared().setlists(concert, key).await {
+        Ok(setlists) => apply_setlists(detail, setlists),
+        Err(message) => Some(json!({"source": "setlist.fm", "error": message})),
+    }
+}
+
+/// Fill a tape's missing names where venue, count and order fit. Otherwise the setlist is only
+/// shown beside it. Names the tape has are never replaced.
+fn apply_setlists(detail: &mut ShowDetails, setlists: Vec<setlistfm::Setlist>) -> Option<Value> {
+    let venue = detail.show.venue.as_ref().map(|venue| venue.name.clone());
+    let venue_fits = |setlist: &setlistfm::Setlist| match (&venue, &setlist.venue) {
+        (Some(ours), Some(theirs)) => setlistfm::same_venue(ours, theirs),
+        _ => false,
+    };
+    // Two shows on one day are told apart by the venue.
+    let chosen = setlists
+        .iter()
+        .find(|setlist| venue_fits(setlist))
+        .or_else(|| setlists.first())?
+        .clone();
+    let mut applied = Vec::new();
+    if venue_fits(&chosen) {
+        for source in &mut detail.sources {
+            let titles: Vec<&str> = source
+                .tracks
+                .iter()
+                .map(|song| song.title.as_str())
+                .collect();
+            if !titles.iter().any(|title| setlistfm::unclear(title)) {
+                continue;
+            }
+            let Some(names) = setlistfm::names_for(&titles, &chosen) else {
+                continue;
+            };
+            for (song, name) in source.tracks.iter_mut().zip(names) {
+                if setlistfm::unclear(&song.title) && !setlistfm::unclear(&name) {
+                    song.title = name;
+                    song.title_source = Some(chosen.url.clone());
+                }
+            }
+            applied.push(source.id.clone());
+        }
+    }
+    Some(
+        json!({"source": "setlist.fm", "url": chosen.url, "venue": chosen.venue,
+        "songs": chosen.songs, "appliedSourceIds": applied}),
+    )
+}
+
 async fn execute(relisten: &Relisten, request: Request) -> Result<Value, LiveError> {
     Ok(match request {
         Request::Artists(args) => {
-            let (artists, truncated) = relisten
-                .search_artists(&args.query, args.limit.unwrap_or(25))
+            let (artists, next_offset) = relisten
+                .search_artists(
+                    &args.query,
+                    args.offset.unwrap_or(0),
+                    args.limit.unwrap_or(25),
+                )
                 .await?;
-            json!({"provider": PROVIDER, "artists": artists, "truncated": truncated})
+            json!({"provider": PROVIDER, "artists": artists, "truncated": next_offset.is_some(), "nextOffset": next_offset})
         }
         Request::Shows(args) => {
             let filter = ShowFilter {
@@ -213,23 +375,19 @@ async fn execute(relisten: &Relisten, request: Request) -> Result<Value, LiveErr
                 .await?;
             json!({"provider": PROVIDER, "venues": venues, "truncated": next_offset.is_some(), "nextOffset": next_offset})
         }
-        Request::Show(args) => {
-            let date = calendar_date(&args.date).ok_or(LiveError::Invalid)?;
-            let detail = relisten
-                .show_details(&args.artist_id, &args.show_id, date)
-                .await?;
-            json!({"provider": PROVIDER, "show": detail.show, "sources": detail.sources, "truncated": detail.truncated})
-        }
+        // Answered with the service context by `show`.
+        Request::Show(_) => return Err(LiveError::Invalid),
         Request::Songs(args) => {
-            let (coverage, songs, truncated) = relisten
+            let (coverage, songs, truncated, next_offset) = relisten
                 .search_songs(
                     &args.artist_id,
                     &args.query,
+                    args.offset.unwrap_or(0),
                     args.limit.unwrap_or(MAX_SONGS),
                     &args.viewed_shows,
                 )
                 .await?;
-            json!({"provider": PROVIDER, "coverage": coverage, "songs": songs, "truncated": truncated})
+            json!({"provider": PROVIDER, "coverage": coverage, "songs": songs, "truncated": truncated, "nextOffset": next_offset})
         }
     })
 }

@@ -323,7 +323,7 @@
   .list-header-options[aria-expanded="true"] { background: var(--button-down); }
   .list-header-options.active { color: var(--accent); border-color: var(--accent); }
   .list-header-popover[hidden] { display: none; }
-  .list-header-popover { position: absolute; z-index: 30; top: 100%; right: 0; display: flex; flex-direction: column; gap: 8px; width: min(22rem, calc(100vw - 16px)); max-height: min(32rem, calc(100dvh - 16px)); padding: 10px; box-sizing: border-box; background: var(--panel, #1b1d20); color: var(--text); border: 1px solid var(--border, #383d43); border-radius: 8px; }
+  .list-header-popover { position: absolute; z-index: 30; top: 100%; right: 0; display: flex; flex-direction: column; gap: 8px; width: min(22rem, calc(100vw - 16px)); max-height: min(32rem, calc(100dvh - 16px)); padding: 10px; box-sizing: border-box; background: var(--panel, #1b1d20); color: var(--text); border: 1px solid var(--border, #383d43); border-radius: var(--preset-corner, 8px); }
   .list-header-popover.floating { position: fixed; inset: auto; margin: 0; overflow: hidden; }
   .list-option-controls { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; padding: 2px; }
   .list-header-popover .list-option-controls { min-height: 0; overflow: auto; scrollbar-gutter: stable; padding-inline-end: 8px; }
@@ -332,7 +332,7 @@
   .list-option-controls :global(input:not([type="checkbox"])), .list-option-controls :global(select) { min-width: 0; max-width: 100%; }
   /* Phone: a compact boxed field sits in the toolbar row (back, field, sort, more); focusing it takes the whole row. */
   @media (max-width: PHONE_MAX_WIDTH), (pointer: coarse) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
-    .list-header-filter { min-width: 7rem; min-height: 40px; padding-inline: 10px; border: 1px solid color-mix(in srgb, var(--muted) 35%, transparent); border-radius: 20px; background: color-mix(in srgb, var(--muted) 10%, transparent); }
+    .list-header-filter { min-width: 7rem; min-height: 40px; padding-inline: 10px; border: 1px solid color-mix(in srgb, var(--muted) 35%, transparent); border-radius: var(--preset-corner, 20px); background: color-mix(in srgb, var(--muted) 10%, transparent); }
     .list-header-filter.focused, .list-header-filter.active { border-color: var(--accent); }
     .list-header:has(.list-header-filter.focused) > :not(.list-header-filter) { display: none; }
     /* Page actions take a button's width: the field drops its funnel so the placeholder stays readable at 360 px. */

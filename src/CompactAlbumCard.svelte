@@ -11,7 +11,7 @@
 
   let {
     title, artist, artwork, artworkLookup, layout, expanded, openArea = "title", tracksLabel = "Tracks", loading = false, playDisabled = false, playLabel = "Play album", playAccessibleName,
-    class: className = "", quietMeta = "", sourceBadge = "", ownershipVisibility, metadata, actions, menuExtra, tracks, status, onPlay, onTracks, onTitle, onArtist,
+    class: className = "", onMenuOpen, quietMeta = "", sourceBadge = "", ownershipVisibility, metadata, actions, menuExtra, tracks, status, onPlay, onTracks, onTitle, onArtist,
   }: {
     title: string;
     artist: string;
@@ -33,7 +33,8 @@
     sourceBadge?: string;
     ownershipVisibility?: OwnershipVisibilityTarget;
     metadata?: Snippet;
-    /** Handlers by canonical album action id (lib/track-actions.ts); absent = not offered. */
+    onMenuOpen?: () => void;
+  /** Handlers by canonical album action id (lib/track-actions.ts); absent = not offered. */
     actions: ActionHandlers;
     /** Rows the table has no entry for (for example an edition chooser), shown after the actions. */
     menuExtra?: Snippet;
@@ -61,6 +62,7 @@
     const box = moreButton?.getBoundingClientRect();
     anchorRect = box ? { left: box.left, top: box.top, right: box.right, bottom: box.bottom } : null;
     menuOpen = true;
+    onMenuOpen?.();
   }
   // Extend the title button's pointer target without adding a second focus stop.
   function handleCardClick(event: MouseEvent) {
@@ -76,7 +78,7 @@
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-<article onclick={handleCardClick} class:whole={openArea === "card"} class:with-cover={openArea === "cover"} class={`compact-album-card ${className}`} class:grid={layout === "grid"} class:quiet class:expanded
+<article data-kind="albums" onclick={handleCardClick} class:whole={openArea === "card"} class:with-cover={openArea === "cover"} class={`compact-album-card ${className}`} class:grid={layout === "grid"} class:quiet class:expanded
   aria-busy={loading} use:observeOwnershipCard={ownershipVisibility} oncontextmenu={openMenu}>
   <div class="album-head">
     {#if quiet}
@@ -111,14 +113,14 @@
 </article>
 
 <style>
-  .compact-album-card { display:grid; box-sizing:border-box; gap:.6rem; min-width:0; padding:.65rem; border:1px solid var(--border,var(--line)); border-radius:8px; background:var(--surface); }
+  .compact-album-card { display:grid; box-sizing:border-box; gap:.6rem; min-width:0; padding:.65rem; border:1px solid var(--border,var(--line)); border-radius:var(--preset-corner, 8px); background:var(--surface); }
   .grid.expanded { grid-column:1 / -1; }
   /* Quiet grid card: no frame, no button row. The cover carries hover/focus actions; the title opens. */
   .quiet { padding:0; border-color:transparent; background:transparent; }
   .quiet .album-head { gap:.45rem; }
   .card-cover { position:relative; flex:1 0 100%; min-width:0; cursor:pointer; }
   .quiet .card-art { width:100%; flex:none; }
-  .source-badge { position:absolute; left:6px; top:6px; max-width:calc(100% - 12px); padding:1px 6px; overflow:hidden; border-radius:999px; background:color-mix(in srgb, var(--base) 78%, transparent); color:var(--text); font-size:.68rem; text-overflow:ellipsis; white-space:nowrap; }
+  .source-badge { position:absolute; left:6px; top:6px; max-width:calc(100% - 12px); padding:1px 6px; overflow:hidden; border-radius:var(--preset-corner, 999px); background:color-mix(in srgb, var(--base) 78%, transparent); color:var(--text); font-size:.68rem; text-overflow:ellipsis; white-space:nowrap; }
   .cover-play, .cover-more { position:absolute; opacity:0; transition:opacity 120ms ease; }
   .cover-play { right:8px; bottom:8px; display:grid; place-items:center; width:44px; height:44px; padding:0; border-radius:50%; background:var(--accent); color:var(--accent-ink); border:0; }
   .cover-more { right:6px; top:6px; min-width:32px; min-height:32px; background:color-mix(in srgb, var(--base) 78%, transparent); }
@@ -131,7 +133,7 @@
   .quiet .quiet-meta { color:var(--muted); font-size:.78rem; }
   .album-head { position:relative; display:flex; flex-wrap:wrap; align-items:center; min-width:0; gap:.65rem; }
   .whole .album-head, .with-cover .card-art { cursor:pointer; }
-  .card-art { width:3.25rem; aspect-ratio:1; overflow:hidden; border-radius:6px; background:var(--raised); }
+  .card-art { width:3.25rem; aspect-ratio:1; overflow:hidden; border-radius:var(--preset-corner, 6px); background:var(--raised); }
   .grid:not(.expanded) .card-art { flex:1 0 100%; width:100%; }
   .grid:not(.expanded) .album-copy { flex-basis:100%; }
   .album-copy { display:grid; grid-template-columns:minmax(0,1fr); flex:1 1 8rem; gap:.15rem; min-width:0; overflow-wrap:anywhere; }
@@ -143,7 +145,7 @@
   .grid:not(.expanded) .album-head { overflow:hidden; }
   .album-actions { display:flex; align-items:center; flex-wrap:wrap; gap:.3rem; min-width:0; }
   .album-actions > button { min-height:34px; padding-inline:.5rem; font-size:.78rem; }
-  .release-more { display:grid; place-items:center; box-sizing:border-box; min-width:34px; min-height:34px; padding-inline:.35rem; border:1px solid var(--border,var(--line)); border-radius:6px; background:var(--surface); cursor:pointer; }
+  .release-more { display:grid; place-items:center; box-sizing:border-box; min-width:34px; min-height:34px; padding-inline:.35rem; border:1px solid var(--border,var(--line)); border-radius:var(--preset-corner, 6px); background:var(--surface); cursor:pointer; }
   .release-more:focus-visible,.album-title:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   .expanded-tracks { min-width:0; }
   @media (max-width: PHONE_MAX_WIDTH) {

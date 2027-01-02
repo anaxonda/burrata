@@ -164,7 +164,7 @@
   /* The phone sheet and the popover style every button as a full-width row: these are not rows. */
   .dm :is(.dm-seg button, .dm-chip, .dm-actions button, .dm-name button, .dm-link) { width: auto !important; margin: 0 !important; justify-content: center; text-align: center; min-height: var(--dm-target, 32px) !important; }
   /* One joined strip: equal height, one outline, hairlines between the choices. */
-  .dm-seg { display: flex; flex-wrap: nowrap; min-width: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .dm-seg { display: flex; flex-wrap: nowrap; min-width: 0; border: 1px solid var(--line); border-radius: var(--preset-corner, 10px); overflow: hidden; }
   .dm-seg button { flex: 1 1 auto; min-width: 0; padding: 2px 8px; border: 0; border-radius: 0; box-shadow: -1px 0 0 var(--line), 0 -1px 0 var(--line); background: transparent; color: var(--text); font: inherit; font-size: 13px; line-height: 1.2; cursor: pointer; }
   .dm-seg button:disabled { opacity: .45; cursor: default; }
   .dm-seg button:focus-visible { outline-offset: -3px; }
@@ -173,7 +173,7 @@
   .dm-spins { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); }
   .dm-spins button { grid-column: span 2; padding-inline: 2px; }
   .dm-spins button:nth-child(-n + 2), .dm-spins.two button { grid-column: span 3; }
-  .dm-chip, .dm-actions button, .dm-name button { flex: 0 0 auto; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+  .dm-chip, .dm-actions button, .dm-name button { flex: 0 0 auto; padding: 0 10px; border-radius: var(--preset-corner, 999px); border: 1px solid var(--line); background: transparent; color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
   .dm-seg button.on, .dm-chip.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
   .dm-chip.custom { border-style: dashed; color: var(--muted); cursor: default; display: inline-flex; align-items: center; min-height: var(--dm-target, 32px); }
   .dm-presets { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -181,7 +181,7 @@
   .dm-actions button { border-style: dashed; }
   .dm-actions .danger { color: var(--danger, #e5484d); }
   .dm-name { display: flex; gap: 6px; flex-wrap: wrap; }
-  .dm-name input { flex: 1 1 140px; min-height: var(--dm-target, 30px); padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; }
+  .dm-name input { flex: 1 1 140px; min-height: var(--dm-target, 30px); padding: 0 10px; border-radius: var(--preset-corner, 8px); border: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; }
   /* The global label rule stacks its children and adds a margin; a toggle row is left-aligned and compact. */
   .dm .dm-check { display: flex; flex-direction: row; align-items: center; justify-content: space-between; text-align: left; gap: 10px; min-height: var(--dm-target, 30px); margin: 0; font-size: 13px; color: var(--text); cursor: pointer; }
   .dm-check input.setting-switch { flex: none; margin: 0; }

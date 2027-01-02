@@ -110,6 +110,20 @@ Use `YYYY`, `YYYY-MM` or `YYYY-MM-DD`. A partial date matches when its known
 period overlaps the requested window. Songs with no release date are
 excluded. The flags apply to song lists and leave listening history alone.
 
+## Popular in a given period
+
+```sh
+burrata-cli --read-only popular --from 1970 --to 1979
+burrata-cli --read-only popular --from 1960 --to 1969 --country BR --type all
+```
+
+Releases first released in those years, ranked by how many ListenBrainz users
+listen to them now: not sales, and not what was played at the time. The country
+is where the artist or release is from. Albums are listed unless `--type` says
+`ep`, `single` or `all`; compilations and live albums are left out (the answer
+counts them) unless you add `--compilations`. A new country or genre can take
+20 seconds the first time. `asOf` says when the ranking was made.
+
 ## Concerts and recordings
 
 Concert commands browse Relisten metadata with a read credential. Start with
@@ -127,7 +141,9 @@ burrata-cli --read-only concerts songs ARTIST_ID 'Song title'
 `--cursor` or `--offset` exactly as shown for the next page and keep the original
 filters. Use `--format json` to see the available years, all song performance
 examples returned and the complete metadata for each recording source. Show
-details group the tracklists by source and include public Relisten links.
+details group the tracklists by source and include public Relisten links. When
+song names are missing and a setlist.fm key is saved, the answer says so; add
+`--setlist` to `concerts show` to fill them.
 
 If Relisten has no song index for the artist, pass up to four exact shows you
 have inspected using `--viewed-shows 1977-05-08=SHOW_ID,1977-05-09=OTHER_ID`.

@@ -45,7 +45,7 @@
 <style>
   .workspace-tabs { display:flex; align-items:center; gap:5px; min-width:0; flex:none; padding:4px 9px; background:var(--surface); border-bottom:1px solid var(--line); }
   .tabs { display:flex; gap:4px; min-width:0; flex:1; overflow-x:auto; scrollbar-width:thin; }
-  .tab { display:flex; align-items:center; gap:2px; min-width:64px; max-width:200px; flex:0 0 auto; border:1px solid transparent; border-radius:6px; }
+  .tab { display:flex; align-items:center; gap:2px; min-width:64px; max-width:200px; flex:0 0 auto; border:1px solid transparent; border-radius:var(--preset-corner, 6px); }
   .tab.active { background:var(--raised); border-color:var(--line); }
   .tab button,.new-tab { min-height:28px; padding:3px 7px; line-height:1.2; font-size:.8rem; border:0; background:transparent; color:var(--text); }
   .tab button:hover,.new-tab:hover { background:var(--raised); }

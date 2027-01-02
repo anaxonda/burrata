@@ -1524,6 +1524,27 @@ describe("ArtistPage", () => {
     expect(target.querySelector(".release-list")?.textContent).toContain("A Saved Album");
   });
 
+  it("makes Clear filters the same as the panel's Reset, and offers all releases when there are no albums", async () => {
+    const ref = artist("artist-singles");
+    const single = release("single-only", "A Lone Single", "https://musicbrainz.org/release-group/single-only", "Single");
+    const target = render({ initialArtistRef: ref.artist, initialSection: "releases",
+      getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [single])),
+    });
+    await settle();
+    const button = (name: string) => [...target.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === name);
+    expect(button("Clear filters")).toBeUndefined();
+    const filter = target.querySelector<HTMLInputElement>('[aria-label="Search discography"]')!;
+    filter.value = "No matches";
+    filter.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    button("Clear filters")!.click();
+    await settle();
+    expect(filter.value).toBe("");
+    button("Show all releases")!.click();
+    await settle();
+    expect(target.querySelector(".release-list")?.textContent).toContain("A Lone Single");
+  });
+
   it("ignores a stale profile response and preserves the requested section", async () => {
     let finishOld!: (value: ArtistProfile) => void;
     const old = artist("old", "Old Artist");

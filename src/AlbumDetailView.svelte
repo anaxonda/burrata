@@ -53,10 +53,12 @@
   import type { ArtworkLookup } from "./lib/visible-artwork";
 
   import { releaseArguments } from "./lib/release-window";
+  import { albumRefId, albumSaved, unsaveAlbum } from "./lib/saved-albums";
+  import { call as libraryCall } from "./lib/api";
 
   type SharedTrackListProps = Omit<ComponentProps<typeof TrackList>, "presentation">;
   let {
-    metadata, artworkLookup, albumTracks, resolveAlbumTracks, actionTrackCount = albumTracks.length, ownershipTotal = actionTrackCount, ownershipRelease, analysisIdentity, loading = false, ownsScroll = true, onArtistClick,
+    metadata, artworkLookup, albumTracks, resolveAlbumTracks, actionTrackCount = albumTracks.length, ownershipTotal = actionTrackCount, ownershipRelease, libraryRelease = ownershipRelease, analysisIdentity, loading = false, ownsScroll = true, onArtistClick,
     onPlayAlbum, onQueueAlbum, playAlbumLabel = "▶︎ Play album", queueAlbumLabel = "＋ Queue album", onDownloadAlbum, downloadAlbumLabel = "Download album", onSearchAlbumSoulseek, onSearchAlbumYouTube, onChooseSources, soulseekSearchAvailable = false,
     onAddAlbumToPlaylist, onSaveAlbum, saveAlbumLabel = "Save to Library", saving = false,
     trackListProps,
@@ -66,7 +68,7 @@
     releaseFrom = "", releaseTo = "", onReleaseChange,
     headerActions, moreActions, scopeHelp, notices, actionStatus = "", visibleTrackCount = 0, loadingMessage = "Loading tracks…", emptyMessage = "No tracks are available.",
   }: {
-    metadata: AlbumDetailMetadata; albumTracks: Track[]; resolveAlbumTracks?: () => Promise<Track[]>; actionTrackCount?: number; ownershipTotal?: number | null; ownershipRelease?: ArtistReleaseRef["release"]; analysisIdentity: string; loading?: boolean; ownsScroll?: boolean;
+    metadata: AlbumDetailMetadata; albumTracks: Track[]; resolveAlbumTracks?: () => Promise<Track[]>; actionTrackCount?: number; ownershipTotal?: number | null; ownershipRelease?: ArtistReleaseRef["release"]; libraryRelease?: ArtistReleaseRef["release"]; analysisIdentity: string; loading?: boolean; ownsScroll?: boolean;
     artworkLookup?: ArtworkLookup;
     onArtistClick?: (artist: string) => void;
     onPlayAlbum: (tracks: Track[], resource: LoudnessResourceIdentity | null) => void | Promise<void>;
@@ -96,6 +98,20 @@
   // A guest listens: saving, notes and Soulseek act on the host, so its album page has none of them.
   const hostTools = $derived(!webDevice.active?.guest);
   const saveAlbum = $derived(hostTools ? onSaveAlbum : undefined);
+  // A release that is already in the library shows a check there, and saving turns into removing.
+  const libraryId = $derived(saveAlbum && libraryRelease && webDevice.hostTool("remove_library_entity_save") ? albumRefId(libraryRelease.provider, libraryRelease.id) : "");
+  let inLibrary = $state(false);
+  $effect(() => {
+    const id = libraryId;
+    inLibrary = false;
+    if (!id) return;
+    let active = true;
+    const read = () => void albumSaved(libraryCall, id).then(saved => { if (active) inLibrary = saved; });
+    read();
+    window.addEventListener("library-changed", read);
+    return () => { active = false; window.removeEventListener("library-changed", read); };
+  });
+  const removeFromLibrary = () => void unsaveAlbum(libraryCall, libraryId).catch(() => { localActionStatus = "Could not remove this album from your library."; });
   const chooseSources = $derived(hostTools && !transport().capabilities().guest && !webDevice.party && webDevice.me?.kind !== "guest" && webDevice.me?.kind !== "party"
     && !loading && albumTracks.length > 0 ? onChooseSources : undefined);
   const soulseekSearch = $derived(hostTools && soulseekSearchAvailable ? onSearchAlbumSoulseek : undefined);
@@ -289,7 +305,7 @@
     shuffle: !webDevice.party && compactHeader ? { run: () => void shuffleAlbum(), disabled: actionTrackCount < 1 || loading } : undefined,
     queue: webDevice.party ? undefined : { run: () => void queueAlbum(), label: queueAlbumLabel.replace(/^＋\s*/, "").replace("Queue album", "Add to queue"), disabled: actionTrackCount < 1 || loading },
     playlist: onAddAlbumToPlaylist ? { run: () => void runAlbumCallback("Could not add album to playlist", items => onAddAlbumToPlaylist?.(items, metadata.title)), disabled: actionTrackCount < 1 || loading } : undefined,
-    save: saveAlbum ? { run: () => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items)), label: saveAlbumLabel, disabled: actionTrackCount < 1 || loading || saving } : undefined,
+    save: inLibrary ? { run: removeFromLibrary, label: "Remove from Library", icon: "check" } : saveAlbum ? { run: () => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items)), label: saveAlbumLabel, disabled: actionTrackCount < 1 || loading || saving } : undefined,
     download: downloadAllowed ? { run: () => void downloadAlbum(), label: serverAlbum ? `Download ${serverLabel().replace(/^On/, "on")}` : downloadAlbumLabel, disabled: actionTrackCount < 1 || loading, className: "download-album-action" } : undefined,
     zip: webDevice.canZip ? { run: () => void zipAlbum(), disabled: actionTrackCount < 1 || loading } : undefined,
     select: listProps.tracks.length ? () => { selectRequest++; } : undefined,
@@ -307,7 +323,7 @@
     meta={[metadata.year, compactHeader && metadata.trackCountLabel, metadata.scopeLabel, ownership.label(analysisIdentity)]}
     artworkUrl={headerArtwork} artworkFallback={musicBrainzCover(metadata.sourceUrl)} artworkLookup={headerLookup} ariaLabel="Album overview" oncontextmenu={openAlbumContextMenu}
     disabled={actionTrackCount < 1 || loading} playTitle={playAlbumLabel.replace(/^▶︎\s*/, "")} onPlay={() => void playAlbum()} onShuffle={() => void shuffleAlbum()}
-    onSave={saveAlbum ? () => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items)) : undefined} saveLabel={saveAlbumLabel} saving={saving}
+    onSave={inLibrary ? removeFromLibrary : saveAlbum ? () => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items)) : undefined} saveLabel={saveAlbumLabel} saved={inLibrary} {saving}
     moreLabel={`More album actions for ${metadata.title}`} moreExpanded={albumMenuOpen} onMore={openAlbumMenu}>
     {#snippet extra()}
       {#if lidarrStanding !== "absent"}<p class="album-meta"><span class="lidarr-badge" data-standing={lidarrStanding}>{lidarrBadgeLabel(lidarrStanding)}</span></p>{/if}
@@ -343,16 +359,16 @@
 <style>
   .empty-message { margin: 0; padding: 6px 8px; }
   .compact-track-filter-bar .notes-filter{display:inline-flex;flex-direction:row;align-self:center;align-items:center;gap:.3rem;font-size:.82rem;color:var(--muted,#a3a8ae);white-space:nowrap}.notes-filter input[type=checkbox]{flex:0 0 auto;width:16px;height:16px;min-width:0;padding:0;margin:0}
-  .lidarr-badge{display:inline-block;padding:1px 9px;border:1px solid var(--line);border-radius:999px;font-size:11px;font-weight:650;color:var(--text,#eee)}.lidarr-badge[data-standing="wanted"]{border-color:color-mix(in srgb,#d9a21b 70%,var(--line));color:#d9a21b}.lidarr-badge[data-standing="inLidarr"]{border-color:color-mix(in srgb,#2e9e5b 70%,var(--line));color:#2e9e5b}
+  .lidarr-badge{display:inline-block;padding:1px 9px;border:1px solid var(--line);border-radius:var(--preset-corner, 999px);font-size:11px;font-weight:650;color:var(--text,#eee)}.lidarr-badge[data-standing="wanted"]{border-color:color-mix(in srgb,#d9a21b 70%,var(--line));color:#d9a21b}.lidarr-badge[data-standing="inLidarr"]{border-color:color-mix(in srgb,#2e9e5b 70%,var(--line));color:#2e9e5b}
   .album-tracks-title { margin: 0; }
   .album-track-scope { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
-  .album-detail{display:flex;flex-direction:column;gap:1rem;min-width:0;min-height:0;padding:1rem;color:var(--text,#eee);background:var(--panel,#17191c);border-radius:12px;box-sizing:border-box}.album-detail.owns-scroll{height:100%;overflow:auto;flex:1}.album-detail:not(.owns-scroll){height:auto;overflow:visible;flex-shrink:0}.album-detail input,.album-detail select{font:inherit;color:inherit;background:var(--surface);border:1px solid var(--line);border-radius:var(--button-radius,7px);padding:.5rem .65rem}.artists{overflow-wrap:anywhere}.artists,.album-meta{margin:.35rem 0;color:var(--muted,#a3a8ae)}.artist-credit{max-width:100%;border:0!important;background:transparent!important;padding:0!important;text-align:left;white-space:normal;overflow-wrap:anywhere;text-decoration:underline}
+  .album-detail{display:flex;flex-direction:column;gap:1rem;min-width:0;min-height:0;padding:1rem;color:var(--text,#eee);background:var(--panel,#17191c);border-radius:var(--preset-corner, 12px);box-sizing:border-box}.album-detail.owns-scroll{height:100%;overflow:auto;flex:1}.album-detail:not(.owns-scroll){height:auto;overflow:visible;flex-shrink:0}.album-detail input,.album-detail select{font:inherit;color:inherit;background:var(--surface);border:1px solid var(--line);border-radius:var(--preset-corner, var(--button-radius,7px));padding:.5rem .65rem}.artists{overflow-wrap:anywhere}.artists,.album-meta{margin:.35rem 0;color:var(--muted,#a3a8ae)}.artist-credit{max-width:100%;border:0!important;background:transparent!important;padding:0!important;text-align:left;white-space:normal;overflow-wrap:anywhere;text-decoration:underline}
   .album-track-scope,.album-action-status{margin:.35rem 0 0;color:var(--muted,#a3a8ae);font-size:.82rem}.album-tracks-title{margin:0;font-size:1.1rem}.album-tracks-title span{color:var(--muted,#a3a8ae);font-size:.8rem;font-weight:400}.track-controls{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem;min-width:0}.track-controls input,.track-controls select{height:34px;min-height:34px;box-sizing:border-box;padding:.3rem .5rem;font-size:.8rem}.track-controls input{min-width:6.75rem}.track-controls label{display:flex;align-items:center;gap:.25rem;color:var(--muted,#a3a8ae);font-size:.8rem}.album-detail button:focus-visible,.album-detail input:focus-visible,.album-detail select:focus-visible,.album-menu summary:focus-visible{outline:2px solid var(--accent,#b8ec8c);outline-offset:2px}.track-controls input{color:var(--text,#eee)}
   @media(max-width:620px){.album-detail{padding:.7rem}.track-controls{width:100%}.track-controls input{flex:1;min-width:0}.menu-content{max-width:calc(100vw - 1.4rem)}}
   .album-detail{container-name:album-detail;container-type:inline-size}
   .album-detail > :global(.album-hero:has(.album-menu[open])) { z-index: 6; }
   .phone-list-tools { display: flex; align-items: center; gap: 4px; min-height: 44px; }
-  .phone-list-tools button { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; background: transparent; border: 0; border-radius: var(--button-radius); color: var(--text); }
+  .phone-list-tools button { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; background: transparent; border: 0; border-radius: var(--preset-corner, var(--button-radius)); color: var(--text); }
   .phone-filter-input { width: 100%; min-height: 44px; box-sizing: border-box; }
   .album-detail { --album-padding-inline: 1rem; }
   .album-detail.owns-scroll { --album-top-inset: 1rem; --album-filter-inset: var(--album-padding-inline); padding-block-start: 0; }

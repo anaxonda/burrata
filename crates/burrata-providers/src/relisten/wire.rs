@@ -82,6 +82,7 @@ pub(super) struct Source {
     pub show_id: String,
     pub recording_type: Option<String>,
     pub taper: Option<String>,
+    pub flac_type: Option<String>,
     pub sets: Option<Vec<Set>>,
 }
 
@@ -100,6 +101,9 @@ pub(super) struct Track {
     pub track_position: Option<u32>,
     pub title: Option<String>,
     pub duration: Option<f64>,
+    pub playable: Option<bool>,
+    pub mp3_url: Option<String>,
+    pub flac_url: Option<String>,
 }
 
 #[derive(Deserialize)]

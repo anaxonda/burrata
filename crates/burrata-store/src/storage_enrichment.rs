@@ -132,7 +132,7 @@ fn undo_retag(
     }
     let favorites = favorites_id(tx)?;
     if favorites.as_deref() != post["favorites"].as_str() {
-        return Err("Cannot safely undo because the selected favorites playlist changed".into());
+        return Err("Cannot safely undo because the Liked Songs playlist changed".into());
     }
     let entries = ordered_entries(tx, primary)?;
     let mut safe = snapshot.clone();

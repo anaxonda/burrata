@@ -154,7 +154,7 @@
   button { min-height: 44px; }
   li small { margin-left: auto; opacity: 0.65; }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: #666; }
-  .connected .dot { background: #e879f9; }
+  .connected .dot { background: var(--party); }
   .none { opacity: 0.6; }
   .party-votes { margin: 0.3rem 0 0; opacity: 0.7; }
   .party-error { color: var(--danger, #b1232d); margin: 0; }

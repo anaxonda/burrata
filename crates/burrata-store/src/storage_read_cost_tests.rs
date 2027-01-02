@@ -1,32 +1,4 @@
 use super::*;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-
-/// SQLite virtual-machine steps, in thousands, that `work` costs on every
-/// connection of the store: rows looked at, without timing noise.
-fn steps(store: &Store, work: impl FnOnce()) -> u64 {
-    let count = Arc::new(AtomicU64::new(0));
-    let watch = |handler: Option<Arc<AtomicU64>>| {
-        let connections = std::iter::once(&store.connection).chain(store.read_connections.iter());
-        for connection in connections {
-            let connection = connection.lock().unwrap();
-            match handler.clone() {
-                Some(count) => connection.progress_handler(
-                    100,
-                    Some(move || {
-                        count.fetch_add(1, Ordering::Relaxed);
-                        false
-                    }),
-                ),
-                None => connection.progress_handler(0, None::<fn() -> bool>),
-            }
-        }
-    };
-    watch(Some(count.clone()));
-    work();
-    watch(None);
-    count.load(Ordering::Relaxed)
-}
 
 /// A library of `files` saved files that are all missing from disk (the dear
 /// case: every read also looks for a shared copy) and one playlist of ten.
@@ -73,12 +45,12 @@ fn reading_the_next_playlist_song_does_not_grow_with_the_library() {
             assert!(found.unwrap().is_some());
         };
         next(); // Keys for newly saved files are worked out once.
-        steps(&store, next)
+        store.steps_for_test(next)
     };
     let (small, large) = (cost(100), cost(2_000));
     assert!(
         large <= small * 2 + 10,
-        "{small} thousand steps with 100 files, {large} with 2,000"
+        "{small} hundred steps with 100 files, {large} with 2,000"
     );
 }
 
@@ -187,7 +159,7 @@ fn a_file_without_its_recording_costs_reads_nothing_and_is_keyed_when_it_appears
 
     // Another writer holds the lock: a read that tried to write would fail.
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let cost = steps(&store, || {
+    let cost = store.steps_for_test(|| {
         let conn = store.lock_connection().unwrap();
         for _ in 0..100 {
             local_matches::ensure_asset_keys(&conn).unwrap();

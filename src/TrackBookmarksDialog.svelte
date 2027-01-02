@@ -1,8 +1,8 @@
 <script lang="ts">
+  import { sheetDialog } from "./lib/sheet-dialog";
   import UndoNotice from "./UndoNotice.svelte";
   import { isRemoved } from "./lib/undo-removal.svelte";
   import { onMount } from "svelte";
-  import { modalDialog } from "./lib/modal-dialog";
   import BookmarkEditDialog from "./BookmarkEditDialog.svelte";
   import { formatSeekTime } from "./lib/seek-preview";
   import type { SeekBookmarkMarker, TrackBookmark } from "./lib/track-bookmarks";
@@ -49,7 +49,7 @@
 {#if editing}
   <BookmarkEditDialog bookmark={editing} focus="note" onSave={save} onClose={() => editing = null} />
 {:else}
-<dialog class="track-bookmarks-dialog" aria-labelledby={titleId} use:modalDialog={onClose}>
+<dialog class="track-bookmarks-dialog" aria-labelledby={titleId} use:sheetDialog={onClose}>
   <header><h2 id={titleId}>Bookmarks · {track.title}</h2><button type="button" class="close" aria-label="Close bookmarks" onclick={onClose}>×</button></header>
   {#if loading}<p class="muted">Loading…</p>
   {:else if failure}<p role="alert">{failure}</p>
@@ -72,7 +72,7 @@
 </dialog>
 {/if}
 <style>
-  dialog { width: min(520px, calc(100vw - 24px)); max-height: calc(100dvh - 32px - var(--sai-top)); overflow: auto; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--text); }
+  dialog { width: min(520px, calc(100vw - 24px)); max-height: calc(100dvh - 32px - var(--sai-top)); overflow: auto; padding: 14px; border: 1px solid var(--line); border-radius: var(--preset-corner, 12px); background: var(--surface); color: var(--text); }
   header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   h2 { font-size: 1rem; margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   ul { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; }

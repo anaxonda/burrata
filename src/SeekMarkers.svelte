@@ -63,12 +63,12 @@
   .detection-marker{position:absolute;z-index:1;top:0;height:3px;min-width:2px;opacity:.9;pointer-events:none}
   .bookmark-marker{position:absolute;z-index:3;top:0;bottom:0;width:7px;min-width:0;min-height:0;margin:0 0 0 -3.5px;padding:0;border:0;background:linear-gradient(var(--accent,#71bda2) 0 8px,color-mix(in srgb,var(--accent,#71bda2) 55%,transparent) 8px) center/2px 100% no-repeat;cursor:pointer}
   .bookmark-marker::before{content:"";position:absolute;top:0;left:0;width:7px;height:7px;border-radius:0 0 50% 50%;background:var(--accent,#71bda2)}
-  .bookmark-cluster{width:auto;min-width:18px;top:0;bottom:auto;height:16px;padding:0 4px;font-size:.62rem;line-height:16px;color:var(--accent-ink);background:var(--accent,#71bda2);border-radius:8px}
+  .bookmark-cluster{width:auto;min-width:18px;top:0;bottom:auto;height:16px;padding:0 4px;font-size:.62rem;line-height:16px;color:var(--accent-ink);background:var(--accent,#71bda2);border-radius:var(--preset-corner, 8px)}
   .bookmark-marker:hover::before,.bookmark-marker:focus-visible::before{background:var(--text,#eef5f0)}
   .bookmark-marker:focus-visible{outline:none}
   .bookmark-marker:disabled{cursor:default;opacity:.6}
-  .detection-color-0{background:#62d6b0}.detection-color-1{background:#f2b84b}.detection-color-2{background:#e879a9}.detection-color-3{background:#78aaff}.detection-color-4{background:#bf91f5}.detection-color-5{background:#f27d61}
+  .detection-color-0{background:var(--cat-1)}.detection-color-1{background:var(--cat-2)}.detection-color-2{background:var(--cat-3)}.detection-color-3{background:var(--cat-4)}.detection-color-4{background:var(--cat-5)}.detection-color-5{background:var(--cat-6)}
   /* Passive (beat grid): a white dot with an accent core near the bottom edge, a small note glyph at the top. */
   .mk-dot{position:absolute;z-index:2;bottom:2.6px;width:6.8px;height:6.8px;margin-left:-3.4px;border-radius:50%;background:radial-gradient(circle,var(--mk-accent,var(--bg-accent,#71bda2)) 0 2px,rgba(255,255,255,.9) 2.2px);pointer-events:none}
-  .mk-note{position:absolute;z-index:2;top:2px;width:12px;margin-left:-6px;color:#e0a030;font-size:10px;line-height:12px;font-style:normal;text-align:center;pointer-events:none}
+  .mk-note{position:absolute;z-index:2;top:2px;width:12px;margin-left:-6px;color:var(--note);font-size:10px;line-height:12px;font-style:normal;text-align:center;pointer-events:none}
 </style>

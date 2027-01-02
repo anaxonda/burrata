@@ -7,8 +7,8 @@
   import { modalDialog, overPage } from "./lib/modal-dialog";
   import { keepFromLabel } from "./lib/keep-from-label";
   import { EASING, MOTION_MS, prefersReducedMotion } from "./lib/phone-motion";
-  let { label, title, subtitle = "", onClose, onBack, closeLabel = "Cancel", onClear, closeX = false, footer = true, expandable = false, page = false, badge, children }: {
-    label: string; title: string; subtitle?: string; onClose: () => void; onBack?: () => void; closeLabel?: string; onClear?: () => void; /** Also show a x in the header (menus). */ closeX?: boolean; /** Hide the bottom Cancel/Clear bar (the sheet then has only the header x). */ footer?: boolean; /** Opens at half height; the handle can be dragged or tapped to grow it. */ expandable?: boolean; /** The page behind stays in reach, as while text is selected in it. Fixed when it opens. */ page?: boolean; /** Beside the title. */ badge?: Snippet; children: Snippet;
+  let { label, title, subtitle = "", onClose, onBack, closeLabel = "Cancel", onClear, clearLabel = "Clear filters", closeX = false, footer = true, expandable = false, page = false, badge, children }: {
+    label: string; title: string; subtitle?: string; onClose: () => void; onBack?: () => void; closeLabel?: string; onClear?: () => void; clearLabel?: string; /** Also show a x in the header (menus). */ closeX?: boolean; /** Hide the bottom Cancel/Clear bar (the sheet then has only the header x). */ footer?: boolean; /** Opens at half height; the handle can be dragged or tapped to grow it. */ expandable?: boolean; /** The page behind stays in reach, as while text is selected in it. Fixed when it opens. */ page?: boolean; /** Beside the title. */ badge?: Snippet; children: Snippet;
   } = $props();
   const open = (node: HTMLDialogElement) => page ? overPage(node, onClose) : modalDialog(node, { onCancel: onClose, noAutofocus: true });
   let tall = $state(false);
@@ -69,7 +69,7 @@
   </header>
   <div class="phone-sheet-list">{@render children()}</div>
   {#if footer && (onClear || showClose)}<div class="phone-sheet-footer">
-    {#if onClear}<button type="button" onclick={onClear}>Clear filters</button>{/if}
+    {#if onClear}<button type="button" onclick={onClear}>{clearLabel}</button>{/if}
     {#if showClose}<button type="button" class="sheet-cancel" onclick={() => leave()}>{closeLabel}</button>{/if}
   </div>{/if}
 </dialog>
@@ -82,7 +82,7 @@
     .phone-sheet.expandable.tall[open] { height: 90dvh; max-height: 90dvh; }
   }
   .sheet-handle { flex: none; align-self: center; width: 100%; height: 24px; margin: 0; padding: 0; background: transparent; border: 0; touch-action: none; position: relative; }
-  .sheet-handle::after { content: ""; position: absolute; left: 50%; top: 9px; width: 40px; height: 5px; margin-left: -20px; border-radius: 3px; background: var(--muted); opacity: .6; }
+  .sheet-handle::after { content: ""; position: absolute; left: 50%; top: 9px; width: 40px; height: 5px; margin-left: -20px; border-radius: var(--preset-corner, 3px); background: var(--muted); opacity: .6; }
   .phone-sheet:not(.pulling) { transition: translate 160ms ease; }
   @media (prefers-reduced-motion: reduce) { .phone-sheet:not(.pulling) { transition: none !important; } }
   /* Over a page that stays in reach nothing is dimmed. */
@@ -129,7 +129,7 @@
   /* One fixed 28px icon column for every row (outline icons, the filled heart and artwork alike). */
   .phone-sheet-list :global(.sheet-row > svg) { flex: none; box-sizing: content-box; width: 20px; height: 20px; padding-inline: 4px; color: var(--muted); }
   .phone-sheet-list :global(.sheet-row > .entry-image) { flex: none; box-sizing: border-box; width: 28px; height: 28px; }
-  .phone-sheet-list :global(.sheet-row > svg.filled) { color: color-mix(in srgb, var(--danger) 60%, #f1768d); }
+  .phone-sheet-list :global(.sheet-row > svg.filled) { color: var(--heart); }
   .phone-sheet-list :global(.sheet-row > .sheet-chevron) { margin-inline-start: auto; color: var(--muted); }
   .phone-sheet-list :global(label.sheet-row) { justify-content: space-between; }
   .phone-sheet-list :global(.sheet-note) { margin: 0; padding: 4px; color: var(--muted); font-size: 13px; }
