@@ -21,7 +21,7 @@ pub(crate) fn note() {
 static STREAMS: AtomicUsize = AtomicUsize::new(0);
 
 /// Sound being sent to anyone right now.
-pub(crate) fn open_streams() -> usize {
+pub fn open_streams() -> usize {
     STREAMS.load(Ordering::Acquire)
 }
 
