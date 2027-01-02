@@ -27,6 +27,10 @@ SQLite temporary files and both databases are only touched while it is held.
 - `flock` on Linux and macOS, `LockFileEx` on Windows (std `File::try_lock`):
   the system releases them when a process dies. The files stay; their
   presence means nothing. Lock files are never deleted.
+- A daemon's lock lasts as long as either database is open: both hold it. So
+  no worker that outlives the shutdown can write after another program got in;
+  the system releases it when the process ends. A server started later in the
+  same process takes over a stopped one's lock.
 - Dropping the lock unlocks explicitly, because a helper process being started
   may hold a copy of the handle for a moment.
 - Waiting: a daemon 2 s. The app 5 s when `daemon.lock` alone is taken (only a
@@ -41,29 +45,51 @@ SQLite temporary files and both databases are only touched while it is held.
 - Sharing inside the app joins the app's lock (same process). Nothing else can
   join: a second daemon in one process is still refused.
 
+## What a stopping daemon waits for
+
+Awaited before it lets go: requests that change something, downloads,
+acquisition, autotag, analysis, device sync exchanges, the running backup or
+restore (no further one is admitted), startup file recovery and the last play
+queue checkpoint. Not awaited, and covered by the lock living in the databases:
+folder watchers and indexing, storage maintenance, play statistics and audio
+identity backfills, media-server indexing, artwork, metadata and lyrics
+lookups, and the other blocking tasks of single requests. The process does not
+end while a blocking task of the runtime runs; plain threads end with it.
+
+The app lets go only when its process ends (a running backup is cut off, as
+before).
+
 ## The desktop library and the daemon
 
-A profile is the desktop library, and in doubt it is, when it is the app's
-default directory, or has `.burrata-app.json` (written by the app once it has
-opened both databases), or has a library and the app's lock file but no
-`.burrata-server.json` (an app that wrote no record used it; a daemon marks the
-directories it made its own).
+Whose a library is, is written in the database (`library.identity.v1`): the app
+writes `app` and its version once both databases are open, a daemon writes
+`server` into its own. Read without migrating or changing anything, the
+write-ahead log included.
 
-The daemon opens it only when:
+- The app's default directory: always the app's.
+- `server`, or no database: the daemon's own.
+- `app`: the app's.
+- No identity (made before this release): the daemon's own only if no app has
+  run there (no `.burrata-profile.lock`) and it is empty or has
+  `tls/status.json`, which every daemon start writes and the app never does.
+  Otherwise refused. `--server-library` claims such a directory; it does not
+  override an `app` identity or the default directory.
+- The Android app's daemon is the library's app and takes it as its own.
 
-1. `.burrata-app.json` names an app of the daemon's version or newer. Missing or
-   unreadable: refused.
-2. the database header already has the current schema number, so the daemon
-   never upgrades it, even when the record is out of date;
-3. no factory reset is pending (only the app applies one);
-4. the app has moved the old browser play queue to the native one (the daemon
-   would otherwise start with an empty queue).
+The daemon opens the app's library only when:
 
-1 and 2 are checked before any lock, log or folder is made: refused, the profile
-is byte for byte as before. So after an upgrade from 0.1.67/0.1.68 the new app
-has to open the library once before a daemon can.
+1. the identity names an app of the daemon's version or newer;
+2. SQLite's schema number is current, so the daemon never upgrades it;
+3. no factory reset and no restore is waiting (only the app applies them);
+4. the app has moved the old browser play queue to the native one.
 
-A staged restore is applied by the daemon with the same code as the app.
+All of this is checked before any lock, log or folder is made: refused, the
+profile is byte for byte as before (with a write-ahead log left over from a
+crash, SQLite may create its `-shm` index). So after an upgrade from
+0.1.67/0.1.68 the new app has to open the library once before a daemon can.
+
+Known gap: a copy of an old app library, without its hidden files, placed into
+the directory of a daemon of before this release, passes as that daemon's.
 
 On the desktop library the daemon behaves as the app where they differ:
 
@@ -71,12 +97,19 @@ On the desktop library the daemon behaves as the app where they differ:
   `.jellyfin` for media servers). No silent fall back to a secrets file. An
   explicit `--secrets-file` still wins.
 - downloads are recorded as on this device, and it is not a sync hub;
-- starting it never switches the "manage" permission on;
-- the discovery files stay after it stops, so the automation token stays.
+- starting it never switches the "manage" permission on, and never sets a
+  music folder;
+- no automatic backups: a daemon's backup lacks the window's preferences, and
+  the retention rule would in time delete every complete one;
+- the discovery files stay after it stops, so the automation token stays, with
+  the address taken out.
 
 **Not the same yet (step 2):** the app's Spotify and YouTube sign-ins use
 their own keyring format, which the daemon cannot read. The daemon shows them
 as not signed in, and neither changes nor removes the app's sign-ins.
+
+While the app could not take the profile it refuses every command of its page.
+A daemon binds all its addresses before it starts any work.
 
 ## Second program
 
@@ -91,19 +124,33 @@ as not signed in, and neither changes nor removes the app's sign-ins.
 
 The app cannot yet use a running daemon as its player; that is step 3.
 
+## Whose listener is it
+
+A stopped program's port can be taken by another, which would then be handed the
+token. A daemon writes `.burrata-listener.json` (address and a secret new at
+each start, owner-readable only) and answers `GET /automation/hello?nonce=`
+with HMAC-SHA256(secret, port and nonce). Before the CLI sends a token to a
+recorded address it asks; no credential goes with the question. The record is
+removed on a clean stop and by whoever takes the lock next.
+
+Not covered: the app's own discovery files have no record, so a stale app
+address is trusted as before; the MCP server does not ask yet.
+
 ## CLI
 
 - `burrata-cli start [--daemon PATH] [--no-audio]`: if the library's
   automation endpoint answers, say so. Otherwise start the daemon next to the
-  CLI on the existing library (`--data-dir`, else the desktop default), on
-  loopback, detached. Never creates a library, so there is no silent second one.
+  CLI on the existing library (`--data-dir`, else the desktop default),
+  detached, with `--loopback-only`: whatever `daemon.json` says, no HTTPS,
+  guest or plain-HTTP listener and no tailnet pairing. Never creates a library, so there is no silent second one.
   Its messages go to `<library folder>-background-player.log`, beside it.
 - `burrata-cli stop`: asks a daemon started this way to quit and waits until it
   has let the lock go. The app and service daemons are not stopped by it.
 - Other commands do not start anything by themselves (unchanged).
-- Quit rules, as "Keep playing when the window is closed": it quits after
-  30 minutes with nothing playing, no download running and no request.
-  Guests count through their requests. Flag: `--quit-when-idle SECONDS`; it
+- Quit rules, as "Keep playing when the window is closed" (one shared check):
+  it quits after 30 minutes with no request and nothing playing, downloading,
+  analysing, backing up, indexing, syncing or changing, and no guest within 10
+  minutes. A "queued" analysis row nobody works on does not count. Flag: `--quit-when-idle SECONDS`; it
   also enables `POST /automation/quit` (loopback listener only, full token,
   refused with an `Origin` or a non-loopback `Host`).
   Without the flag (service, server) nothing changes.
@@ -112,8 +159,9 @@ The app cannot yet use a running daemon as its player; that is step 3.
 ## Windows and macOS
 
 - Windows: a locked file cannot be read or written by others, so nothing is
-  stored in the lock files. The detached daemon gets its own process group and
-  no console window. There is no SIGTERM; `stop` is an HTTP request.
+  stored in the lock files. The detached daemon gets its own process group, no
+  console window and only two inherited handles (nothing and its log), so it
+  never keeps the CLI's pipes open. There is no SIGTERM; `stop` is an HTTP request.
 - macOS: as Linux. The detached daemon gets its own process group, so Ctrl-C in
   the terminal does not reach it.
 - Default library: `%APPDATA%\org.burrata.discovery`,
