@@ -11291,7 +11291,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   );
   const pageHeading = $derived(
     view === "directory-browser" ? "Folders"
-      : view === "places" ? placesMode === "popular" ? "Popular albums" : "Artists by place"
+      : view === "places" ? placesMode === "popular" ? "Popular albums" : placesMode === "charts" ? "Top songs by place" : "Artists by place"
       : view === "search" && searchRelease ? "Album"
       : view === "library" && libraryBrowser.entity?.kind === "album" ? "Album"
       : view === "artist" && (spotifyAlbumId || openSpotifyAlbumTitle !== null) ? "Album"
