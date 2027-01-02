@@ -866,6 +866,8 @@ pub struct GuestSearchScope {
     pub public_spotify_playlist: bool,
     pub catalog_access: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
     pub device_id: String,
+    /// When the device's record was issued: a short id can be used again.
+    pub issued: String,
     pub saved: bool,
     /// Ids of the shared playlists.
     pub playlists: Vec<String>,

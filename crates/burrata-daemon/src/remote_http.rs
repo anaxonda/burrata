@@ -1367,6 +1367,7 @@ async fn gated_call(
         let mut scope = burrata_store::storage::GuestSearchScope {
             listening_guest: !device.is_party_guest(),
             device_id: device.id.clone(),
+            issued: state.devices.issued(&device.id).unwrap_or_default(),
             public_spotify_playlist: public_spotify_playlist
                 || (name == "search_source"
                     && !device.is_party_guest()

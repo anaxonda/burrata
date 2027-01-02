@@ -2423,6 +2423,25 @@ describe("SearchPanel", () => {
     });
   });
 
+  it("replaces the list when a further page says the search started over", async () => {
+    const row = (id: string, title: string) => ({ id, kind: "track", sourceId: "library", title,
+      track: { id, provider: "library", providerId: id, sourceUrl: `local:${id}`, artist: "Artist", title, favorite: false, provenance: {} } });
+    apiCall.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command !== "search_source") throw new Error(`Unexpected command: ${command}`);
+      return args?.cursor
+        ? { complete: true, nextCursor: null, restarted: true, results: [row("fresh", "Fresh track")] }
+        : { complete: false, nextCursor: "page-2", results: [row("old", "Old track")] };
+    });
+    const target = render({ initialSources: ["library"] }); await settle();
+    const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    input.value = "track"; input.dispatchEvent(new Event("input", { bubbles: true }));
+    target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); await settle();
+    (await moreSwitch(target, "Play remaining loaded search results"))!.click(); await settle();
+    (await moreAction(target, "Collect more tracks"))!.click(); await settle();
+    expect(target.textContent).toContain("Fresh track");
+    expect(target.textContent).not.toContain("Old track");
+  });
+
   it("cancels a stalled collection read and preserves already loaded results", async () => {
     const page = deferred<unknown>();
     const track = { id: "loaded", provider: "library", providerId: "loaded", sourceUrl: "local:loaded", artist: "Artist", title: "Loaded track", favorite: false, provenance: {} };

@@ -30,10 +30,11 @@ fn hmac(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     outer.finalize().into()
 }
 
-/// The guest asking, or nothing for the host.
+/// The guest asking, or nothing for the host. A device's short id can be given out again, so
+/// when its record was issued counts too.
 fn caller() -> String {
     burrata_store::storage::guest_search_scope()
-        .map(|scope| scope.device_id)
+        .map(|scope| format!("{}\n{}", scope.device_id, scope.issued))
         .unwrap_or_default()
 }
 
@@ -108,8 +109,18 @@ mod tests {
             device_id: "guest-1".into(),
             ..Default::default()
         };
-        burrata_store::storage::GUEST_CALLER.sync_scope(guest, || {
+        burrata_store::storage::GUEST_CALLER.sync_scope(guest.clone(), || {
             assert!(unusable(&sealed, 1024));
+        });
+        // The same short id given out again is another caller.
+        let theirs =
+            burrata_store::storage::GUEST_CALLER.sync_scope(guest.clone(), || seal("dsb1:", b"{}"));
+        let later = burrata_store::storage::GuestSearchScope {
+            issued: "later".into(),
+            ..guest
+        };
+        burrata_store::storage::GUEST_CALLER.sync_scope(later, || {
+            assert!(unusable(&theirs, 1024));
         });
         assert!(!unusable("mb1:1,2,3", 1024));
     }

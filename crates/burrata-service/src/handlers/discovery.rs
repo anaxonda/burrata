@@ -403,6 +403,7 @@ mod tests {
     }
     fn page(source: &str, results: Vec<DiscoveryResult>, warnings: &[&str]) -> DiscoveryPage {
         DiscoveryPage {
+            restarted: false,
             source_id: source.into(),
             results,
             next_cursor: None,
@@ -668,6 +669,7 @@ fn media_server_page(ctx: &ServiceCtx, source: &str, request: &DiscoveryRequest)
 /// The discovery page for one media-server browse answer.
 fn server_page(source: &str, browsed: Result<Value, String>) -> DiscoveryPage {
     let mut page = DiscoveryPage {
+        restarted: false,
         source_id: source.to_owned(),
         results: Vec::new(),
         next_cursor: None,

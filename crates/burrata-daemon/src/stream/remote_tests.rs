@@ -2505,6 +2505,7 @@ async fn guest_spotify_catalog_pages_seed_details_and_signing_but_a_forged_curso
             ..Default::default()
         },
         &device.id,
+        &daemon.devices.issued(&device.id).unwrap(),
     );
     spotify_call(
         &remote,
@@ -2525,6 +2526,7 @@ async fn guest_spotify_catalog_pages_seed_details_and_signing_but_a_forged_curso
             ..Default::default()
         },
         &device.id,
+        &daemon.devices.issued(&device.id).unwrap(),
     );
     spotify_call(
         &remote,

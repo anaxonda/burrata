@@ -63,6 +63,10 @@ pub struct DiscoveryPage {
     pub complete: bool,
     pub progress: Option<String>,
     pub warnings: Vec<String>,
+    /// The cursor could not be continued: these are the first results again and replace
+    /// what was listed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restarted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -277,9 +281,10 @@ fn decode_audio_page_cursor(
 /// An offline second page through the normal discovery and caching path, as a search by this
 /// guest device would have issued it.
 #[cfg(feature = "test-support")]
-pub fn buffered_track_cursor(query: &str, track: Track, device_id: &str) -> String {
+pub fn buffered_track_cursor(query: &str, track: Track, device_id: &str, issued: &str) -> String {
     let guest = burrata_store::storage::GuestSearchScope {
         device_id: device_id.into(),
+        issued: issued.into(),
         ..Default::default()
     };
     let source = track.provider.clone();
@@ -1268,6 +1273,25 @@ impl DiscoveryService {
         mut request: DiscoveryRequest,
         source_id: &str,
     ) -> Result<DiscoveryPage, String> {
+        let mut request = request;
+        // An altered, borrowed or pre-restart cursor starts the search over.
+        let restarted = request
+            .cursor
+            .as_deref()
+            .is_some_and(|c| sealed_cursor::unusable(c, MAX_DISCOVERY_CURSOR_LENGTH));
+        if restarted {
+            request.cursor = None;
+        }
+        let mut page = self.search_source_from(request, source_id).await?;
+        page.restarted = restarted;
+        Ok(page)
+    }
+
+    async fn search_source_from(
+        &self,
+        mut request: DiscoveryRequest,
+        source_id: &str,
+    ) -> Result<DiscoveryPage, String> {
         let registered_id = if source_id == "slskd" {
             "soulseek"
         } else {
@@ -1298,14 +1322,6 @@ impl DiscoveryService {
         }
         if !request.source_ids.is_empty() && !request.source_ids.iter().any(|s| s == source_id) {
             return Err("Source is not selected for this search".into());
-        }
-        // An altered, borrowed or pre-restart cursor starts the search over.
-        if request
-            .cursor
-            .as_deref()
-            .is_some_and(|c| sealed_cursor::unusable(c, MAX_DISCOVERY_CURSOR_LENGTH))
-        {
-            request.cursor = None;
         }
         // YouTube combines Innertube music pages and raw video pages. Keep each
         // public discovery page bounded at 30; cap_discovery_page retains any
@@ -1346,6 +1362,7 @@ impl DiscoveryService {
             if buffered.len() >= limit || request.cursor.is_none() {
                 return cap_discovery_page_for(
                     DiscoveryPage {
+                        restarted: false,
                         source_id: registered_id.into(),
                         results: Vec::new(),
                         next_cursor: request.cursor,
@@ -1409,6 +1426,7 @@ impl DiscoveryService {
             .unwrap_or(1)
             .clamp(1, 200);
         let mut out = DiscoveryPage {
+            restarted: false,
             source_id: source_id.into(),
             results: vec![],
             next_cursor: None,
@@ -2342,6 +2360,7 @@ impl DiscoveryService {
                         .search_tracks(&request_ref.query)
                         .await?;
                     return Ok(DiscoveryPage {
+                        restarted: false,
                         source_id: source.clone(),
                         results: tracks
                             .into_iter()
@@ -2370,6 +2389,7 @@ impl DiscoveryService {
             };
             (
                 DiscoveryPage {
+                    restarted: false,
                     source_id: source.clone(),
                     results: vec![],
                     next_cursor: None,
@@ -2672,6 +2692,7 @@ fn slskd_page(
         None
     };
     Ok(DiscoveryPage {
+        restarted: false,
         source_id: "soulseek".into(),
         results,
         next_cursor,
@@ -2865,6 +2886,7 @@ mod tests {
     #[test]
     fn monochrome_search_reports_unknown_coverage_without_fabricating_a_cursor() {
         let mut short = DiscoveryPage {
+            restarted: false,
             source_id: "monochrome".into(),
             results: vec![],
             next_cursor: None,
@@ -2882,6 +2904,7 @@ mod tests {
             .any(|warning| warning.contains("limited set of Monochrome matches")));
 
         let mut full = DiscoveryPage {
+            restarted: false,
             source_id: "monochrome".into(),
             results: vec![],
             next_cursor: None,
@@ -3504,6 +3527,7 @@ mod tests {
             .collect();
         let first = cap_discovery_page(
             DiscoveryPage {
+                restarted: false,
                 source_id: "youtube".into(),
                 results: rows,
                 next_cursor: None,
@@ -3538,6 +3562,7 @@ mod tests {
         // request is made while the remaining page is drained.
         let next = cap_discovery_page(
             DiscoveryPage {
+                restarted: false,
                 source_id: "youtube".into(),
                 results: Vec::new(),
                 next_cursor: cursor.provider_cursor,
@@ -3609,6 +3634,7 @@ mod tests {
     #[test]
     fn a_buffered_cursor_is_bound_to_its_upload_window() {
         let page = |id: &str| DiscoveryPage {
+            restarted: false,
             source_id: "youtube".into(),
             results: ["one", "two"]
                 .iter()
@@ -3662,6 +3688,7 @@ mod tests {
     #[test]
     fn buffered_discovery_cursor_binds_isrc_and_keeps_legacy_none_compatible() {
         let page = DiscoveryPage {
+            restarted: false,
             source_id: "youtube".into(),
             results: vec![
                 DiscoveryResult {
@@ -3907,6 +3934,7 @@ mod tests {
     #[test]
     fn spotify_search_album_context_reaches_the_displayed_track() {
         let mut page = DiscoveryPage {
+            restarted: false,
             source_id: "spotify".into(),
             results: vec![],
             next_cursor: None,
@@ -3931,6 +3959,7 @@ mod tests {
     #[test]
     fn remote_catalog_tracks_keep_provider_identity_and_opaque_cursor() {
         let mut page = DiscoveryPage {
+            restarted: false,
             source_id: "spotify".into(),
             results: vec![],
             next_cursor: None,
@@ -4331,6 +4360,7 @@ mod tests {
             "artistRefs":[credit.clone(),credit.clone(),{"provider":"musicbrainz","id":"bbbbbbbbbbbbbbbbbbbbbb","name":"Wrong provider"},{"provider":"spotify","id":"bad/id","name":"Invalid identity"}]
         }});
         let mut out = DiscoveryPage {
+            restarted: false,
             source_id: "spotify".into(),
             results: vec![],
             next_cursor: None,
@@ -4363,6 +4393,7 @@ mod tests {
     #[test]
     fn remote_catalog_artist_credit_validation_preserves_duplicates_and_incomplete_counts() {
         let mut page = DiscoveryPage {
+            restarted: false,
             source_id: "spotify".into(),
             results: vec![],
             next_cursor: None,
@@ -4408,6 +4439,7 @@ mod tests {
         let normalized =
             crate::remote_playlists::normalize_catalog_item(&raw, "spotify", "artist").unwrap();
         let mut page = DiscoveryPage {
+            restarted: false,
             source_id: "spotify".into(),
             results: vec![],
             next_cursor: None,
@@ -4427,6 +4459,7 @@ mod tests {
     async fn spotify_search_projects_playlist_state_before_buffering_cursors() {
         use burrata_store::storage::{GuestSearchScope, GUEST_CALLER};
         let mut page = DiscoveryPage {
+            restarted: false,
             source_id: "spotify".into(),
             results: vec![],
             next_cursor: None,
@@ -4466,6 +4499,7 @@ mod tests {
         let query = "sample";
         let kinds = vec!["track".to_owned(), "artist".to_owned(), "album".to_owned()];
         let mut first = DiscoveryPage {
+            restarted: false,
             source_id: source.into(),
             results: (0..5)
                 .map(|index| DiscoveryResult {
@@ -4514,6 +4548,7 @@ mod tests {
 
         let second = cap_discovery_page(
             DiscoveryPage {
+                restarted: false,
                 source_id: source.into(),
                 results: vec![],
                 next_cursor: state.provider_cursor.clone(),
@@ -4547,6 +4582,7 @@ mod tests {
         .unwrap();
         let last = cap_discovery_page(
             DiscoveryPage {
+                restarted: false,
                 source_id: source.into(),
                 results: vec![],
                 next_cursor: state.provider_cursor.clone(),

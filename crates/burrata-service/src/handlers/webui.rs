@@ -1609,6 +1609,7 @@ mod discovery_shape_tests {
 
     fn page() -> DiscoveryPage {
         DiscoveryPage {
+            restarted: false,
             source_id: "soulseek".into(),
             results: vec![DiscoveryResult {
                 id: "r1".into(),

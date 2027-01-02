@@ -76,7 +76,7 @@
 
   export type SearchKind = MusicDiscoveryType;
   export type SearchRow = { id: string; kind: string; sourceId: string; title: string; subtitle?: string | null; url?: string | null; artworkUrl?: string | null; track?: Track | null; data?: unknown; identityLinks?: string[] };
-  export type SearchPage = { sourceId?: string; results?: SearchRow[]; nextCursor?: string | null; complete?: boolean; progress?: string | null; warnings?: string[] };
+  export type SearchPage = { sourceId?: string; results?: SearchRow[]; nextCursor?: string | null; complete?: boolean; progress?: string | null; warnings?: string[]; restarted?: boolean };
   export type Source = { id: string; name: string; kinds?: string[]; enabled?: boolean; detail?: string };
   export type SearchPlaybackChapters = { videoId: string; chapters: Pick<Chapter, "id" | "title" | "startTime" | "endTime">[] };
   export type SearchTrackActions = { catalogAlternatives?: { label: string; title: string; subtitle?: string | null; play: () => void }[]; trackForQueue: () => Track; checkChapters?: () => void; showRecordingCredits?: () => void; /** Starts the Search result multi-selection with this result selected. */ startSelection?: () => void };
@@ -1148,10 +1148,16 @@
           }
           return;
         }
+        // The source could not continue the cursor: this is its first page again.
+        const restarted = page.restarted === true;
+        if (restarted) {
+          consumedPageCursors[sourceId] = new Set<string>();
+          overflowRows = { ...overflowRows, [sourceId]: [] };
+        }
         // Soulseek polls one active session cursor until completion; it is not a page token.
         if (sourceId !== "soulseek") {
           const consumed = consumedPageCursors[sourceId] ?? new Set<string>();
-          if (requestedCursor) consumed.add(requestedCursor);
+          if (requestedCursor && !restarted) consumed.add(requestedCursor);
           consumedPageCursors[sourceId] = consumed;
           if (page.nextCursor && consumed.has(page.nextCursor)) {
             page = { ...page, nextCursor: null, complete: false,
@@ -1160,7 +1166,7 @@
           }
         }
         // Rows kept by "See all" stay, unless a date filter now decides what the source returns.
-        let append = Boolean(appendSource) || expand && !(uploadApplicable && sourceId === "youtube" && uploadedRequestValue(uploadedFilter));
+        let append = !restarted && (Boolean(appendSource) || expand && !(uploadApplicable && sourceId === "youtube" && uploadedRequestValue(uploadedFilter)));
         const pollUntil = Date.now() + SOULSEEK_DEADLINE_MS;
         while (true) {
           incompleteSources = { ...incompleteSources, [sourceId]: page.complete === false };

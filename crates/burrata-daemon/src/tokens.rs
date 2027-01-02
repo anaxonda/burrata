@@ -789,6 +789,13 @@ impl TokenStore {
         })
     }
 
+    /// When this device's record was issued. A later record given the same short id differs.
+    pub fn issued(&self, id: &str) -> Option<String> {
+        let state = self.state.lock().ok()?;
+        let record = state.file.tokens.iter().find(|record| record.id == id)?;
+        Some(record.created_at.to_rfc3339())
+    }
+
     /// What new guest sessions start with (absent: the defaults of a new guest).
     pub fn guest_policy(&self) -> Option<GuestPermissions> {
         self.state.lock().ok()?.file.guest_policy.clone()

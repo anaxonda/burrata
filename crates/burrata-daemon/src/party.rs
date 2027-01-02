@@ -4037,6 +4037,7 @@ mod tests {
                 "Fixture",
                 result.clone(),
                 &member.id,
+                &host.devices.issued(&member.id).unwrap(),
             );
             let search = json!({"query":"Fixture","sourceIds":["deezer"],"kinds":["track"],"cursor":cursor,"limit":10});
             let page = request("search_source", search).await;

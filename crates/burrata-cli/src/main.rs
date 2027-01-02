@@ -5009,6 +5009,14 @@ fn run() -> Result<(), CliError> {
                 print_value(&r, g.raw);
             } else {
                 if q.shape == Shape::Discover && !g.raw {
+                    if r["pages"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|page| page["restarted"] == true)
+                    {
+                        eprintln!("That cursor can no longer be continued; showing the first page");
+                    }
                     for source in r["sources"].as_array().into_iter().flatten() {
                         let id = source["id"].as_str().unwrap_or("source");
                         match source["status"].as_str() {
