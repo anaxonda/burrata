@@ -15,7 +15,7 @@
   type PortableProviderSelection = { entryOrder: number; provider: string; sourceId: string };
   type NativeImportFileDrop = { token: string; kind: "backup" | "playlist" | "unsupported"; coordinateSpace: "logical" | "physical"; position: { x: number; y: number } };
   type ConsumedImportDrop = { kind: "playlist"; name: string; text: string } | { kind: "backup"; preview: BackupInspection };
-  type PortableEntryPreview = { entryOrder: number; order: number; title: string; artists: string[]; version?: string | null; durationSeconds?: number | null; sectionName?: string | null; status: "exactLocal" | "providerSuggestion" | "providerAmbiguous" | "providerConflict" | "unresolved"; provider?: string | null; providerTitle?: string | null; providerArtist?: string | null; providerVersion?: string | null; providerDurationSeconds?: number | null; relationship?: string | null; reason?: string | null; conflicts: string[]; providerOptions?: PortableProviderOption[]; suggestedSelection?: PortableProviderSelection | null };
+  type PortableEntryPreview = { entryOrder: number; order: number; title: string; artists: string[]; version?: string | null; durationSeconds?: number | null; sectionName?: string | null; status: "exactLocal" | "exactSource" | "providerSuggestion" | "providerAmbiguous" | "providerConflict" | "unresolved"; provider?: string | null; providerTitle?: string | null; providerArtist?: string | null; providerVersion?: string | null; providerDurationSeconds?: number | null; relationship?: string | null; reason?: string | null; conflicts: string[]; providerOptions?: PortableProviderOption[]; suggestedSelection?: PortableProviderSelection | null };
   type PortablePreview = {
     previewId: string; sourceHash: string; name: string; entryCount: number; duplicateOccurrences: number;
     exactLocalMatches: number; ambiguousLocalMatches: number; unresolvedEntries: number;
@@ -140,6 +140,7 @@
 
   function resolutionLabel(entry: PortableEntryPreview) {
     if (entry.status === "exactLocal") return "Local asset";
+    if (entry.status === "exactSource") return "Concert recording";
     if (entry.status === "providerSuggestion") return entry.provider ? "Provider suggestion · " + entry.provider : "Provider suggestion";
     if (entry.status === "providerAmbiguous") return "Ambiguous provider matches";
     if (entry.status === "providerConflict") return "Provider conflict";
