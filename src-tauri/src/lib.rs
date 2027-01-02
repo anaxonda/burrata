@@ -1254,6 +1254,7 @@ fn backup_hooks() -> backup_manager::BackupHooks {
         enrichment_progress: Arc::new(playlist_enrichment::progress),
         preserve_connection: Arc::new(subsonic::preserve_current_connection),
         headless: false,
+        without_window: None,
     }
 }
 

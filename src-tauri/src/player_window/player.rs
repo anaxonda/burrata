@@ -336,13 +336,16 @@ impl Player {
         }
     }
 
-    /// Whether the player plays on without this window. One that is not there is not started.
-    pub(super) async fn plays_on(&self) -> bool {
-        let Some(link) = self.link.lock().await.clone() else {
-            return false;
+    /// Whether the player plays on without this window; `None` when it does not say. One that is
+    /// not there is not started. `preferences`: what backups use while there is no window.
+    pub(super) async fn plays_on(&self, preferences: Option<Value>) -> Option<bool> {
+        let link = self.link.lock().await.clone()?;
+        let arguments = match preferences {
+            Some(preferences) => json!({"frontendPreferences": preferences}),
+            None => json!({}),
         };
-        let reply = self.post(&link, "window_closing", json!({})).await;
-        reply.is_ok_and(|reply| reply["keepPlaying"] == true)
+        let reply = self.post(&link, "window_closing", arguments).await.ok()?;
+        reply["keepPlaying"].as_bool()
     }
 
     /// Ask the player to end; it was started so that its owner may.

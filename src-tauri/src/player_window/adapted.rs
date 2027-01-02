@@ -316,7 +316,7 @@ pub(super) async fn run(
         "closed_window_report" => {
             let report = serde_json::from_value(a.remove("report").unwrap_or_default())
                 .map_err(|_| "closed_window_report needs the page's report".to_owned())?;
-            super::lifecycle::page_report(app, &report);
+            super::lifecycle::page_report(app, player, report).await;
             return Ok(Value::Null);
         }
         "list_track_bookmarks" => return player.every_page("list_track_bookmarks", a).await,

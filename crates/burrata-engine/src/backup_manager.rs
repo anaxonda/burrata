@@ -45,7 +45,7 @@ const RESTORE_PERMIT_WAIT: std::time::Duration = std::time::Duration::from_secs(
 const PENDING_RESTORE_FILE: &str = ".burrata-pending-restore.json";
 const MAX_ARCHIVE_FILE_NAME: usize = 128;
 const FRONTEND_CHECKPOINT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
-const MAX_FRONTEND_CHECKPOINT_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_FRONTEND_CHECKPOINT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FRONTEND_CHECKPOINTS: usize = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -314,6 +314,9 @@ struct OwnedArchive {
     cadence: String,
     #[serde(default)]
     destination: PathBuf,
+    /// Whether it holds the window's preferences; absent in records of older builds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preferences: Option<bool>,
 }
 
 /// One scheduled (automatic) archive the manager owns, as listed to callers.
@@ -350,6 +353,9 @@ pub struct BackupHooks {
     /// No webview to ask for preferences or playback state: a checkpoint is
     /// taken from the native engine (when there is one) and the library alone.
     pub headless: bool,
+    /// For a host whose window comes and goes: `Some` while there is none to ask, with the
+    /// preferences it left behind (empty when it never was there).
+    pub without_window: Option<Arc<dyn Fn() -> Option<Value> + Send + Sync>>,
 }
 
 impl Default for BackupHooks {
@@ -359,6 +365,7 @@ impl Default for BackupHooks {
             enrichment_progress: Arc::new(crate::restore_work_policy::no_enrichment_progress),
             preserve_connection: Arc::new(|_, _| Ok(0)),
             headless: false,
+            without_window: None,
         }
     }
 }
@@ -614,6 +621,16 @@ impl BackupManager {
         Ok(response)
     }
 
+    /// Asks the page that is there for its preferences, filtered as a backup takes them. Blocks
+    /// until it answers, for as long as a backup would wait.
+    pub fn page_preferences(&self, app: &dyn EventSink) -> Result<Value, String> {
+        let response = self.request_frontend_checkpoint(app, false, false, None)?;
+        serde_json::to_value(backup_state::sanitize_frontend_preferences(
+            &response.frontend_preferences,
+        ))
+        .map_err(|error| error.to_string())
+    }
+
     pub fn submit_frontend_checkpoint(
         &self,
         response: FrontendCheckpointResponse,
@@ -648,19 +665,30 @@ impl BackupManager {
         include_playback: bool,
         restore_purpose: bool,
     ) -> Result<(BackupStateOptions, Option<PlaybackBackupCheckpoint>), String> {
-        if self.hooks.headless {
-            // No webview: there are no frontend preferences or webview
-            // playback to capture. The native engine (when one runs) still
+        let absent = if self.hooks.headless {
+            Some(serde_json::json!({}))
+        } else {
+            self.hooks
+                .without_window
+                .as_ref()
+                .and_then(|without| without())
+        };
+        if let Some(left_behind) = absent {
+            // No webview now: the preferences are what one left, if any, and there is no
+            // webview playback to capture. The native engine (when one runs) still
             // checkpoints its queue and session.
             let native = match (&self.playback, include_playback) {
                 (Some(playback), true) => Some(playback.checkpoint_for_backup()?)
                     .filter(|checkpoint| checkpoint.engine == "native"),
                 _ => None,
             };
+            let preferences = backup_state::sanitize_frontend_preferences(&left_behind);
             return Ok((
                 BackupStateOptions {
                     webview_playback: None,
-                    frontend_preferences: Some(serde_json::json!({})),
+                    frontend_preferences: Some(
+                        serde_json::to_value(preferences).map_err(|error| error.to_string())?,
+                    ),
                 },
                 native,
             ));
@@ -1447,6 +1475,11 @@ impl BackupManager {
             let snapshot_id = Uuid::new_v4();
             let (state_options, native_checkpoint) =
                 self.capture_backup_checkpoint(app, Some(&job.cancel), true, false)?;
+            let with_preferences = state_options
+                .frontend_preferences
+                .as_ref()
+                .and_then(Value::as_object)
+                .is_some_and(|preferences| !preferences.is_empty());
             let prepared = self.prepare_coordinated_backup(
                 snapshot_id,
                 state_options,
@@ -1521,6 +1554,7 @@ impl BackupManager {
                     destination,
                     &inspection.created_at,
                     inspection.archive_bytes,
+                    with_preferences,
                 )?;
             }
             Ok(inspection)
@@ -1856,7 +1890,10 @@ impl BackupManager {
     }
 
     pub fn start_scheduler(self: &Arc<Self>, app: Arc<dyn EventSink>) {
-        self.scheduling.store(true, Ordering::Release);
+        // One schedule in a process, however often it is asked for.
+        if self.scheduling.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let scheduler = Arc::downgrade(self);
         burrata_core::rt::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
@@ -2026,6 +2063,7 @@ impl BackupManager {
         path: &Path,
         created_at: &str,
         archive_bytes: u64,
+        with_preferences: bool,
     ) -> Result<(), String> {
         let mut owned: Vec<OwnedArchive> = self
             .store
@@ -2075,8 +2113,23 @@ impl BackupManager {
             created_at: created_at.into(),
             cadence: cadence.into(),
             destination: archive_destination,
+            preferences: Some(with_preferences),
         });
         owned.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        // Older records do not say: on a host with a window they were made with one.
+        let unknown = !self.hooks.headless;
+        // Per folder, the newest that still holds the window's preferences is never pruned.
+        let mut protected: Vec<(&Path, &str)> = Vec::new();
+        for row in owned.iter().rev() {
+            if row.preferences.unwrap_or(unknown)
+                && !protected
+                    .iter()
+                    .any(|(folder, _)| *folder == row.destination)
+                && row.destination.join(&row.file_name).is_file()
+            {
+                protected.push((&row.destination, &row.file_name));
+            }
+        }
         let mut kept = Vec::new();
         for row in owned.iter().rev() {
             let limit = if row.cadence == "weekly" {
@@ -2091,7 +2144,9 @@ impl BackupManager {
                 })
                 .count();
             let path = row.destination.join(&row.file_name);
-            if count < limit {
+            let protected =
+                protected.contains(&(row.destination.as_path(), row.file_name.as_str()));
+            if count < limit || protected {
                 kept.push(row.clone());
             } else if path.parent() == Some(row.destination.as_path())
                 && row.file_name.starts_with("burrata-auto-")
@@ -5143,6 +5198,28 @@ mod tests {
     }
 
     #[test]
+    fn without_a_window_a_checkpoint_uses_what_it_left_and_asks_nobody() {
+        let data = tempfile::tempdir().unwrap();
+        let mut left = serde_json::json!({});
+        left["burrata.waveform-enabled.v1"] = serde_json::json!(true);
+        left["made-up.secret"] = serde_json::json!("never kept");
+        let manager = create_manager(data.path()).with_hooks(BackupHooks {
+            without_window: Some(Arc::new(move || Some(left.clone()))),
+            ..BackupHooks::default()
+        });
+        let sink = crate::RecordingEventSink::new();
+        let (options, native) = manager
+            .capture_backup_checkpoint(sink.as_ref(), None, true, false)
+            .unwrap();
+        assert!(native.is_none());
+        let kept = options.frontend_preferences.unwrap();
+        assert_eq!(
+            kept.as_object().unwrap().keys().collect::<Vec<_>>(),
+            ["burrata.waveform-enabled.v1"]
+        );
+    }
+
+    #[test]
     fn webview_checkpoint_requires_complete_occurrence_queue_and_session() {
         let track = serde_json::json!({"id":"local:one","provider":"local","providerId":"one","title":"One"});
         let valid = serde_json::json!({
@@ -6070,6 +6147,7 @@ mod tests {
             created_at: "2025-01-01T00:00:00Z".into(),
             cadence: "daily".into(),
             destination: fs::canonicalize(destination.path()).unwrap(),
+            preferences: None,
         }];
         manager
             .store
@@ -6081,7 +6159,7 @@ mod tests {
         fs::write(&new_archive, b"new archive").unwrap();
 
         manager
-            .record_automatic_archive(&new_archive, "2025-01-02T00:00:00Z", 1234)
+            .record_automatic_archive(&new_archive, "2025-01-02T00:00:00Z", 1234, true)
             .unwrap();
         assert!(!destination.path().join(owned_name).exists());
         assert!(destination.path().join(manual_name).exists());
@@ -6089,6 +6167,46 @@ mod tests {
         let saved = manager.get_schedule().unwrap();
         assert_eq!(saved.last_archive_bytes, Some(1234));
         assert_eq!(saved.last_status.as_deref(), Some("complete"));
+    }
+
+    #[test]
+    fn pruning_never_removes_the_newest_backup_with_preferences() {
+        let data = tempfile::tempdir().unwrap();
+        let destination = tempfile::tempdir().unwrap();
+        let manager = create_manager(data.path());
+        let mut schedule = BackupSchedule::default();
+        schedule.enabled = true;
+        schedule.destination = Some(destination.path().to_path_buf());
+        // One cadence, so that only the count and the protection decide.
+        schedule.interval = BackupInterval::Weekly;
+        schedule.retention_daily = 1;
+        schedule.retention_weekly = 1;
+        manager.set_schedule(schedule).unwrap();
+        let archive = |day: u32, with_preferences: bool| {
+            let path = destination
+                .path()
+                .join(format!("burrata-auto-{}.burrata-backup", Uuid::new_v4()));
+            fs::write(&path, b"made up").unwrap();
+            manager
+                .record_automatic_archive(
+                    &path,
+                    &format!("2025-01-{day:02}T00:00:00Z"),
+                    1,
+                    with_preferences,
+                )
+                .unwrap();
+            path
+        };
+        let older = archive(6, true);
+        let complete = archive(7, true);
+        let bare: Vec<_> = (8..=10).map(|day| archive(day, false)).collect();
+        assert!(complete.exists(), "the newest with preferences stays");
+        assert!(!older.exists() && !bare[0].exists() && bare[2].exists());
+        // A newer complete one takes over the protection.
+        let newer = archive(11, true);
+        archive(12, false);
+        archive(13, false);
+        assert!(newer.exists() && !complete.exists());
     }
 
     #[test]
