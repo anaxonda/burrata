@@ -809,7 +809,7 @@
     {@const spec = showsSpec(page)}
     <ListHeader bind:value={() => (page as ShowsPage).find, find => updatePage({ ...(page as ShowsPage), find })}
       ariaLabel="Filter concerts" listName="concerts" noun="concert" resultCount={listed(page).length} totalCount={page.results?.shows.length} />
-    <FilterPanel noDefaults {spec} bind:filter={() => showsFilter(page as ShowsPage, spec), changeShows} externalActive={resettable} onExternalReset={resetFilters} />
+    <FilterPanel noDefaults {spec} bind:filter={() => showsFilter(page as ShowsPage, spec), changeShows} count={page.results ? listed(page).length : undefined} noun="concert" externalActive={resettable} onExternalReset={resetFilters} />
   {/if}
 {/snippet}
 
@@ -847,6 +847,7 @@
     {#if page.kind !== "show" && !embedded}
     {#if phoneNav}
       <PhoneSearchHeader {...phoneNav} field={phoneField} pages={concertPages} bind:filtersOpen onReset={resettable ? resetFilters : undefined}
+        filterPanel={page.kind === "shows" || page.kind === "collection"}
         filters={filterable ? (page.kind === "shows" ? showsWindow : page.kind === "collection" ? collectionWindow : choices) : undefined} badge={activeFilters} />
     {/if}
     <header class="page-heading" class:repeats-title={page.kind === "artists" || Boolean(phoneNav)} class:empty={page.kind === "artists" && !navigation.history.length && !navigation.future.length}>

@@ -173,7 +173,7 @@ it("uses artist-scoped venues and sends only opened show references with song lo
   await type("Example City");
   await press("Search");
   expect(request).toHaveBeenLastCalledWith("list_live_venues", { artistId: "a", query: "Example City", limit: 20 }, expect.any(AbortSignal));
-  document.querySelector<HTMLButtonElement>(".concert-artists button.phone-row-main")!.click();
+  document.querySelector<HTMLButtonElement>("button.result")!.click();
   await settle();
   expect(request).toHaveBeenLastCalledWith("list_live_shows", { artistId: "a", venueId: "v", limit: 20 }, expect.any(AbortSignal));
   document.querySelector<HTMLButtonElement>(".concert-row button.phone-row-main")!.click();
@@ -350,14 +350,18 @@ it("offers YouTube only on a granted show and requests video metadata after expl
   expect(target.textContent).not.toContain("Find on YouTube");
   await unmount(denied);
 
-  const granted = mount(LiveConcerts, { target, props: { allowed: true, initialState: showState, youtubeAllowed: true, youtubeRequest } });
+  // 8 May could be read as 5 August: whether the artist played then is asked only when a song is looked up.
+  const otherDate = vi.fn(async () => payload({ shows: [], years: [], nextCursor: null, nextOffset: null }));
+  const granted = mount(LiveConcerts, { target, props: { allowed: true, initialState: showState, youtubeAllowed: true, youtubeRequest, request: otherDate as unknown as LiveConcertCall } });
   cleanup = () => { void unmount(granted); };
   await settle();
   expect(youtubeRequest).not.toHaveBeenCalled();
   expect(target.querySelector<HTMLInputElement>("input")?.value).toBe("First Song");
 
   target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(youtubeRequest).toHaveBeenCalled());
   await settle();
+  expect(otherDate).toHaveBeenCalledExactlyOnceWith("list_live_shows", { artistId: "a", year: 1977, limit: 100 }, expect.any(AbortSignal));
   expect(youtubeRequest).toHaveBeenCalledExactlyOnceWith({
     query: "full concert Example Artist 1977-05-08 First Song", sourceIds: ["youtube"], kinds: ["video"], limit: 6,
   }, expect.any(AbortSignal));
@@ -365,6 +369,8 @@ it("offers YouTube only on a granted show and requests video metadata after expl
   expect(target.textContent).toContain("No verified timestamp");
 
   await press("Check for a timestamp");
+  await vi.waitFor(() => expect(youtubeRequest).toHaveBeenCalledTimes(2));
+  await settle();
   expect(youtubeRequest).toHaveBeenLastCalledWith({
     query: url, sourceIds: ["youtube"], kinds: ["video"], limit: 1, exactVideoUrl: true,
   }, expect.any(AbortSignal));
@@ -381,6 +387,7 @@ it("offers YouTube only on a granted show and requests video metadata after expl
   let finish: (response: unknown) => void = () => {};
   youtubeRequest.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   target.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(youtubeRequest).toHaveBeenCalledTimes(3));
   const pendingSignal = youtubeRequest.mock.lastCall![1];
   await unmount(granted);
   cleanup = undefined;
@@ -478,4 +485,48 @@ it("shows one artist's concerts inside another page, sorts them oldest first and
   expect(dates()[0]).toBe(shortConcertDate("1977-05-08"));
   main.querySelector<HTMLButtonElement>(".concert-row button.phone-row-main")!.click();
   expect(opened).toHaveBeenCalledWith(artist, expect.objectContaining({ date: "1977-05-08" }));
+});
+
+it("keeps the pages of an artist's concerts in one drop-down on a phone, and in tabs on a computer", async () => {
+  const phoneLayout = await import("./lib/phone.svelte");
+  const request = vi.fn(async (tool: string) => tool === "list_live_venues" ? payload({ venues: [venue], nextOffset: null })
+    : tool === "search_live_songs" ? payload({ coverage: "catalog", songs: [] })
+    : payload({ shows: [show], years: [{ year: 1977, showCount: 1 }], nextCursor: null, nextOffset: null }));
+  let saved: unknown;
+  const open = async (phone: boolean, initialState?: unknown) => {
+    vi.spyOn(phoneLayout, "isPhone").mockReturnValue(phone);
+    cleanup?.();
+    document.body.replaceChildren();
+    const main = document.createElement("main");
+    document.body.append(main);
+    const instance = mount(LiveConcerts, { target: main, props: { allowed: true, embedded: artist, initialState: initialState as never,
+      onStateChange: (state: unknown) => { saved = state; }, request: request as unknown as LiveConcertCall } });
+    cleanup = () => { void unmount(instance); };
+    await settle(); await settle();
+    return main;
+  };
+  const button = () => document.querySelector<HTMLButtonElement>(".embedded-page");
+  const choosePage = async (label: string) => {
+    button()!.click();
+    await settle();
+    [...document.querySelectorAll<HTMLButtonElement>(".sheet-row")].find(row => row.textContent === label)!.click();
+    await settle(); await settle();
+  };
+  try {
+    let main = await open(true);
+    // One row: the drop-down is inside the filter row, and there is no row of tabs.
+    expect(main.querySelector('[role="tablist"]')).toBeNull();
+    expect(main.querySelector('[data-testid="list-header"] .embedded-page')?.textContent).toContain("Shows");
+    await choosePage("Venues");
+    expect(request).toHaveBeenCalledWith("list_live_venues", expect.objectContaining({ artistId: "a" }), expect.any(AbortSignal));
+    expect(button()?.textContent).toContain("Venues");
+    await choosePage("Live songs");
+    expect(button()?.textContent).toContain("Live songs");
+    // Coming back from elsewhere keeps the page chosen.
+    main = await open(true, saved);
+    expect(button()?.textContent).toContain("Live songs");
+    main = await open(false);
+    expect(button()).toBeNull();
+    expect([...main.querySelectorAll('[role="tab"]')].map(tab => tab.textContent?.trim())).toEqual(["Shows", "Venues", "Live songs"]);
+  } finally { vi.restoreAllMocks(); }
 });
