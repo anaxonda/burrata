@@ -3052,7 +3052,7 @@
   }
   :global(.app-shell.phone) .search-panel { --search-inline-inset:0px; }
   .more-results { align-self:center; min-height:44px; }
-  .phone-type-heading { display: flex; justify-content: space-between; width: 100%; min-height: 44px; margin: 0; padding: 0; border: 0; background: none; box-shadow: none; color: inherit; font: inherit; }
+  .phone-type-heading { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 44px; margin: 0; padding: 0; border: 0; background: none; box-shadow: none; color: inherit; font: inherit; }
   .source-group > header:has(.phone-type-heading) h3 { flex: 1; }
   /* The 44 px heading is its own spacing: no padding above or below it. */
   :global(.app-shell.phone) .search-panel .source-group:has(> header .phone-type-heading) { padding-top: 0; }
