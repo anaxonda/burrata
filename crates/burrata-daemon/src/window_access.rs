@@ -9,7 +9,7 @@
 //! * The scope is decided here, once: every call runs as [`CallerScope::LocalApp`].
 use crate::{service::DaemonService, window_host::DaemonWindow};
 use axum::{
-    extract::{DefaultBodyLimit, Request as HttpRequest, State},
+    extract::{DefaultBodyLimit, Query, Request as HttpRequest, State},
     http::StatusCode,
     middleware::{self, Next},
     response::{
@@ -23,7 +23,7 @@ use burrata_service::{
     catalog, envelope,
     envelope::ToolCall,
     events::{BusMessage, EventBus, NameFilter},
-    local_credential::{direct_local_request, LocalCredential},
+    local_credential::{self, direct_local_request, LocalCredential, TOOL_HELLO, WINDOW_HELLO},
     tracks::CallerScope,
     CommandError, IdempotencyCache, Principal, Request,
 };
@@ -40,6 +40,48 @@ pub type RawPlayback = broadcast::Sender<Arc<(String, Value)>>;
 
 pub fn raw_playback() -> RawPlayback {
     broadcast::channel(32).0
+}
+
+#[derive(Clone)]
+struct HelloState {
+    host: Arc<str>,
+    port: u16,
+    window: LocalCredential,
+    /// The tools' two values, each for its own file.
+    tools: [String; 2],
+}
+
+#[derive(serde::Deserialize)]
+struct Hello {
+    nonce: String,
+}
+
+/// Proof that this listener holds the values in the discovery files, for a caller that has sent
+/// none (`local_credential`). It is not use of the player.
+async fn hello(
+    State(state): State<HelloState>,
+    Query(asked): Query<Hello>,
+    request: HttpRequest,
+) -> Response {
+    if !direct_local_request(request.headers(), &state.host) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(nonce) = local_credential::unhex(&asked.nonce) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let server = crate::version::server_json();
+    let build = local_credential::hello_build(&server);
+    let tool = |value: &str| {
+        LocalCredential::from_value(value.to_owned())
+            .map(|value| value.prove(TOOL_HELLO, &nonce, state.port, &build))
+    };
+    Json(json!({
+        "proof": state.window.prove(WINDOW_HELLO, &nonce, state.port, &build),
+        "toolProof": tool(&state.tools[0]),
+        "readProof": tool(&state.tools[1]),
+        "server": server,
+    }))
+    .into_response()
 }
 
 #[derive(Clone)]
@@ -63,12 +105,21 @@ pub(crate) fn router(
     playback: RawPlayback,
     stop: watch::Receiver<bool>,
     credential: LocalCredential,
+    tools_values: [String; 2],
     window: Option<Arc<DaemonWindow>>,
     addr: SocketAddr,
 ) -> Result<Router, String> {
     if !addr.ip().is_loopback() {
         return Err(format!("the window's routes do not go on {addr}"));
     }
+    let proof = Router::new()
+        .route("/v1/window/hello", get(hello))
+        .with_state(HelloState {
+            host: addr.to_string().into(),
+            port: addr.port(),
+            window: credential.clone(),
+            tools: tools_values,
+        });
     let state = WindowState {
         service,
         bus,
@@ -85,7 +136,8 @@ pub(crate) fn router(
         .route("/v1/window/events", get(events))
         .route_layer(middleware::from_fn_with_state(state.clone(), guard))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
-        .with_state(state))
+        .with_state(state)
+        .merge(proof))
 }
 
 async fn guard(State(state): State<WindowState>, request: HttpRequest, next: Next) -> Response {

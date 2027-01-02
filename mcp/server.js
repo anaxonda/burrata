@@ -1,3 +1,4 @@
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -69,6 +70,28 @@ async function readPrivate(file) {
   }
 }
 
+// A separate player's file outlives a crash, and another program may then listen on its port. So
+// the listener proves that it holds the token before the token is sent to it.
+async function proveListener({ baseUrl, token }) {
+  try {
+    const nonce = randomBytes(32);
+    const reply = await (await fetch(`${baseUrl}/v1/window/hello?nonce=${nonce.toString('hex')}`, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(2000),
+    })).json();
+    const port = Buffer.alloc(2);
+    port.writeUInt16BE(Number(new URL(baseUrl).port));
+    const expected = createHmac('sha256', token)
+      .update(Buffer.concat([Buffer.from('burrata-tool-hello'), nonce, port,
+        Buffer.from(`${reply.server?.appVersion ?? ''}/${reply.server?.buildId ?? ''}`)]))
+      .digest();
+    const proof = Buffer.from(String(reply.toolProof), 'hex');
+    if (proof.length !== expected.length || !timingSafeEqual(proof, expected)) throw new Error('unproven');
+  } catch {
+    throw new Error('PLAYER_NOT_RUNNING');
+  }
+}
+
 export async function readDiscovery(file = defaultDiscoveryPath()) {
   let value;
   try { value = JSON.parse(await readPrivate(file)); } catch { throw new Error('PLAYER_NOT_RUNNING'); }
@@ -76,7 +99,10 @@ export async function readDiscovery(file = defaultDiscoveryPath()) {
   const current = Number.isInteger(value?.pid) && value.pid > 0 && ['app', 'server'].includes(value.identity)
     && typeof value.token === 'string' && /^[0-9a-fA-F]{64}$/.test(value.token);
   if (value && typeof value.url === 'string' && !current) throw new Error('PLAYER_OUTDATED');
-  return validateDiscovery(value);
+  const discovery = validateDiscovery(value);
+  // Only a separate player's file has a value for its window.
+  if (typeof value.windowToken === 'string') await proveListener(discovery);
+  return discovery;
 }
 
 function appErrorResult(code) {

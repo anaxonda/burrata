@@ -36,8 +36,14 @@ impl crate::system_media::MediaPlayer for WindowMedia {
         position: Option<f64>,
         volume: Option<f64>,
     ) -> BoxFuture<'_, Result<(), String>> {
-        let command = json!({"action": action, "position": position, "volume": volume});
-        let command = json!({"command": super::without_nulls(command)});
+        let mut command = json!({"action": action});
+        if let Some(position) = position {
+            command["position"] = json!(position);
+        }
+        if let Some(volume) = volume {
+            command["volume"] = json!(volume);
+        }
+        let command = json!({"command": command});
         Box::pin(async move {
             self.player
                 .call("playback_command", command)
@@ -164,7 +170,8 @@ impl crate::mpris::MediaControls for Controls {
     }
 
     fn quit(&self) {
-        self.bus.publish(QUIT_EVENT, &serde_json::Value::Null);
+        use burrata_core::event_sink::EventSink as _;
+        self.bus.emit_json(QUIT_EVENT, serde_json::Value::Null);
         let quit = self.quit.clone();
         self.runtime.spawn(async move {
             // The event leaves first.

@@ -1,13 +1,16 @@
 //! The player this window talks to: found or started, started again when it dies, and replaced
 //! when it is from an older build.
 use super::{discovery, player_command};
-use burrata_service::local_credential::LocalCredential;
+use burrata_service::local_credential::{self, LocalCredential, WINDOW_HELLO};
 use futures_util::StreamExt as _;
 use serde_json::{json, Value};
 use std::{
-    path::PathBuf,
-    process::Stdio,
-    sync::{Arc, Mutex},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -27,6 +30,8 @@ pub(super) struct Link {
     window: LocalCredential,
     /// The build that player is, as `server_json` gives it.
     server: Value,
+    /// Cleared when the player is lost: nothing more is sent on the old proof.
+    alive: AtomicBool,
 }
 
 #[derive(Default)]
@@ -44,6 +49,8 @@ struct Health {
 pub(super) struct Player {
     pub profile: PathBuf,
     pub resources: PathBuf,
+    /// [`player_command`]; a test starts something else.
+    command: fn(&Path, &Path) -> std::io::Result<Command>,
     http: reqwest::Client,
     link: tokio::sync::Mutex<Option<Arc<Link>>>,
     health: Mutex<Health>,
@@ -100,8 +107,12 @@ impl Player {
         Ok(Self {
             profile,
             resources,
-            // The player is on this computer: never through a proxy.
-            http: reqwest::Client::builder().no_proxy().build()?,
+            command: player_command,
+            // The player is on this computer: never through a proxy, and never sent elsewhere.
+            http: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?,
             link: Default::default(),
             health: Default::default(),
         })
@@ -156,18 +167,25 @@ impl Player {
         let mut slot = self.link.lock().await;
         if slot.as_ref().is_some_and(|held| Arc::ptr_eq(held, link)) {
             *slot = None;
+            link.alive.store(false, Ordering::Release);
             let mut health = self.health();
             health.resume |= health.sounding;
             health.sounding = false;
         }
     }
 
+    /// The player of this library, once it has proved to be it: a discovery file outlives a
+    /// player that crashed, and anyone may listen on its port since. Until then nothing is sent.
     async fn answering(&self) -> Option<Link> {
         let (base, window) = discovery::read_window(&self.profile)?;
+        let port: u16 = base.rsplit(':').next()?.parse().ok()?;
+        let nonce = local_credential::nonce().ok()?;
         let reply: Value = self
             .http
-            .get(format!("{base}/v1/window/tools"))
-            .bearer_auth(window.expose())
+            .get(format!(
+                "{base}/v1/window/hello?nonce={}",
+                local_credential::nonce_text(&nonce)
+            ))
             .timeout(Duration::from_secs(2))
             .send()
             .await
@@ -177,17 +195,26 @@ impl Player {
             .json()
             .await
             .ok()?;
-        Some(Link {
-            base,
-            window,
-            server: reply["server"].clone(),
-        })
+        let build = local_credential::hello_build(&reply["server"]);
+        let proof = reply["proof"].as_str()?;
+        window
+            .verifies(WINDOW_HELLO, &nonce, port, &build, proof)
+            .then(|| Link {
+                base,
+                window,
+                server: reply["server"].clone(),
+                alive: AtomicBool::new(true),
+            })
     }
 
     async fn attach(&self) -> Result<Link, String> {
         if let Some(link) = self.answering().await {
             match compare(&link.server, &burrata_daemon::version::server_json()) {
-                Build::Same => return Ok(link),
+                Build::Same => {
+                    // It never stopped: there is nothing to start playing again.
+                    self.health().resume = false;
+                    return Ok(link);
+                }
                 Build::Newer => return Err(NEWER.into()),
                 Build::Replace => self.replace(&link).await?,
             }
@@ -209,7 +236,7 @@ impl Player {
         // Beside the library, not in it: a player that refuses must leave it unchanged.
         let log = burrata_core::safe_file::open_log(&self.profile.with_extension("player.log"))
             .map_err(failed)?;
-        let mut command = player_command(&self.profile, &self.resources).map_err(failed)?;
+        let mut command = (self.command)(&self.profile, &self.resources).map_err(failed)?;
         command
             .stdin(Stdio::null())
             .stdout(log.try_clone().map_err(failed)?)
@@ -240,7 +267,7 @@ impl Player {
         if state.is_ok_and(|state| wants_sound(&state)) {
             self.health().resume = true;
         }
-        self.ask_to_quit(&link.base).await;
+        self.ask_to_quit(&link).await;
         let asked = Instant::now();
         while asked.elapsed() < START_TIMEOUT {
             if self.answering().await.is_none() {
@@ -251,19 +278,33 @@ impl Player {
         Err(OLDER.into())
     }
 
-    async fn ask_to_quit(&self, base: &str) {
-        if let Some(token) = discovery::read_token(&self.profile, DISCOVERY_FILE) {
-            let _ = self
-                .http
-                .post(format!("{base}/automation/quit"))
-                .bearer_auth(token)
+    /// With the window's value; a player of an older build knows only the tools' token there.
+    /// Only for a player that has proved itself.
+    async fn ask_to_quit(&self, link: &Link) {
+        if !link.alive.load(Ordering::Acquire) {
+            return;
+        }
+        let ask = |value: String| {
+            self.http
+                .post(format!("{}/automation/quit", link.base))
+                .bearer_auth(value)
                 .timeout(Duration::from_secs(2))
                 .send()
-                .await;
+        };
+        let accepted = ask(link.window.expose().to_owned())
+            .await
+            .is_ok_and(|reply| reply.status().is_success());
+        if !accepted {
+            if let Some(token) = discovery::read_token(&self.profile, DISCOVERY_FILE) {
+                let _ = ask(token).await;
+            }
         }
     }
 
     async fn post(&self, link: &Link, tool: &str, arguments: Value) -> Result<Value, SendError> {
+        if !link.alive.load(Ordering::Acquire) {
+            return Err(SendError::here("The player does not answer"));
+        }
         let reply: Value = self
             .http
             .post(format!("{}/v1/window/call", link.base))
@@ -328,9 +369,8 @@ impl Player {
                         }
                     }
                 }
-                if self.answering().await.is_none() {
-                    self.lost(&link).await;
-                }
+                // The stream broke: whoever is there must prove itself again first.
+                self.lost(&link).await;
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
@@ -352,7 +392,7 @@ impl Player {
     pub(super) async fn quit(&self) {
         let link = self.link.lock().await.clone();
         if let Some(link) = link {
-            self.ask_to_quit(&link.base).await;
+            self.ask_to_quit(&link).await;
         }
     }
 }
@@ -360,6 +400,64 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read as _, Write as _};
+
+    /// A program on the port of a player that crashed, with its discovery file still there.
+    #[tokio::test]
+    async fn a_stranger_on_the_old_port_gets_a_question_and_no_value() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let hears = heard.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut head = [0u8; 4096];
+                let read = stream.read(&mut head).unwrap_or(0);
+                hears
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&head[..read]).to_lowercase());
+                let body = format!(r#"{{"proof":"{}","server":{{}}}}"#, "0".repeat(64));
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let directory = tempfile::tempdir().unwrap();
+        // The player's log goes beside the library: keep both inside the temporary directory.
+        let profile = directory.path().join("library");
+        std::fs::create_dir(&profile).unwrap();
+        let value = LocalCredential::generate().unwrap();
+        discovery::write_file_for(
+            &profile,
+            DISCOVERY_FILE,
+            &format!("http://127.0.0.1:{port}/automation"),
+            &discovery::new_credential(),
+            "app",
+            Some(&value),
+        )
+        .unwrap();
+        let mut player = Player::new(profile.clone(), profile).unwrap();
+        // Stands for the new player the window starts instead; it ends at once.
+        player.command = |_, _| Ok(Command::new("false"));
+        assert_eq!(
+            player.call("import_provider_session", json!({})).await,
+            Err(NOT_STARTED.to_owned())
+        );
+        assert!(player.health().started.is_some(), "a new player is started");
+        let heard = heard.lock().unwrap();
+        assert!(!heard.is_empty());
+        for request in heard.iter() {
+            assert!(
+                request.starts_with("get /v1/window/hello?nonce="),
+                "{request}"
+            );
+            assert!(!request.contains("authorization"), "{request}");
+            assert!(!request.contains(value.expose()), "{request}");
+        }
+    }
 
     #[test]
     fn only_an_older_or_other_build_is_replaced() {

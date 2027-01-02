@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-player-failure-choice"
+description = "Enables the player_failure_choice command without any pre-configured scope."
+commands.allow = ["player_failure_choice"]
+
+[[permission]]
+identifier = "deny-player-failure-choice"
+description = "Denies the player_failure_choice command without any pre-configured scope."
+commands.deny = ["player_failure_choice"]

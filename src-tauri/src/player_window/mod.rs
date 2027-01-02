@@ -17,7 +17,6 @@ pub(crate) use companion::accept_youtube_handoff;
 use player::Player;
 
 use burrata_service::{discovery, local_credential::LocalCredential};
-use futures_util::StreamExt as _;
 use serde_json::{json, Map, Value};
 use std::{
     path::{Path, PathBuf},
@@ -25,7 +24,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tauri::{Emitter as _, Listener as _, Manager as _};
+use tauri::{Emitter as _, Manager as _};
 
 /// Tells the player where this build's bundled helpers are.
 const RESOURCES_VARIABLE: &str = "BURRATA_PLAYER_RESOURCES";
@@ -103,14 +102,24 @@ pub(crate) fn named_resources() -> Option<PathBuf> {
     }
 }
 
+/// An answer to the failure screen counts only from the window that shows it, and only while it
+/// is shown: at any other time nothing on a page may restart or end Burrata.
+fn accepts_choice(window: &str, failed: bool) -> bool {
+    window == "main" && failed
+}
+
 /// The page's answer to the failure screen.
-fn chosen(app: &tauri::AppHandle, choice: &str) {
+pub(crate) fn failure_choice(window: &tauri::WebviewWindow, choice: &str) {
+    let app = window.app_handle();
     let Some(player) = app
         .try_state::<Arc<Player>>()
         .map(|state| state.inner().clone())
     else {
         return;
     };
+    if !accepts_choice(window.label(), player.failure().is_some()) {
+        return;
+    }
     match choice {
         "retry" => {
             player.retry();
@@ -187,11 +196,31 @@ fn without_nulls(mut arguments: Map<String, Value>) -> Map<String, Value> {
     arguments
 }
 
+/// The tools the page calls by name, as its own transport lists them (`check_contracts.py` keeps
+/// that file equal to the registry minus the app's commands).
+const PAGE_TOOLS: &str = include_str!("../../../src/lib/shared-tools.ts");
+/// Listed there, but they take a folder on this computer, which the page must not choose.
+const FOLDER_TOOLS: &[&str] = &["add_directory_root", "register_backup_restore_root"];
+
+/// Whether the page may call `tool` by name. The player gives the window every right of its
+/// owner, and the page shows text from elsewhere: nothing of the window alone, and no tool that
+/// has a command of its own (those ask with a dialog where they name a file).
+fn page_may(tool: &str) -> bool {
+    PAGE_TOOLS
+        .lines()
+        .any(|line| line.trim().trim_end_matches(',').trim_matches('"') == tool)
+        && !burrata_service::handlers::window_only(tool)
+        && !FOLDER_TOOLS.contains(&tool)
+}
+
 /// The tool and arguments for a command of the page that is passed on.
 fn route(command: &str, arguments: Map<String, Value>) -> Option<(String, Value)> {
     let mut arguments = without_nulls(arguments);
     if command == "call_shared_tool" {
         let tool = arguments.get("name")?.as_str()?.to_owned();
+        if !page_may(&tool) {
+            return None;
+        }
         let arguments = arguments.remove("arguments").unwrap_or_else(|| json!({}));
         return Some((tool, arguments));
     }
@@ -260,6 +289,7 @@ fn answer(invoke: tauri::ipc::Invoke) -> bool {
 /// The app's own commands that need neither library nor player.
 const SHARED: &[&str] = &[
     "cache_artwork",
+    "player_failure_choice",
     "choose_backup_schedule_destination",
     "choose_directory_browser_root",
     "discover_pairing_host",
@@ -291,6 +321,7 @@ const SHARED: &[&str] = &[
 pub(crate) fn run(context: tauri::Context) {
     let shared: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
+            crate::player_failure_choice,
             crate::cache_artwork,
             crate::choose_backup_schedule_destination,
             crate::choose_directory_browser_root,
@@ -387,11 +418,6 @@ pub(crate) fn run(context: tauri::Context) {
             check.set_persisted_profile(player.profile.join("monochrome-check"));
             monochrome::start(app.handle(), check.clone());
             app.manage(check);
-            let handle = app.handle().clone();
-            app.listen_any("player-failure-choice", move |event| {
-                let choice: String = serde_json::from_str(event.payload()).unwrap_or_default();
-                chosen(&handle, &choice);
-            });
             let (handle, shown) = (app.handle().clone(), player.clone());
             // Said again and again: the page may not be listening yet.
             tauri::async_runtime::spawn(async move {
@@ -438,6 +464,46 @@ mod tests {
     }
 
     #[test]
+    fn the_page_reaches_by_name_only_what_it_calls_by_name_today() {
+        let tools = burrata_service::catalog::registry().list();
+        let may: Vec<&str> = tools
+            .iter()
+            .map(|spec| spec.name.as_str())
+            .filter(|name| page_may(name))
+            .collect();
+        // The list was read, and the page keeps what it needs.
+        assert!(may.len() > 150, "{}", may.len());
+        for name in ["library_stats", "update_settings", "download_album"] {
+            assert!(may.contains(&name), "{name}");
+        }
+        for name in &may {
+            assert!(!burrata_service::handlers::window_only(name), "{name}");
+        }
+        for name in [
+            "export_backup_settings",
+            "inspect_backup_settings",
+            "create_backup",
+            "inspect_backup",
+            "register_backup_restore_root",
+            "add_directory_root",
+            "seed_subsonic",
+            "import_local_file",
+            "window_reply",
+            "set_automation_permissions",
+        ] {
+            let asked = object(json!({"name": name, "arguments": {"path": "/tmp/x"}}));
+            assert_eq!(route("call_shared_tool", asked), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_failure_screen_alone_chooses_and_only_while_shown() {
+        assert!(accepts_choice("main", true));
+        assert!(!accepts_choice("main", false));
+        assert!(!accepts_choice("youtube-sign-in", true));
+    }
+
+    #[test]
     fn only_what_lies_in_the_image_is_named_relative_to_it() {
         let image = Path::new("/tmp/.mount_a");
         assert_eq!(
@@ -463,9 +529,9 @@ mod tests {
         assert_eq!(
             route(
                 "call_shared_tool",
-                object(json!({"name": "get_settings", "arguments": {"a": 1}}))
+                object(json!({"name": "library_stats", "arguments": {"a": 1}}))
             ),
-            Some(("get_settings".into(), json!({"a": 1})))
+            Some(("library_stats".into(), json!({"a": 1})))
         );
         assert_eq!(route("pick_directory", Map::new()), None);
     }

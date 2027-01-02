@@ -8,7 +8,8 @@
 
   function choose(choice: "retry" | "single-program" | "quit") {
     if (choice === "retry") failure = null;
-    void window.__TAURI__?.event.emit("player-failure-choice", choice);
+    // A command, not an event: the window process sees who asks.
+    void window.__TAURI__?.core.invoke("player_failure_choice", { choice });
   }
 
   onMount(() => {
@@ -36,4 +37,6 @@
 <style>
   /* Nothing works behind it: there is nothing to close it to. */
   :global(.app-dialog.player-failure .app-dialog-close) { display: none; }
+  /* On the sheet the last button keeps as much room below as at its sides. */
+  :global(.app-dialog.player-failure.phone-dialog .app-dialog-footer) { margin-bottom: 0; padding-bottom: 9px; }
 </style>

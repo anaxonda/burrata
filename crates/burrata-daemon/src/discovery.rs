@@ -3,9 +3,9 @@
 use crate::http::Tokens;
 use std::{net::SocketAddr, path::Path};
 
-pub use burrata_service::discovery::{FULL_FILE, READ_FILE};
+pub use burrata_service::discovery::{write_file_for, FULL_FILE, READ_FILE};
 use burrata_service::{
-    discovery::{new_credential, remove_own, write_file, write_file_for},
+    discovery::{new_credential, remove_own, write_file},
     local_credential::LocalCredential,
 };
 

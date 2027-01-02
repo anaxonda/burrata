@@ -1053,6 +1053,15 @@ async fn identify_radio_station(
     )
     .await
 }
+/// The failure screen of the separate player's window (`player_window`); nothing otherwise.
+#[tauri::command]
+fn player_failure_choice(window: tauri::WebviewWindow, choice: String) {
+    #[cfg(not(target_os = "android"))]
+    player_window::failure_choice(&window, &choice);
+    #[cfg(target_os = "android")]
+    let _ = (window, choice);
+}
+
 #[tauri::command]
 fn get_mpv_status() -> external_player::MpvStatus {
     external_player::status()
@@ -10750,7 +10759,7 @@ pub fn run() {
             get_jellyfin_status, connect_jellyfin, disconnect_jellyfin, refresh_jellyfin, set_jellyfin_preferences, browse_jellyfin, get_jellyfin_track_artwork, lookup_recording_artwork,
             burrata_update_status,burrata_update,
             youtube_support_status,youtube_support_set_auto_update,youtube_support_check,youtube_support_update,youtube_support_rollback,youtube_support_diagnose,
-            get_radio_stations, rename_radio_station,  resolve_radio_station_artwork, resolve_radio_station_artwork_large, take_launch_spotify_link, get_station_details, poll_radio_station, identify_radio_station, get_mpv_status, open_in_mpv,
+            get_radio_stations, rename_radio_station,  resolve_radio_station_artwork, resolve_radio_station_artwork_large, take_launch_spotify_link, get_station_details, poll_radio_station, identify_radio_station, get_mpv_status, open_in_mpv, player_failure_choice,
             search_radio_stations, add_radio_station, add_custom_radio_station, edit_radio_station_url, get_radio_playlist_option, set_radio_playlist_option, list_radio_playlist_targets, remove_radio_station,
              get_sidebar_layout,
             save_sidebar_layout,
