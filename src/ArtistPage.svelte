@@ -2666,7 +2666,7 @@ import { compareTrackText } from "./lib/track-sort";
     <nav class="tabs section-switcher" aria-label="Artist sections">
       {#each sectionTabs as item (item[0])}
         {#if !bandcampLabel || item[0] === "releases"}
-          <button data-testid={`artist-tab-${item[0]}`} class:active={section === item[0]} aria-pressed={section === item[0]} onclick={() => { tabsUsedFor = concertsMbid; if (item[0] === "concerts") onOpenConcerts?.(); else void loadSection(item[0] as typeof section); }}>{item[1]}</button>
+          <button data-testid={`artist-tab-${item[0]}`} class:active={section === item[0]} aria-pressed={section === item[0]} onclick={() => { tabsUsedFor = concertsMbid ?? undefined; if (item[0] === "concerts") onOpenConcerts?.(); else void loadSection(item[0] as typeof section); }}>{item[1]}</button>
         {/if}
       {/each}
     </nav>
