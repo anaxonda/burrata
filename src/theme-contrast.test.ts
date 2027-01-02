@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { PAGE_BASE, pageColour } from "./lib/page-tone";
-import { RAVE_PAPERS, ravePaperColor, type AppearancePalette, type RavePaper } from "./lib/print-theme";
+import { RAVE_PAPERS, ravePaperColor, sectionKind, type AppearancePalette, type RavePaper } from "./lib/print-theme";
 
 // Vitest serves CSS imports as empty strings, so read the stylesheets from disk.
 // @ts-ignore node builtin without @types/node
@@ -277,5 +277,18 @@ describe("accent backgrounds always use the accent ink", () => {
       }
     }
     expect(offenders).toEqual([]);
+  });
+});
+
+describe("kinds and states are not told by colour alone", () => {
+  it("gives the Library sections, tabs and result headings one kind each", () => {
+    expect(["tracks", "works", "artists", "folders", "concerts", "notes", "videos"].map(sectionKind))
+      .toEqual(["tracks", "albums", "artists", "playlists", "radio", "history", undefined]);
+  });
+  it("marks a missing file as an amber warning with its own symbol", () => {
+    const styles = strip(svelte["./TrackList.svelte"]!);
+    expect(styles).toContain(".local-asset-status.local-asset-missing{color:var(--warning);");
+    expect(styles).toContain('.local-asset-status.local-asset-missing::before{content:"▲ "}');
+    expect(styles).not.toMatch(/\.local-asset-missing\{[^}]*--danger/);
   });
 });

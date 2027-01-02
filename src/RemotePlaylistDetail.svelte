@@ -457,4 +457,6 @@
   .remote-detail-more { align-self:center; }
   .remote-detail-retry { align-self:flex-start; width:auto; min-width:0; min-height:34px; height:auto; margin:0 12px; padding:5px 10px; font-size:12px; line-height:1.25; }
   .remote-playlist-detail :global(.shared-track-list) { flex:none; }
+  .remote-detail-error::before { content: "✕ "; }
+  .remote-detail-notice::before { content: "✓ "; }
 </style>

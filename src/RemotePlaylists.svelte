@@ -817,4 +817,6 @@
   .remote-notice { color:var(--success,#5bab8a); }
   @container (max-width:650px) { .remote-picker-grid { grid-template-columns:minmax(0,1fr); } }
   @container (max-width:390px) { .remote-result-row { grid-template-columns:18px 32px minmax(0,1fr); } .remote-artwork { width:32px;height:32px; }.remote-imported { grid-column:3; } .remote-search-form { flex-wrap:wrap; }.remote-search-form input { flex:1 1 120px; } }
+  .remote-error::before { content: "✕ "; }
+  .remote-notice::before { content: "✓ "; }
 </style>

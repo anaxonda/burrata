@@ -792,7 +792,7 @@
   {#if !directory && loadingStations && !stations.length}<p role="status">Loading stations…</p>{/if}
   {#snippet stationCards(shown: RadioStation[])}<nav class="stations" aria-label="Radio stations" style:--grid-card-min={`${gridCardPrefs.minWidth}px`}>
     {#each shown.filter(station => !isRemoved(`station:${station.id}`)) as station (station.id)}
-      <EntityCard class="station-card" layout={isPhone() ? "list" : "grid"} title={station.name} subtitle={station.country || ""} icon="♫"
+      <EntityCard kind="radio" class="station-card" layout={isPhone() ? "list" : "grid"} title={station.name} subtitle={station.country || ""} icon="♫"
         meta={[station.codec, (station.bitrateKbps ?? station.bitrate) ? `${station.bitrateKbps ?? station.bitrate} kbps` : ""].filter(Boolean).join(" · ") || (playingStationId === station.id ? "Playing" : "Live stream")}
         active={(directory ? playingStationId : selectedStationId) === station.id} menuLabel={directory ? "" : `More actions for ${station.name}`} onmenu={directory ? undefined : point => stationMoreMenu = { ...point, station }} onOpen={() => void chooseStation(station)} onPlay={isPhone() ? undefined : () => playFromCard(station)} playLabel={`Play ${station.name}`}>
         {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl || station.favicon} name={station.name} lookup={logoLookup} />{/snippet}

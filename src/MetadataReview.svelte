@@ -85,6 +85,6 @@
   legend{padding:0 4px;font-size:11px;font-weight:650}
   label{display:flex;align-items:flex-start;gap:8px;margin:0;padding:7px;border-radius:var(--preset-corner, 6px);background:var(--surface)}
   input{flex:none;accent-color:var(--accent)}
-  .warning{color:#dda984}
+  .warning{color:var(--warning)}
   a{color:var(--accent)}
 </style>

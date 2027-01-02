@@ -356,4 +356,5 @@
   .slskd-download-settings{margin:16px 0 8px;padding:12px;border:1px solid var(--line);border-radius:var(--preset-corner, 8px);background:color-mix(in srgb,var(--surface) 70%,transparent)}
   .slskd-download-settings h3{margin:0;font-size:14px}
   .slskd-download-settings dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 12px;font-size:12px}.slskd-download-settings dl div{display:contents}.slskd-download-settings dt{font-weight:600}.slskd-download-settings dd{margin:0;overflow-wrap:anywhere}
+  .sharing-warning::before { content: "▲ "; }
 </style>

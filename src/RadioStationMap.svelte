@@ -194,15 +194,15 @@
   .map-tools { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 12px; margin-block-start: 8px; }
   .map-controls, .map-control-group { display: flex; flex-wrap: wrap; gap: 4px; }
   .map-controls button, .map-stations button { min-width: 44px; min-height: 44px; padding: 4px 8px; font-size: 13px; }
-  .map-viewport { position: relative; aspect-ratio: 2; width: 100%; border: 1px solid var(--line); box-sizing: border-box; border-radius: var(--preset-corner, var(--button-radius, 9px)); overflow: hidden; background: var(--radio-map-water, #172c39); }
-  .globe .map-viewport { --radio-map-water: #10202a; aspect-ratio: 1; width: min(100%, 66dvh); margin-inline: auto; }
+  .map-viewport { position: relative; aspect-ratio: 2; width: 100%; border: 1px solid var(--line); box-sizing: border-box; border-radius: var(--preset-corner, var(--button-radius, 9px)); overflow: hidden; background: var(--map-water, #172c39); }
+  .globe .map-viewport { aspect-ratio: 1; width: min(100%, 66dvh); margin-inline: auto; }
   .expanded.globe .map-viewport { width: min(100%, max(80dvh, calc(100dvh - 7rem))); }
-  :global(.app-shell.light) .map-viewport { --radio-map-water: #d5e5e7; }
   :global(.app-shell[data-print-palette]) .map-viewport { --radio-map-water: var(--raised); }
-  canvas { display: block; width: 100%; height: 100%; }
+  /* The colours lib/radio-map-render.ts draws with, resolved by the browser from the theme's map tokens. */
+  canvas { display: block; width: 100%; height: 100%; color: var(--map-land); border-color: var(--map-coast); caret-color: var(--map-water); }
   canvas.can-drag { cursor: grab; touch-action: pan-y pinch-zoom; }
   canvas.can-drag:active { cursor: grabbing; }
-  .globe-shade {
+  .globe-shade { opacity: var(--globe-shade, 1);
     position: absolute;
     inset: 0;
     pointer-events: none;
@@ -211,10 +211,10 @@
       rgb(161 217 235 / 16%) 99%, rgb(196 238 250 / 38%) 99.7%, transparent 100%);
   }
   .map-pin { position: absolute; display: grid; place-items: center; width: var(--pin-size); min-width: var(--pin-size); height: var(--pin-size); min-height: var(--pin-size); padding: 0; transform: translate(-50%, -50%); border: 0; border-radius: 50%; background: transparent; }
-  .map-pin span { display: grid; place-items: center; width: 24px; height: 24px; border: 1px solid #e6f8f3; border-radius: 50%; background: #184638; color: #fff; font-size: 11px; font-weight: 750; }
+  .map-pin span { display: grid; place-items: center; width: 24px; height: 24px; border: 2px solid var(--map-pin-ink); border-radius: 50%; background: var(--map-pin); box-shadow: 0 0 0 1px var(--map-pin-edge); color: var(--map-pin-ink); font-size: 11px; font-weight: 750; }
   .map-pin.pin-single span { width: 9px; height: 9px; }
-  .map-pin.pin-active span { background: #e6f8f3; color: #184638; border-color: #184638; outline: 2px solid #e6f8f3; }
-  .map-pin:focus-visible { outline: 2px solid #fff; outline-offset: -4px; }
+  .map-pin.pin-active span { background: var(--map-pin-ink); color: var(--map-pin); border-color: var(--map-pin); outline: 2px solid var(--map-pin-ink); }
+  .map-pin:focus-visible { outline: 2px solid var(--text); outline-offset: -4px; }
   .map-status { margin: 0; color: var(--muted); font-size: 12px; }
   .map-results-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px; }
   .map-results-heading h3 { margin: 0; font-size: 14px; color: var(--text); }

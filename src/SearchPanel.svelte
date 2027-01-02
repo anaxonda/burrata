@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { sectionKind } from "./lib/print-theme";
   import { parseReleaseWindow, releaseMatches } from "./lib/release-window";
   import { getScrollTop, setScrollTop } from "./lib/page-scroll";
   import EmptyState from "./EmptyState.svelte";
@@ -2877,7 +2878,7 @@
   {#each sections as section (section.id)}
     {@const { rows } = section}
     {@const groupId = `search-results-${section.id}`}
-    <section class="source-group" aria-label={`${section.name} results`}>
+    <section class="source-group" data-kind={sectionKind(section.id)} aria-label={`${section.name} results`}>
       <header><h3>{section.name}</h3>
         {#if !phone && previewed(section)}<button type="button" class="see-all-results" aria-label={`See all ${rows.length} ${section.name.toLowerCase()}`} onclick={() => openType(section.id)}>See all {rows.length}</button>{:else}<span class="source-count">{rows.length}</span>{/if}
       </header>

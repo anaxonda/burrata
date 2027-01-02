@@ -43,6 +43,16 @@ export function pageKind(view: string, tab?: string, open?: "album" | "artist" |
   return (view === "library" ? LIBRARY_KINDS[tab ?? ""] : VIEW_KINDS[view]) ?? "history";
 }
 
+/** The kind of a Library section, result-type tab or result heading: the one `data-kind` attribute that colours tiles, tab
+ * marks and empty covers (style.css). Undefined for anything that is not a kind of thing. */
+export function sectionKind(id: string): PageKind | undefined {
+  return SECTION_KINDS[id];
+}
+const SECTION_KINDS: Record<string, PageKind> = {
+  tracks: "tracks", albums: "albums", works: "albums", artists: "artists", playlists: "playlists", folders: "playlists",
+  radio: "radio", concerts: "radio", places: "radio", history: "history", downloaded: "history", bookmarks: "history", notes: "history",
+};
+
 const KIND_PAPERS: Record<PageKind, RavePaper> = {
   tracks: "yellow", history: "yellow", albums: "sky", artists: "orange",
   playlists: "green", liked: "green", search: "lime", radio: "coral",

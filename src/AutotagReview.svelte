@@ -251,7 +251,7 @@
   .autotag-review { min-width:0; padding:12px; border:1px solid var(--line); border-radius:var(--preset-corner, 10px); background:color-mix(in srgb,var(--raised) 35%,var(--surface)); color:var(--text); }
   .review-topline { display:flex; align-items:center; gap:7px; min-height:22px; }
   .status-dot { flex:0 0 7px; width:7px; height:7px; border-radius:50%; background:var(--muted); }
-  .status-dot.working { background:var(--accent); }.status-dot.failed { background:#e6a38f; }
+  .status-dot.working { background:var(--accent); }.status-dot.failed { background:var(--danger); }
   .status-label { color:var(--muted); font-size:10px; text-transform:capitalize; }
   .retry { min-height:27px; margin-left:auto; padding:4px 8px; font-size:10px; }
   .asset-heading { display:grid; gap:3px; margin-top:7px; }.asset-heading strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; }.asset-heading span,.job-message { color:var(--muted); font-size:11px; }
@@ -264,6 +264,6 @@
   .field-review { margin-top:10px; border-top:1px solid var(--line); }.field-heading { display:grid; gap:3px; padding:9px 0 5px; }.field-heading strong { font-size:11px; }.field-heading span { color:var(--muted); font-size:9px; }
   .field-diff { display:grid; grid-template-columns:16px 72px minmax(0,1fr); align-items:center; gap:7px; min-height:39px; border-top:1px solid color-mix(in srgb,var(--line) 65%,transparent); cursor:pointer; }.field-diff input { width:15px; height:15px; margin:0; accent-color:var(--accent); }.field-name { color:var(--muted); font-size:10px; }.values { display:flex; align-items:center; gap:6px; min-width:0; font-size:10px; }.values .before,.values strong { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }.values .before { color:var(--muted); }.values strong { color:var(--text); font-weight:600; }.arrow { flex:0 0 auto; color:var(--accent); }
   .review-actions { display:flex; justify-content:flex-end; padding-top:9px; }.review-actions button { min-height:32px; padding:6px 10px; font-size:10px; }
-  .no-differences { margin:11px 0 0; color:var(--muted); font-size:10px; line-height:1.45; }.error { color:#e6a38f; font-size:10px; }
+  .no-differences { margin:11px 0 0; color:var(--muted); font-size:10px; line-height:1.45; }.error { color:var(--danger); font-size:10px; }
   @media(max-width:420px) { .field-diff { grid-template-columns:16px 62px minmax(0,1fr); gap:5px; }.values { gap:4px; font-size:9px; } }
 </style>

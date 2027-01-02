@@ -817,5 +817,5 @@
   .queue-drag-select { flex:0 0 24px; width:24px; min-width:24px; box-sizing:border-box; cursor:grab; padding:4px 2px; touch-action:none; }
 
 
-  article.party-added { border-inline-start:3px solid #e879f9; }
+  article.party-added { border-inline-start:3px solid var(--party); }
 </style>

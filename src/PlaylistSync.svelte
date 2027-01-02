@@ -161,4 +161,7 @@
   .sync-error { color:var(--danger,#d66); }
   .sync-notice { color:var(--success,#5bab8a); }
   .sync-blocked { padding:7px; border-radius:var(--preset-corner, 6px); background:color-mix(in srgb,var(--warning,#d39c45) 10%,transparent); color:var(--warning,#d39c45); }
+  .sync-error::before { content: "✕ "; }
+  .sync-notice::before { content: "✓ "; }
+  .sync-blocked::before { content: "▲ "; }
 </style>

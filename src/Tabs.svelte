@@ -11,6 +11,8 @@
     badge?: string;
     describedby?: string;
     dividerBefore?: boolean;
+    /** What the tab lists (lib/print-theme.ts sectionKind): colours its mark. */
+    kind?: string;
   }
   let { items, value, onchange, label, class: className = "", orientation = "horizontal", tab }: {
     items: readonly TabItem[]; value: string; onchange: (id: string) => void;
@@ -44,7 +46,7 @@
 
 <div class={`tabs-strip section-switcher ${className}`} role="tablist" aria-label={label} aria-orientation={orientation} bind:this={list}>
   {#each items as item (item.id)}
-    <button type="button" role="tab" data-tab-id={item.id} aria-selected={item.id === value} aria-disabled={item.disabled ? "true" : undefined} disabled={item.disabled}
+    <button type="button" role="tab" data-tab-id={item.id} data-kind={item.kind} aria-selected={item.id === value} aria-disabled={item.disabled ? "true" : undefined} disabled={item.disabled}
       class:divider-before={item.dividerBefore} aria-describedby={item.describedby} title={item.title} tabindex={item.id === focusable ? 0 : -1}
       onclick={() => { if (!item.disabled && item.id !== value) onchange(item.id); }} onkeydown={event => keydown(event, item.id)}>
       {#if tab}{@render tab(item)}{:else}{item.label}{/if}{#if item.badge}<span class="tab-badge" role="img" aria-label={item.badge}></span>{/if}

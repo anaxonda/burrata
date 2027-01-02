@@ -6,7 +6,7 @@
   import { touchGestures } from "./lib/touch-gestures";
 
   export interface RowMenuPoint { x: number; y: number; rect: DOMRect | null }
-  let { title, subtitle = "", subtitleEnd, meta = "", round = false, active = false, selected = false, offline = "", device = "", art, icon = "", leading, below, trailing, onclick, oncontextmenu, onmenu, menuLabel = "", label, as = "div", class: className = "" }: {
+  let { title, subtitle = "", subtitleEnd, meta = "", round = false, active = false, selected = false, offline = "", device = "", art, icon = "", leading, below, trailing, onclick, oncontextmenu, onmenu, menuLabel = "", label, as = "div", kind, class: className = "" }: {
     title: string;
     /** One secondary line, ellipsised. */
     subtitle?: string;
@@ -40,6 +40,8 @@
     menuLabel?: string;
     label?: string;
     as?: "div" | "li";
+    /** What the row stands for (lib/print-theme.ts PageKind): colours its tile. */
+    kind?: string;
     class?: string;
   } = $props();
 
@@ -68,7 +70,7 @@
   {#if meta}<span class="phone-row-meta">{meta}</span>{/if}
 {/snippet}
 
-<svelte:element this={as} class={`phone-row list-row ${className}`} class:active class:selected oncontextmenu={contextMenu} use:touchGestures={gestures}>
+<svelte:element this={as} data-kind={kind} class={`phone-row list-row ${className}`} class:active class:selected oncontextmenu={contextMenu} use:touchGestures={gestures}>
   {@render leading?.()}
   {#if onclick}
     <button type="button" class="phone-row-main" aria-label={label} aria-current={active ? "true" : undefined} {onclick}>{@render inner()}</button>

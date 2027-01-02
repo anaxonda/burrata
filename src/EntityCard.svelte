@@ -8,7 +8,7 @@
   import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
   import { touchGestures } from "./lib/touch-gestures";
 
-  let { title, subtitle = "", meta = "", detail = "", icon = "", art, layout = "grid", round = false, active = false, sourceBadge = "", label, menuLabel = "", playLabel = "",
+  let { title, subtitle = "", meta = "", detail = "", icon = "", art, layout = "grid", round = false, kind = round ? "artists" : "albums", active = false, sourceBadge = "", label, menuLabel = "", playLabel = "",
     onOpen, onPlay, onmenu, extra, class: className = "" }: {
     title: string;
     /** One line under the title (artist, country). */
@@ -22,6 +22,8 @@
     art?: Snippet;
     layout?: "grid" | "list";
     round?: boolean;
+    /** What the card stands for: colours an empty cover. */
+    kind?: string;
     active?: boolean;
     /** Small label on the cover, only for items that are not in the user's own library. */
     sourceBadge?: string;
@@ -49,13 +51,13 @@
 </script>
 
 {#if layout === "list"}
-  <div class={`entity-card ec-list ${className}`}>
+  <div class={`entity-card ec-list ${className}`} data-kind={kind}>
   <ListRow class="ec-row" {title} subtitle={[subtitle, gridCardPrefs.detailed && detail ? detail : meta].filter(Boolean).join(" · ")} {round} {active} {icon} {art} {label}
     onclick={onOpen} {onmenu} {menuLabel} />
   {@render extra?.()}
   </div>
 {:else}
-  <article class={`entity-card ec-grid ${className}`} class:active use:touchGestures={onmenu ? { onLongPress: point => onmenu({ x: point.x, y: point.y, rect: point.rect }) } : {}} oncontextmenu={openMenu}>
+  <article class={`entity-card ec-grid ${className}`} data-kind={kind} class:active use:touchGestures={onmenu ? { onLongPress: point => onmenu({ x: point.x, y: point.y, rect: point.rect }) } : {}} oncontextmenu={openMenu}>
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="ec-cover" onclick={event => { if (!(event.target as Element).closest("button")) onOpen(); }}>
       <div class="ec-art" class:round aria-hidden="true">{#if art}{@render art()}{:else}<span class="ec-icon">{icon}</span>{/if}</div>

@@ -45,5 +45,6 @@
 <style>
   .provider-logo { display:inline-grid; flex:0 0 var(--provider-logo-size); place-items:center; width:var(--provider-logo-size); height:var(--provider-logo-size); overflow:hidden; }
   .provider-logo img { display:block; max-width:100%; max-height:100%; width:100%; height:100%; object-fit:contain; }
+  .provider-logo { filter: grayscale(1); }
   .provider-logo-fallback { display:grid; place-items:center; width:100%; height:100%; border-radius:var(--preset-corner, 4px); color:var(--muted,#9aa0a6); font-size:calc(var(--provider-logo-size) * .65); font-weight:750; }
 </style>

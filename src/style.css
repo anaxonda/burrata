@@ -3071,15 +3071,9 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.section-switcher, .settings) button:disabled {
   opacity: .65;
 }
-.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) .entity-card :is(.ec-copy, .ec-row) {
-  border-inline-start: 3px solid var(--rave-label, var(--rave-paper));
-  padding-inline-start: .45rem;
-}
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) .entity-card .ec-badge {
-  color: #000000;
-  background: var(--rave-label, var(--rave-paper));
-  border: 1px solid #000000;
-  border-radius: var(--preset-corner, 2px);
+  color: var(--accent-ink);
+  background: var(--accent);
 }
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) .position-slot > .track-position {
   border-radius: var(--preset-corner, 2px);
@@ -3153,13 +3147,6 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 .app-shell:is([data-print-palette], [data-theme="rave"], [data-theme="rave-dark"]) .library-sidebar :is(.header-settings.active, .library-primary button.active, .playlist-card.active) {
   box-shadow: inset 0 0 0 1px var(--accent);
 }
-.app-shell:is([data-print-palette], [data-theme="rave"], [data-theme="rave-dark"]) .library-sidebar .playlist-glyph.liked {
-  background: var(--accent);
-  color: var(--accent-ink);
-}
-.app-shell:is([data-print-palette], [data-theme="rave"], [data-theme="rave-dark"]) .library-sidebar .source-mark {
-  color: var(--text);
-}
 
 /* Neutral interface colors. Artwork and video are still drawn in their original colors. */
 .app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) {
@@ -3185,20 +3172,65 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 .app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) .search-panel .explore button {
   --tint: var(--accent);
 }
-.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) :is(.provider-logo, .station-initials, .radio-station-map .map-viewport) {
+.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) :is(.provider-logo, .radio-station-map .map-viewport) {
   filter: grayscale(1);
-}
-.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) .library-sidebar .playlist-glyph.liked {
-  background: var(--accent);
-  color: var(--accent-ink);
-}
-.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) .library-sidebar .source-mark {
-  color: var(--text);
 }
 .app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) .notice.error {
   border-color: var(--line);
   border-inline-start: 4px solid var(--danger);
 }
+
+/* ---- Kinds of thing: one `data-kind` attribute, set by the shared components (lib/print-theme.ts sectionKind), colours
+   the section tiles, the tab marks, the result headings and covers that have no picture. Each theme says how a tile and an
+   empty cover are drawn; shape, icon and name always say it too, never the colour alone. ---- */
+[data-kind="tracks"] { --kind: var(--k-tracks); }
+[data-kind="albums"] { --kind: var(--k-albums); }
+[data-kind="artists"] { --kind: var(--k-artists); }
+[data-kind="playlists"] { --kind: var(--k-playlists); }
+[data-kind="liked"] { --kind: var(--k-liked); }
+[data-kind="radio"] { --kind: var(--k-radio); }
+[data-kind="history"] { --kind: var(--k-history); }
+.app-shell [data-kind] {
+  --tile-ink: var(--kind); --tile-fill: color-mix(in srgb, var(--kind) 20%, var(--surface)); --tile-edge: transparent;
+  --blank-ink: var(--kind); --blank-fill: color-mix(in srgb, var(--kind) 22%, var(--surface)); --blank-edge: transparent;
+}
+.app-shell[data-theme="okabe-ito"] [data-kind] { --tile-ink: #000000; --tile-fill: var(--kind); --tile-edge: var(--edge); --blank-fill: var(--surface); --blank-edge: var(--kind); }
+.app-shell[data-theme="okabe-ito"].light [data-kind] { --blank-ink: var(--text); }
+.app-shell[data-theme="okabe-ito"]:not(.light) [data-kind="tracks"] { --tile-ink: #ffffff; }
+.app-shell[data-theme="rave"] [data-kind] { --tile-ink: #000000; --tile-fill: var(--kind); --tile-edge: #000000; --blank-ink: #000000; --blank-fill: var(--kind); --blank-edge: #000000; }
+.app-shell[data-theme="rave-dark"] [data-kind] { --tile-ink: var(--kind); --tile-fill: #000000; --tile-edge: var(--kind); --blank-ink: var(--kind); --blank-fill: #000000; --blank-edge: var(--kind); }
+.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) [data-kind] { --tile-ink: var(--text); --tile-fill: var(--raised); --tile-edge: transparent; --blank-ink: var(--text); --blank-fill: var(--raised); }
+.app-shell [data-kind] :is(.phone-home-icon, .playlist-glyph, .phone-playlist-art) { color: var(--tile-ink); background: var(--tile-fill); box-shadow: inset 0 0 0 1.5px var(--tile-edge); }
+.app-shell [data-kind]:is(.phone-home-icon, .playlist-glyph, .phone-playlist-art) { color: var(--tile-ink); background: var(--tile-fill); box-shadow: inset 0 0 0 1.5px var(--tile-edge); }
+.app-shell [data-kind] :is(.phone-row-art:not(:has(img)), .image-frame:has(> .placeholder), .ec-art:not(:has(img))) { color: var(--blank-ink); background: var(--blank-fill); box-shadow: inset 0 0 0 1.5px var(--blank-edge); }
+.app-shell [data-kind] :is(.phone-row-art:not(:has(img)), .image-frame:has(> .placeholder), .ec-art:not(:has(img))) .placeholder { color: var(--blank-ink); }
+.app-shell [data-kind] :is(.phone-home-icon, .playlist-glyph, .phone-playlist-art) :is(.image-frame:has(> .placeholder), .placeholder) { color: var(--tile-ink); background: transparent; box-shadow: none; }
+/* Library start: the icon sits on its tile. No extra height: the row is taller than the tile. */
+.app-shell .phone-library-home .phone-home-icon { display: grid; place-items: center; width: 30px; height: 30px; border-radius: var(--preset-corner, 7px); }
+.app-shell .station-initials { background: var(--initials-fill, var(--k-radio)); color: var(--initials-ink, var(--surface)); }
+.app-shell[data-theme="okabe-ito"] { --initials-ink: #000000; }
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) { --initials-fill: var(--text); --initials-ink: var(--base); }
+.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) { --initials-fill: var(--raised); --initials-ink: var(--text); }
+/* Result headings and tabs carry their kind; in Okabe–Ito the words stay neutral and the colour is a bar. */
+.app-shell .search-panel [data-kind] :is(h2, h3, h4) { color: var(--kind); }
+.app-shell[data-theme="okabe-ito"] .search-panel [data-kind] :is(h2, h3, h4) { color: var(--text); box-shadow: inset 0 -3px var(--kind); }
+.app-shell:not([data-theme^="monochrome"]):not([data-theme="rave"]):not([data-theme="rave-dark"]) [role="tab"][data-kind] { box-shadow: inset 0 -3px var(--kind); }
+.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) [role="tab"][aria-selected="true"] { box-shadow: inset 0 -3px var(--text); font-weight: 750; }
+/* The page's title is marked in its kind's colour (none in Rave, where the paper says it, or in Monochrome). */
+.app-shell main[data-page-kind="tracks"] { --page-kind: var(--k-tracks); }
+.app-shell main[data-page-kind="albums"] { --page-kind: var(--k-albums); }
+.app-shell main[data-page-kind="artists"] { --page-kind: var(--k-artists); }
+.app-shell main[data-page-kind="playlists"] { --page-kind: var(--k-playlists); }
+.app-shell main[data-page-kind="liked"] { --page-kind: var(--k-liked); }
+.app-shell main[data-page-kind="radio"] { --page-kind: var(--k-radio); }
+.app-shell:not([data-theme^="monochrome"]):not([data-theme="rave"]):not([data-theme="rave-dark"]) main[data-page-kind] h1 {
+  text-decoration: underline; text-decoration-color: var(--page-kind, transparent); text-decoration-thickness: 3px; text-underline-offset: 5px;
+}
+/* ---- States without hue: a symbol and an outline say it as well. ---- */
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) { --missing-fill: transparent; --missing-edge: 2px solid var(--text); --globe-shade: 0; }
+.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) { --missing-fill: transparent; --missing-edge: 2px solid var(--text); --globe-shade: 0; }
+.app-shell[data-theme="okabe-ito"] { --missing-fill: transparent; --missing-edge: 1px solid var(--warning); }
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) .notice.error { border: 2px solid var(--text); }
 
 .app-shell[data-interface-font] { font-family: var(--interface-font-family); }
 .app-shell[data-interface-font="system"] {

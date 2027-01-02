@@ -779,7 +779,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { cachedPageTheme, setPageControls, setPageTheme, systemPrefersLight } from "./lib/page-tone";
   import { loadSidebarHidden, saveSidebarHidden, sidebarStorageChange } from "./lib/sidebar-visibility";
   import { loadInterfaceFont, saveInterfaceFont, type InterfaceFont } from "./lib/interface-font";
-  import { coverWash, isMonochromePreset, isRavePreset, loadPrintTheme, pageKind, palettePrefersLight, ravePaperColor, ravePaperFor, savePrintTheme, type PrintTheme } from "./lib/print-theme";
+  import { coverWash, isMonochromePreset, isRavePreset, loadPrintTheme, pageKind, sectionKind, palettePrefersLight, ravePaperColor, ravePaperFor, savePrintTheme, type PrintTheme } from "./lib/print-theme";
   import { highResArtworkSources } from "./lib/artwork-url";
   import { createWaveformDemand } from "./lib/waveform-demand";
   import { coverTintKey, loadCoverTintMode, parseCoverTintMode, type CoverTintMode } from "./lib/cover-tint";
@@ -15160,7 +15160,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {#snippet discoveryTabs(active: DiscoveryDestination)}
       {#if discoveryDestinations.includes(active)}
         <Tabs class={active === "radio" ? "radio-discovery-types" : "live-discovery-types"} label="Result type" value={active}
-          items={adjacentDiscoveryTypes} onchange={id => {
+          items={adjacentDiscoveryTypes.map(item => ({ ...item, kind: sectionKind(item.id) }))} onchange={id => {
             if (isDiscoveryDestination(id)) chooseDiscoveryDestination(id, adjacentDiscoveryDraft());
             else void openSearchFromDiscovery(id as SearchKind);
           }} />
@@ -15368,7 +15368,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </dialog>
     {/if}
     {#if view === "library" && !phone}
-      <Tabs class="library-view-tabs" label="Library views" value={libraryBrowser.tab} items={pageViews.map(({ id, label }) => ({ id, label }))} onchange={tab => switchLibraryTab(tab as LibraryBrowserState["tab"])} />
+      <Tabs class="library-view-tabs" label="Library views" value={libraryBrowser.tab} items={pageViews.map(({ id, label }) => ({ id, label, kind: sectionKind(id) }))} onchange={tab => switchLibraryTab(tab as LibraryBrowserState["tab"])} />
     {/if}
     {#if autotagReviewId && currentTagJob && currentTagAsset}<section class="autotag-page"><button onclick={()=>{autotagReviewId=null;autotagReviewAsset=null;}}>← Back</button><AutotagReview job={currentTagJob} asset={currentTagAsset} onReview={(assetId,providerId)=>call<AutotagJob>("review_autotag_candidate",{assetId,providerId})} onApply={async(assetId,fieldKeys)=>{await call("apply_autotag_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onApplyRecognition={async(assetId,fieldKeys)=>{await call("apply_recognition_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onRepairSource={desktop()?recoverDownloadSourceTags:undefined} onRetry={async(assetId)=>{await call("retry_autotag",{assetId});await loadAutotagState();}} /></section>
     {:else if view === "library" && !hostTools && !pageViews.length}
@@ -15385,7 +15385,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {@const listed = [...ownCollections.map(item => item.name), ...organizedPhonePlaylists.folders.map(folder => folder.name), ...phonePlaylistGroups.groups.flatMap(group => group.rows.map(row => row.imported?.title ?? row.collection?.name ?? ""))]}
       {#snippet playlistRow(id: string, title: string, count: number | null)}
         {@const collection = namedCollections.find(item => item.id === id)}
-        <ListRow class="phone-playlist-row" {title} meta={count !== null ? String(count) : ""} active={!phone && collectionId === id && view === "collections"}
+        <ListRow class="phone-playlist-row" kind={id === "history" || id === DOWNLOADS_PLAYLIST_ID ? "history" : id === favoritesRowId ? "liked" : "playlists"} {title} meta={count !== null ? String(count) : ""} active={!phone && collectionId === id && view === "collections"}
           onclick={() => { if (id === DOWNLOADS_PLAYLIST_ID && webDownloads) { openPlayerPanel("downloads"); void refreshJobs(); } else void openPlaylist(id); }} menuLabel={`More actions for ${title}`}
           onmenu={point => { playlistActions = { collection: collection ?? { id, name: title, trackCount: 0 }, anchor: { x: point.x, y: point.y } }; }}>
           {#snippet art()}<span class="phone-playlist-art"><PlaylistArtwork coverUrl={(collection as { artworkUrl?: string | null } | undefined)?.artworkUrl} urls={phonePlaylistArtwork[id] ?? []} fallback={id === favoritesRowId ? "♥︎" : id === "history" ? "◷" : id === DOWNLOADS_PLAYLIST_ID ? "↓" : "♫"} /></span>{/snippet}
@@ -15439,12 +15439,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {@const showRadioEntry = Boolean(guestRadioHttp && page.views?.includes("radio") && shows("Saved stations"))}
           <div class="playlist-page-rows">
             {#if showRadioEntry}
-              <ListRow class="phone-playlist-row" title="Saved stations" meta={String(guestRadioFavorites.length)} onclick={() => openGuestRadioFavorites(true)}>
+              <ListRow class="phone-playlist-row" kind="radio" title="Saved stations" meta={String(guestRadioFavorites.length)} onclick={() => openGuestRadioFavorites(true)}>
                 {#snippet art()}<span class="phone-playlist-art"><PlaylistArtwork urls={[]} fallback="◉" /></span>{/snippet}
               </ListRow>
             {/if}
             {#each personal as entry (entry.id)}
-              <ListRow class="phone-playlist-row" title={entry.name} meta={entry.meta} onclick={() => void openPlaylist(entry.id)}>
+              <ListRow class="phone-playlist-row" kind={entry.id === "history" ? "history" : "liked"} title={entry.name} meta={entry.meta} onclick={() => void openPlaylist(entry.id)}>
                 {#snippet art()}<span class="phone-playlist-art"><PlaylistArtwork urls={[]} fallback={entry.glyph} /></span>{/snippet}
               </ListRow>
             {/each}

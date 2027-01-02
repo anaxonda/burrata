@@ -182,7 +182,7 @@
   /* Never taller than 40px or touching the bar's top/bottom edge (placement clamps in besideCover): a ring that fills the bar crowds the progress line. */
   .share-indicator-button { box-sizing: border-box; max-height: 40px; aspect-ratio: auto; --share-colour: var(--accent, #b8ec8c); display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.15rem 0.45rem; min-height: 24px; border-radius: var(--preset-corner, 999px); background: transparent; color: var(--share-colour); border: 1px solid color-mix(in srgb, var(--share-colour) 50%, transparent); opacity: 0.85; }
   .share-indicator-button[data-state="off"] { --share-colour: var(--muted, #8a8a8a); border-color: transparent; opacity: 0.7; }
-  .share-indicator-button[data-state="party"] { --share-colour: #e879f9; }
+  .share-indicator-button[data-state="party"] { --share-colour: var(--party); }
   .share-indicator-text { font-size: 0.75rem; }
   .share-indicator-button:hover { opacity: 1; }
   :global(footer.player > .now-playing > .share-indicator-button[data-place="inline"]) { position: relative !important; order: 2; flex: none; margin-left: 6px; }

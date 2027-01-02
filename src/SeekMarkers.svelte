@@ -67,8 +67,8 @@
   .bookmark-marker:hover::before,.bookmark-marker:focus-visible::before{background:var(--text,#eef5f0)}
   .bookmark-marker:focus-visible{outline:none}
   .bookmark-marker:disabled{cursor:default;opacity:.6}
-  .detection-color-0{background:#62d6b0}.detection-color-1{background:#f2b84b}.detection-color-2{background:#e879a9}.detection-color-3{background:#78aaff}.detection-color-4{background:#bf91f5}.detection-color-5{background:#f27d61}
+  .detection-color-0{background:var(--cat-1)}.detection-color-1{background:var(--cat-2)}.detection-color-2{background:var(--cat-3)}.detection-color-3{background:var(--cat-4)}.detection-color-4{background:var(--cat-5)}.detection-color-5{background:var(--cat-6)}
   /* Passive (beat grid): a white dot with an accent core near the bottom edge, a small note glyph at the top. */
   .mk-dot{position:absolute;z-index:2;bottom:2.6px;width:6.8px;height:6.8px;margin-left:-3.4px;border-radius:50%;background:radial-gradient(circle,var(--mk-accent,var(--bg-accent,#71bda2)) 0 2px,rgba(255,255,255,.9) 2.2px);pointer-events:none}
-  .mk-note{position:absolute;z-index:2;top:2px;width:12px;margin-left:-6px;color:#e0a030;font-size:10px;line-height:12px;font-style:normal;text-align:center;pointer-events:none}
+  .mk-note{position:absolute;z-index:2;top:2px;width:12px;margin-left:-6px;color:var(--note);font-size:10px;line-height:12px;font-style:normal;text-align:center;pointer-events:none}
 </style>

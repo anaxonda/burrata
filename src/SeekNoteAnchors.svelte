@@ -18,7 +18,7 @@
 {/each}
 
 <style>
-  .note-anchor{position:absolute;z-index:2;top:-15px;min-width:0;min-height:0;width:12px;height:12px;margin:0 0 0 -6px;padding:0;border:0;background:transparent;color:#e0a030;font-size:11px;line-height:12px;cursor:pointer}
+  .note-anchor{position:absolute;z-index:2;top:-15px;min-width:0;min-height:0;width:12px;height:12px;margin:0 0 0 -6px;padding:0;border:0;background:transparent;color:var(--note);font-size:11px;line-height:12px;cursor:pointer}
   .note-anchor:hover,.note-anchor:focus-visible{filter:brightness(1.3);outline:none}
   .note-anchor:disabled{cursor:default;opacity:.6}
 </style>

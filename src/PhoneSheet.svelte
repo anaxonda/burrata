@@ -129,7 +129,7 @@
   /* One fixed 28px icon column for every row (outline icons, the filled heart and artwork alike). */
   .phone-sheet-list :global(.sheet-row > svg) { flex: none; box-sizing: content-box; width: 20px; height: 20px; padding-inline: 4px; color: var(--muted); }
   .phone-sheet-list :global(.sheet-row > .entry-image) { flex: none; box-sizing: border-box; width: 28px; height: 28px; }
-  .phone-sheet-list :global(.sheet-row > svg.filled) { color: color-mix(in srgb, var(--danger) 60%, #f1768d); }
+  .phone-sheet-list :global(.sheet-row > svg.filled) { color: var(--heart); }
   .phone-sheet-list :global(.sheet-row > .sheet-chevron) { margin-inline-start: auto; color: var(--muted); }
   .phone-sheet-list :global(label.sheet-row) { justify-content: space-between; }
   .phone-sheet-list :global(.sheet-note) { margin: 0; padding: 4px; color: var(--muted); font-size: 13px; }
