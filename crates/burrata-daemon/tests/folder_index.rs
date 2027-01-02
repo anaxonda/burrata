@@ -98,12 +98,11 @@ async fn an_added_folder_is_indexed_and_watched_without_an_import_step() {
 
     // A file that appears later is picked up by the watcher, with no call from anyone.
     std::fs::write(music.join("Album/three.wav"), wav("Three")).unwrap();
+    // The file's row is written before its pass ends, so wait for both.
     until("the watcher to index the new file", async || {
-        ctx.store.list_assets().unwrap().len() == 3
+        ctx.store.list_assets().unwrap().len() == 3 && status().await["state"] == "done"
     })
     .await;
-    let after = status().await;
-    assert_eq!(after["state"], "done");
 
     // Removing the folder from the library's roots stops watching and keeps the tracks.
     call("remove_directory_root", json!({"rootId": root_id}))

@@ -1521,6 +1521,10 @@ fn verified_source_mapping_fingerprint_tx(
     Ok(Some(format!("{:x}", digest.finalize())))
 }
 
+/// How long one background backfill step may hold the database: long enough to make headway,
+/// short enough that a page waiting behind it is not noticed.
+pub const SORT_BACKFILL_LOCK_BUDGET: std::time::Duration = std::time::Duration::from_millis(20);
+
 impl Store {
     /// Recompute a bounded batch of cached sort-field masks for listings that
     /// have no local assets or exactly one local asset. Asset-free rows cache
@@ -1528,9 +1532,31 @@ impl Store {
     /// cache their hydrated sort projection, which remains stable when that
     /// file appears or disappears because hydration selects the same sole asset.
     pub fn backfill_sort_availability_batch(&self, limit: usize) -> Result<usize> {
+        self.backfill_sort_availability(limit, None)
+    }
+
+    /// The background form of the batch: it stops after about `budget`, so the lock it holds
+    /// never keeps a waiting page long. Returns 0 only when nothing is left.
+    pub fn backfill_sort_availability_within(
+        &self,
+        limit: usize,
+        budget: std::time::Duration,
+    ) -> Result<usize> {
+        self.backfill_sort_availability(limit, Some(budget))
+    }
+
+    fn backfill_sort_availability(
+        &self,
+        limit: usize,
+        budget: Option<std::time::Duration>,
+    ) -> Result<usize> {
         let _permit = self.try_library_write()?;
         let limit = limit.clamp(1, 500) as i64;
         let mut conn = self.lock_connection()?;
+        let started = std::time::Instant::now();
+        // At least one row each time, so the work always moves on.
+        let spent =
+            |done: usize| done > 0 && budget.is_some_and(|budget| started.elapsed() >= budget);
         let tx = conn.transaction().map_err(err)?;
         let found = [false; 10];
         let paths = crate::track_sort_sql::availability_json_paths(&found);
@@ -1582,6 +1608,9 @@ impl Store {
         // This transaction only updates listing projections and match dependencies.
         let mut asset_match_keys_ready = false;
         for (id, raw, asset_count, compact, effective_metadata, asset_id, hash, bound) in rows {
+            if spent(updated) {
+                break;
+            }
             if let (Some(asset), Some(hash)) = (asset_id, hash) {
                 beat_sync::index_file(&tx, &asset, &hash)?;
             }
@@ -1685,6 +1714,9 @@ impl Store {
                 rows
             };
             for (id, text, effective) in pending {
+                if spent(updated) {
+                    break;
+                }
                 let metadata = serde_json::from_str::<serde_json::Value>(&effective)
                     .unwrap_or(serde_json::Value::Null);
                 let upgraded = format!(
@@ -17804,6 +17836,112 @@ mod tests {
             large.as_micros() < 10 * small.as_micros().max(20_000),
             "rebuild is not linear: 1k {small:?}, 4k {large:?}"
         );
+    }
+
+    /// A background step stops on its budget and still gets everything done,
+    /// with the same result as unlimited batches.
+    #[test]
+    fn a_time_limited_backfill_step_always_moves_on_and_finishes() {
+        // The fixture comes back already filled by unlimited batches.
+        let (_directory, store) = seed_realistic_library(120);
+        let filled = || -> Vec<String> {
+            let connection = store.connection.lock().unwrap();
+            let mut statement = connection
+                .prepare(
+                    "SELECT json_array(id,sort_availability_mask,sort_availability_revision,sort_metadata_projection,sort_projection_revision,search_text,dup_key,dup_pref)
+                     FROM catalog_listings ORDER BY id",
+                )
+                .unwrap();
+            let rows = statement.query_map([], |row| row.get(0)).unwrap();
+            rows.map(|row| row.unwrap()).collect()
+        };
+        let unlimited = filled();
+        assert_eq!(unlimited.len(), 120);
+        let stale = store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL,search_text=NULL,dup_key=NULL",
+                [],
+            )
+            .unwrap();
+        assert_eq!(stale, 120);
+        let mut total = 0;
+        loop {
+            let done = store
+                .backfill_sort_availability_within(250, std::time::Duration::ZERO)
+                .unwrap();
+            if done == 0 {
+                break;
+            }
+            // Nothing left of the budget means one row, not none.
+            assert_eq!(done, 1);
+            total += done;
+            assert!(total <= stale, "the backfill does not finish");
+        }
+        assert_eq!(total, stale);
+        assert_eq!(filled(), unlimited);
+    }
+
+    /// Measurement, not a check: what one background backfill costs per row in an optimised build.
+    /// `cargo test --release -p burrata-store sort_backfill_cost -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measurement"]
+    fn sort_backfill_cost() {
+        let (_directory, store) = seed_realistic_library(15_000);
+        let started = std::time::Instant::now();
+        let mut total = 0;
+        let mut longest = std::time::Duration::ZERO;
+        let mut steps = 0;
+        loop {
+            let step = std::time::Instant::now();
+            let done = store.backfill_sort_availability_batch(250).unwrap();
+            longest = longest.max(step.elapsed());
+            if done == 0 {
+                break;
+            }
+            total += done;
+            steps += 1;
+            if steps % 20 == 0 {
+                eprintln!(
+                    "SORT_BACKFILL rows={total} elapsed={:?} longest_batch={longest:?}",
+                    started.elapsed()
+                );
+            }
+        }
+        eprintln!(
+            "SORT_BACKFILL done rows={total} elapsed={:?} longest_batch={longest:?}",
+            started.elapsed()
+        );
+    }
+
+    /// Measurement, not a check: what the artist and album rebuild costs in an optimised build.
+    /// `BURRATA_PERF_TRACE=1 cargo test --release -p burrata-store entity_rebuild_cost -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measurement"]
+    fn entity_rebuild_cost() {
+        for rows in [1_000, 4_000, 15_000] {
+            let (_directory, store) = seed_realistic_library(rows);
+            store.refresh_library_entities_if_dirty().unwrap();
+            for round in 0..3 {
+                store
+                    .connection
+                    .lock()
+                    .unwrap()
+                    .execute(
+                        "UPDATE recordings SET manual_metadata=manual_metadata WHERE id='fixture:000001'",
+                        [],
+                    )
+                    .unwrap();
+                let started = std::time::Instant::now();
+                assert!(store.refresh_library_entities_if_dirty().unwrap());
+                eprintln!(
+                    "ENTITY_ONE_CHANGE rows={rows} round={round} {:?}",
+                    started.elapsed()
+                );
+            }
+        }
     }
 
     /// The Library's first page must not scale with the size of the library. The fixture is 5k rows:

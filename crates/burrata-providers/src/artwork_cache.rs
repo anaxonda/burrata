@@ -223,7 +223,8 @@ fn note_write_and_prune(directory: &Path, written: u64, keep: &Path) {
     }
 }
 
-fn safe_cache_directory(directory: &Path) -> bool {
+/// A real directory, not a link to one: only then may it be read from or opened to the page as a whole.
+pub fn safe_cache_directory(directory: &Path) -> bool {
     fs::symlink_metadata(directory)
         .map(|metadata| metadata.file_type().is_dir())
         .unwrap_or(false)

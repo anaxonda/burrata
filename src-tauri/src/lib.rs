@@ -3828,9 +3828,13 @@ impl SortAvailabilityBackfill {
             }
 
             let store = self.store.clone();
-            let result =
-                tokio::task::spawn_blocking(move || store.backfill_sort_availability_batch(250))
-                    .await;
+            let result = tokio::task::spawn_blocking(move || {
+                store.backfill_sort_availability_within(
+                    250,
+                    burrata_store::storage::SORT_BACKFILL_LOCK_BUDGET,
+                )
+            })
+            .await;
             let updated = match result {
                 Ok(Ok(updated)) => updated,
                 // A failed batch is left pending. A later explicit first-page
@@ -3876,7 +3880,7 @@ impl SortAvailabilityBackfill {
 
             // Each transaction releases the Store lock before yielding, so
             // interactive reads and playback setup get a chance between batches.
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
         }
     }
 }
@@ -4976,29 +4980,17 @@ async fn get_track_details(state: State<'_, AppState>, track: Track) -> Result<s
     .await
 }
 
-/// Collect exact paths that the current Tauri scope does not already allow.
-/// Call this before adding per-file grants so the scope's allowed-pattern set
-/// remains stable throughout classification.
-fn asset_paths_needing_explicit_grants(
-    scope: &tauri::scope::fs::Scope,
-    paths: impl IntoIterator<Item = String>,
-    music_root: Option<&Path>,
-) -> (Vec<String>, usize) {
-    let mut needs_grant = Vec::new();
-    let mut already_allowed = 0usize;
-    for path in paths {
-        // This lexical check only limits which paths need an exact Tauri
-        // scope check. It never authorizes a path; all other paths retain the
-        // explicit allow_file behavior.
-        let could_use_music_root =
-            music_root.is_some_and(|root| Path::new(&path).starts_with(root));
-        if could_use_music_root && scope.is_allowed(&path) {
-            already_allowed += 1;
-        } else {
-            needs_grant.push(path);
-        }
+/// Opens the artwork cache, and nothing below it, to the page. One grant however many pictures
+/// there are: Tauri resolves a link before matching, so a link in the folder opens nothing outside
+/// it. A link in place of the folder is not opened at all.
+///
+/// Audio files get no grant at start. The page loads pictures by asset address, never audio; the
+/// commands that add or find a file still grant exactly that file.
+fn grant_artwork_cache(scope: &tauri::scope::fs::Scope, artwork: &Path) -> tauri::Result<()> {
+    if artwork_cache::safe_cache_directory(artwork) {
+        scope.allow_directory(artwork, false)?;
     }
-    (needs_grant, already_allowed)
+    Ok(())
 }
 
 /// Resolve the complete safe playback path for the WebView player. This uses the
@@ -10147,6 +10139,8 @@ pub fn mark_process_start() {
     startup_phases::begin();
 }
 
+// Kept as written: reformatting this one function would rewrite it for every open branch.
+#[rustfmt::skip]
 pub fn run() {
     startup_phases::begin();
     // Opt-in diagnostic; default builds install no logger and alter no protocol behavior.
@@ -10229,13 +10223,10 @@ pub fn run() {
             backup_staging.cleanup_abandoned()?;
             let restored_profile = backup_manager::apply_pending_restore_with_staging(&dir, &backup_staging)
                 .map_err(std::io::Error::other)?;
-            // Asset protocol grants are process-local. Restored playback can already
-            // contain asset:// artwork URLs and skip the HTTPS cache command, so
-            // regrant only our own flat artwork cache before the frontend mounts.
+            // Asset protocol grants are process-local, and restored playback can already hold
+            // asset:// artwork addresses from an earlier session without asking for them again.
             startup_mark("artwork_cache.grants.begin");
-            for path in artwork_cache::cached_image_files(&app.path().app_data_dir()?.join("artwork")) {
-                app.asset_protocol_scope().allow_file(&path)?;
-            }
+            grant_artwork_cache(&app.asset_protocol_scope(), &app.path().app_data_dir()?.join("artwork"))?;
             startup_mark("artwork_cache.grants.end");
             let yt=tools::bundled_executable("yt-dlp").unwrap_or_else(||tools::executable("system:yt-dlp","yt-dlp"));
             let node=tools::bundled_executable("node").or_else(||Some(tools::executable("system:node","node")));
@@ -10302,57 +10293,6 @@ pub fn run() {
             if !settings.music_directory.is_empty() {
                 app.asset_protocol_scope()
                     .allow_directory(PathBuf::from(&settings.music_directory), true)?;
-            }
-            let asset_scope = app.asset_protocol_scope();
-            let asset_grants_started = std::time::Instant::now();
-            let mut asset_grant_count = 0usize;
-            let mut initial_scope_allowed_count = 0usize;
-            let mut classification_pages = 0usize;
-            let mut allow_file_calls = 0usize;
-            if settings.music_directory.is_empty() {
-                // With no recursive music-root grant, keep the original
-                // one-pass paged behavior: there is no existing scope to reuse.
-                let mut offset = 0usize;
-                loop {
-                    let paths = store.list_asset_paths_page(500, offset).map_err(std::io::Error::other)?;
-                    if paths.is_empty() { break; }
-                    let page_len = paths.len();
-                    asset_grant_count += page_len;
-                    for path in &paths { asset_scope.allow_file(path)?; }
-                    allow_file_calls += page_len;
-                    offset += page_len;
-                    if page_len < 500 { break; }
-                }
-            } else {
-                let music_root = Path::new(&settings.music_directory);
-                let mut offset = 0usize;
-                let mut needs_explicit_grant = Vec::new();
-                // Classify against the unchanged initial scope. Only paths
-                // lexically beneath the configured root need exact scope checks;
-                // external paths retain the old explicit grant behavior.
-                // Retain only grant-required path strings in original order.
-                loop {
-                    let paths = store.list_asset_paths_page(500, offset).map_err(std::io::Error::other)?;
-                    if paths.is_empty() { break; }
-                    let page_len = paths.len();
-                    asset_grant_count += page_len;
-                    let (page_needs_grant, page_already_allowed) =
-                        asset_paths_needing_explicit_grants(&asset_scope, paths, Some(music_root));
-                    needs_explicit_grant.extend(page_needs_grant);
-                    initial_scope_allowed_count += page_already_allowed;
-                    classification_pages += 1;
-                    offset += page_len;
-                    if page_len < 500 { break; }
-                }
-                allow_file_calls = needs_explicit_grant.len();
-                for path in &needs_explicit_grant {
-                    asset_scope.allow_file(path)?;
-                }
-            }
-            if startup_trace {
-                eprintln!("[startup] phase=asset_protocol_grants count={} classification_pages={} allow_file_calls={} reused_existing={} elapsed_ms={} total_elapsed_ms={}",
-                    asset_grant_count, classification_pages, allow_file_calls, initial_scope_allowed_count,
-                    asset_grants_started.elapsed().as_millis(), startup_started.elapsed().as_millis());
             }
             let event_bus = app_context::install_event_bus(app.handle().clone());
             startup_mark("services.begin");
@@ -11105,120 +11045,71 @@ mod webview_media_event_trace_flag_tests {
 
 #[cfg(test)]
 mod asset_protocol_startup_grant_tests {
-    use super::asset_paths_needing_explicit_grants;
+    use super::grant_artwork_cache;
     use tauri::Manager;
 
     #[test]
-    fn initial_scope_classification_preserves_exact_tauri_permission_behavior() {
+    fn the_artwork_cache_opens_its_own_files_and_nothing_else() {
         let app = tauri::test::mock_app();
         let scope = app.asset_protocol_scope();
-        let root = tempfile::tempdir().unwrap();
-        let in_root = root.path().join("inside.flac");
-        let hidden = root.path().join(".hidden.flac");
-        std::fs::write(&in_root, b"fixture").unwrap();
-        std::fs::write(&hidden, b"fixture").unwrap();
-        let external_dir = tempfile::tempdir().unwrap();
-        let external = external_dir.path().join("outside.flac");
-        std::fs::write(&external, b"fixture").unwrap();
-        let missing = external_dir.path().join("later.flac");
-        let missing_in_root = root.path().join("later-inside.flac");
+        let cache = tempfile::tempdir().unwrap();
+        let cover = cache.path().join("cover.jpg");
+        std::fs::write(&cover, b"fixture").unwrap();
+        std::fs::create_dir(cache.path().join("nested")).unwrap();
+        let nested = cache.path().join("nested/inside.jpg");
+        std::fs::write(&nested, b"fixture").unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let private = elsewhere.path().join("private.flac");
+        std::fs::write(&private, b"fixture").unwrap();
 
-        scope.allow_directory(root.path(), true).unwrap();
-        // Recursive directory access permits a not-yet-created child path.
-        assert!(scope.is_allowed(&missing_in_root));
-        std::fs::write(&missing_in_root, b"fixture").unwrap();
-        assert!(scope.is_allowed(&missing_in_root));
-        let (pending, already_allowed) = asset_paths_needing_explicit_grants(
-            &scope,
-            vec![
-                in_root.to_string_lossy().into_owned(),
-                external.to_string_lossy().into_owned(),
-                external.to_string_lossy().into_owned(),
-                hidden.to_string_lossy().into_owned(),
-                missing.to_string_lossy().into_owned(),
-            ],
-            Some(root.path()),
-        );
-        // Tauri excludes leading-dot paths by default on Unix, but a leading
-        // dot is an ordinary filename on Windows. Preserve each platform's
-        // actual scope policy rather than imposing the Unix fixture outcome.
-        let hidden_initially_allowed = cfg!(windows);
-        assert_eq!(already_allowed, 1 + usize::from(hidden_initially_allowed));
-        let mut expected_pending = vec![
-            external.to_string_lossy().into_owned(),
-            external.to_string_lossy().into_owned(),
-        ];
-        if !hidden_initially_allowed {
-            expected_pending.push(hidden.to_string_lossy().into_owned());
-        }
-        expected_pending.push(missing.to_string_lossy().into_owned());
-        assert_eq!(pending, expected_pending);
-        assert!(scope.is_allowed(&in_root));
-        assert!(!scope.is_allowed(&external));
-        assert_eq!(scope.is_allowed(&hidden), hidden_initially_allowed);
-        assert!(!scope.is_allowed(&missing));
+        grant_artwork_cache(&scope, cache.path()).unwrap();
 
-        // Explicit grants retain the previous behavior for every initially
-        // denied path; no directory pattern is added by this optimization.
-        for path in &pending {
-            scope.allow_file(path).unwrap();
-        }
-        assert!(scope.is_allowed(&external));
-        assert!(scope.is_allowed(&hidden));
-        // Tauri preserves the exact path pattern before the file exists.
-        assert!(scope.is_allowed(&missing));
-        std::fs::write(&missing, b"fixture").unwrap();
-        assert!(scope.is_allowed(&missing));
-        assert!(!scope.is_allowed(external_dir.path().join("unrelated.flac")));
-
-        let forbidden = external_dir.path().join("forbidden.flac");
-        std::fs::write(&forbidden, b"fixture").unwrap();
-        scope.forbid_file(&forbidden).unwrap();
-        let (pending, already_allowed) = asset_paths_needing_explicit_grants(
-            &scope,
-            vec![forbidden.to_string_lossy().into_owned()],
-            Some(root.path()),
-        );
-        assert_eq!(already_allowed, 0);
-        assert_eq!(pending, vec![forbidden.to_string_lossy().into_owned()]);
-        scope.allow_file(&forbidden).unwrap();
-        assert!(!scope.is_allowed(&forbidden));
-
+        // An address stored by an earlier session works at once, and so does a picture added later.
+        assert!(scope.is_allowed(&cover));
+        let later = cache.path().join("later.jpg");
+        std::fs::write(&later, b"fixture").unwrap();
+        assert!(scope.is_allowed(&later));
+        assert!(!scope.is_allowed(&nested));
+        assert!(!scope.is_allowed(&private));
+        // Diagnostics ask whether the folder itself is open, with a name that does not exist.
+        assert!(scope.is_allowed(cache.path().join("scope-check.jpg")));
+        // A cover kept beside the songs comes with the music folder's own grant, as before; a
+        // picture anywhere else gets none.
+        let music = tempfile::tempdir().unwrap();
+        std::fs::create_dir(music.path().join("album")).unwrap();
+        let folder_cover = music.path().join("album/cover.jpg");
+        std::fs::write(&folder_cover, b"fixture").unwrap();
+        let outside = elsewhere.path().join("chosen.jpg");
+        std::fs::write(&outside, b"fixture").unwrap();
+        assert!(!scope.is_allowed(&folder_cover));
+        scope.allow_directory(music.path(), true).unwrap();
+        assert!(scope.is_allowed(&folder_cover));
+        assert!(!scope.is_allowed(&outside));
         #[cfg(unix)]
         {
-            use std::os::unix::fs::symlink;
-            let broken = root.path().join("broken-link.flac");
-            symlink(external_dir.path().join("not-created.flac"), &broken).unwrap();
-            let (pending, already_allowed) = asset_paths_needing_explicit_grants(
-                &scope,
-                vec![broken.to_string_lossy().into_owned()],
-                Some(root.path()),
-            );
-            assert_eq!(already_allowed, 0);
-            assert_eq!(pending, vec![broken.to_string_lossy().into_owned()]);
-            scope.allow_file(&broken).unwrap();
-            assert!(!scope.is_allowed(&broken));
+            let link = cache.path().join("link.jpg");
+            std::os::unix::fs::symlink(&private, &link).unwrap();
+            assert!(!scope.is_allowed(&link));
         }
     }
 
     #[test]
-    fn no_music_root_keeps_every_asset_on_explicit_grant_path() {
+    fn a_missing_or_linked_artwork_cache_is_not_opened() {
         let app = tauri::test::mock_app();
         let scope = app.asset_protocol_scope();
         let root = tempfile::tempdir().unwrap();
-        let existing = root.path().join("inside.flac");
-        std::fs::write(&existing, b"fixture").unwrap();
-        scope.allow_directory(root.path(), true).unwrap();
-
-        // The caller's no-root branch avoids classification entirely; this
-        // helper result documents that no root means no reusable grant.
-        let (pending, already_allowed) = asset_paths_needing_explicit_grants(
-            &scope,
-            vec![existing.to_string_lossy().into_owned()],
-            None,
-        );
-        assert_eq!(already_allowed, 0);
-        assert_eq!(pending, vec![existing.to_string_lossy().into_owned()]);
+        grant_artwork_cache(&scope, &root.path().join("artwork")).unwrap();
+        #[cfg(unix)]
+        {
+            let real = tempfile::tempdir().unwrap();
+            let picture = real.path().join("cover.jpg");
+            std::fs::write(&picture, b"fixture").unwrap();
+            let linked = root.path().join("linked");
+            std::os::unix::fs::symlink(real.path(), &linked).unwrap();
+            grant_artwork_cache(&scope, &linked).unwrap();
+            assert!(!scope.is_allowed(&picture));
+        }
+        assert!(scope.allowed_patterns().is_empty());
     }
 }
 
