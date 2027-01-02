@@ -11028,7 +11028,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     ...trackListSpec({ id: "history", sorts: trackSortChoices({ id: "sourceOrder", label: "Play order" }, historySortAvailability, (field, label) => trackSortOptionLabel(historySortAvailability, field as never, label)), downloads: hostTools, length: true, defaultSort: "sourceOrder" }),
     defaultDir: "desc",
     extras: [
-      { id: "source", label: "Source", section: "source", none: "", choices: HISTORY_SOURCES },
+      // The section heading already says "Source".
+      { id: "source", label: "Source", section: "source", none: "", unlabelled: true, choices: HISTORY_SOURCES },
       ...(historyProvider === "radio" && hostTools ? [{ id: "station", label: "Station", section: "source" as const, none: "", choices: [{ id: "", label: "All stations" }, ...radioStations.map(station => ({ id: station.id, label: station.name }))] }] : []),
     ],
   });

@@ -665,7 +665,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* A filter window is as tall as its choices need, and its top is one tight row under a short handle. */
 .app-shell.phone .phone-actions.phone-sheet.fit { padding-top: 0; max-height: min(90dvh, calc(100dvh - var(--sai-top, 0px) - 8px)); }
 .app-shell.phone .phone-actions.phone-sheet.fit .sheet-handle { min-height: 0; height: 14px; margin: 0; }
-.app-shell.phone .phone-actions.phone-sheet.fit .phone-sheet-title { margin: 0; }
+/* The page header rule pads every <header>; in this window the padding is an empty band above the title. */
+.app-shell.phone .phone-actions.phone-sheet.fit .phone-sheet-title { margin: 0; padding: 0; }
 .app-shell.phone .phone-actions.phone-sheet.fit .phone-sheet-title h2 { margin: 0; font-size: 17px; }
 .app-shell.phone .phone-actions.phone-sheet.fit .phone-sheet-title button { width: 44px; min-height: 44px; margin: 0; }
 .app-shell.phone .phone-actions h2 { margin: 0 0 12px; font-size: 20px; }
