@@ -693,6 +693,8 @@ h3 {
 .album-detail.owns-scroll, .artist-page, .search-panel, .player-panel-host, .queue-panel, .playing-info, .phone-sheet, dialog { --list-bar-bg: var(--panel, var(--surface)); }
 .sticky-toolbar { padding-block: .4rem; margin-inline: 0; padding-inline: 0; }
 :is(.sticky-bar, .sticky-toolbar) > :is(.list-header, .list-header.docked) { position: static; }
+/* Wide layouts: a clear edge, so what scrolls under the bar reads as under it and not as half drawn. */
+.app-shell:not(.phone) .sticky-bar { box-shadow: 0 1px 0 var(--line); }
 table {
   width: 100%;
   border-collapse: collapse;

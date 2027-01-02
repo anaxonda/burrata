@@ -15103,6 +15103,71 @@ describe("native playback frontend", () => {
     expect(mocks.call.mock.calls.some(([name]) => name === "search_radio_stations" || name === "search_source")).toBe(false);
   });
 
+  it.each(["Search", "By place", "Works", "a library track"])("opens the same full artist page, with its linked sources, from %s", async entry => {
+    const artist = { provider: "musicbrainz", id: "11111111-1111-4111-8111-111111111111" };
+    const linked = { provider: "youtube-music", id: "UC-linked" };
+    const area = { mbid: "71bbafaa-e825-3e15-8ca9-017dcad1748b", name: "Canada", type: "Country", countryCode: "CA" };
+    const work = { mbid: "22222222-2222-4222-8222-222222222222", title: "Fixture Suite", composers: [{ mbid: artist.id, name: "Visible Artist" }], parents: [], parts: [], catalogueNumbers: [] };
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "catalog_artist_crosswalk") return [linked];
+      if (command === "get_artist_releases") return { items: [{ title: "First release" }] };
+      if (command === "search_artists") return { results: [{ artist, name: "Visible Artist", sourceUrl: `https://musicbrainz.org/artist/${artist.id}` }] };
+      if (command === "get_artist_overrides") return { links: [], unlinks: [], autoLinks: [] };
+      if (command === "search_source") {
+        const sourceId = (args?.sourceIds as string[])[0];
+        return { sourceId, complete: true, results: sourceId === "musicbrainz" ? [{ id: "result-artist", kind: "artist", sourceId, title: "Visible Artist", data: { artist } }] : [] };
+      }
+      if (command === "search_artist_areas") return { items: [area], nextOffset: null };
+      if (command === "list_artists_by_area") return { area, nextOffset: null, items: [{ artist, name: "Visible Artist", beginArea: area, matchedBegin: true, matchedAssociated: false }] };
+      if (command === "catalog_artist_suggestions") return [{ artist, name: "Composer Fixture" }];
+      if (command === "list_composer_works") return { items: [work], hasMore: false };
+      if (command === "get_catalog_work") return { work };
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    const click = async (selector: string) => {
+      await waitFor(() => expect(document.querySelector(selector)).not.toBeNull());
+      document.querySelector<HTMLButtonElement>(selector)!.click();
+      await settle();
+    };
+    const submit = async (selector: string, value: string) => {
+      await waitFor(() => expect(document.querySelector(selector)).not.toBeNull());
+      const input = document.querySelector<HTMLInputElement>(selector)!;
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+      input.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await settle();
+    };
+    if (entry === "a library track") await click('[aria-label="Find recordings by Visible Artist"]');
+    else {
+      await click('nav button[aria-label="Search"]');
+      if (entry === "Search") {
+        await submit('[aria-label="Search music"]', "Visible Artist");
+        await click('.search-panel button.open-result[aria-label$="Visible Artist"]');
+      } else if (entry === "By place") {
+        await click('.search-panel [data-tab-id="places"]');
+        await submit("section.places .place-query input", "Canada");
+        await click("section.places .country-shortcut, section.places ul .result");
+        await click("section.places .artists .result");
+      } else {
+        await click('.search-panel [data-tab-id="works"]');
+        await submit(".works-discovery input", "Composer Fixture");
+        await click(".works-discovery .result");
+        await click(".works-discovery .work-panel .text-action");
+        await click(".works-discovery .work-panel p .text-action");
+      }
+    }
+    await waitFor(() => expect(document.querySelector(".artist-heading h2")?.textContent).toBe("Visible Artist"));
+    await waitFor(() => expect(mocks.call.mock.calls.some(([command]) => command === "catalog_artist_crosswalk")).toBe(true));
+    // The full page manages the linked sources; the one-source view offers only "Show merged artist".
+    await waitFor(() => expect(document.querySelector(".artist-source-options")?.innerHTML).toContain("YouTube Music"));
+    expect(document.querySelector(".artist-page")?.textContent).not.toContain("Show merged artist");
+  }, 60_000);
+
   it("prefills a place and removable genre without submitting a query or looking up popularity", async () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };

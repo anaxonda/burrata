@@ -120,10 +120,10 @@ it("uses artist-scoped venues and sends only opened show references with song lo
     }
   });
   await view(request, { mode: "venues", query: artist.name });
-  await press("Find artists");
+  await press("Search");
   await chooseArtist();
   await type("Example City");
-  await press("Find venues");
+  await press("Search");
   expect(request).toHaveBeenLastCalledWith("list_live_venues", { artistId: "a", query: "Example City", limit: 20 }, expect.any(AbortSignal));
   document.querySelector<HTMLButtonElement>("button.result")!.click();
   await settle();
@@ -132,7 +132,7 @@ it("uses artist-scoped venues and sends only opened show references with song lo
   await settle();
   await press("Live songs");
   await type("Song Title");
-  await press("Find live songs");
+  await press("Search");
   expect(request).toHaveBeenLastCalledWith("search_live_songs", {
     artistId: "a", query: "Song Title", viewedShows: [{ id: "s", date: "1977-05-08" }],
   }, expect.any(AbortSignal));
@@ -156,7 +156,7 @@ it("adds a Back step for opened pages only, not for tabs or filters, and leaves 
   cleanup = () => { void unmount(instance); };
   await tick();
   expect([...main.querySelectorAll("button")].map(button => button.textContent?.trim())).not.toContain("Back");
-  await press("Find artists");
+  await press("Search");
   expect(main.querySelector("button.result")?.textContent?.trim()).toBe(artist.name);
   await chooseArtist();
   expect(onNavigate).toHaveBeenCalledTimes(1);
@@ -180,14 +180,14 @@ it("cancels a pending search, ignores a late answer and retries the current quer
     .mockRejectedValueOnce(new Error("private provider details"))
     .mockResolvedValueOnce(payload({ artists: [artist] }));
   await view(request, { query: "Old artist" });
-  await press("Find artists");
+  await press("Search");
   await press("Cancel");
   expect(request.mock.calls[0]![2].aborted).toBe(true);
   finish?.(payload({ artists: [{ ...artist, name: "Late artist" }] }));
   await settle();
   expect(document.body.textContent).not.toContain("Late artist");
   await type(artist.name);
-  await press("Find artists");
+  await press("Search");
   expect(document.querySelector('[role="alert"]')?.textContent).toContain("Could not load artists.");
   expect(document.body.textContent).not.toContain("private provider details");
   await press("Retry");
@@ -292,7 +292,7 @@ it("narrows the loaded concert artists without asking again, and says when more 
   const request = vi.fn(async () => ({ ...payload({ artists: [artist, other] }), truncated: true }));
   await view(request);
   await type("Ex");
-  await press("Find artists");
+  await press("Search");
   const filter = document.querySelector<HTMLInputElement>('[aria-label="Filter loaded artists"]')!;
   filter.value = "Second";
   filter.dispatchEvent(new Event("input", { bubbles: true }));
@@ -306,7 +306,7 @@ it("shows one status line only while filtered, and Reset shows every artist agai
   const other = { ...artist, id: "b", name: "Second Ensemble", slug: "second" };
   await view(vi.fn(async () => payload({ artists: [artist, other] })));
   await type("Ex");
-  await press("Find artists");
+  await press("Search");
   expect(document.querySelector(".list-status-line")).toBeNull();
   const filter = document.querySelector<HTMLInputElement>('[aria-label="Filter loaded artists"]')!;
   filter.value = "Second";
