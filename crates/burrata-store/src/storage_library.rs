@@ -100,6 +100,15 @@ pub struct LibraryAlbumTarget {
 pub struct LibraryEntityPage {
     pub items: Vec<LibraryEntity>,
     pub total: usize,
+    /// Artists per country under the other filters, when the caller asked; "" is unknown.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub countries: Vec<LibraryCountry>,
+}
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub struct LibraryCountry {
+    pub code: String,
+    pub count: usize,
 }
 
 #[derive(Serialize)]
@@ -475,6 +484,18 @@ fn spotify_album_artwork(artwork: &str) -> bool {
 
 /// Group tracks by a source album page or matching artwork with corroborating
 /// edition evidence. Conflicting editions and providers stay separate.
+/// The stored country of the artist `e`: its MusicBrainz identity (own, a manual link or a verified
+/// mapping) looked up in the cached profile. Never fetches; name-only artists stay unknown.
+const ARTIST_COUNTRY: &str = "COALESCE((SELECT upper(json_extract(p.payload,'$.country')) FROM provider_cache p
+    WHERE p.namespace='artists.profile.musicbrainz' AND p.key=CASE WHEN json_extract(e.payload,'$.provider')='musicbrainz'
+        THEN json_extract(e.payload,'$.providerId')
+        ELSE COALESCE(
+            (SELECT k.target_id FROM artist_manual_links k WHERE k.source_provider=json_extract(e.payload,'$.provider')
+                AND k.source_id=json_extract(e.payload,'$.providerId') AND k.target_provider='musicbrainz' LIMIT 1),
+            (SELECT substr(m.artist_id,13) FROM artist_mappings m WHERE m.provider=json_extract(e.payload,'$.provider')
+                AND m.provider_artist_id=json_extract(e.payload,'$.providerId') AND m.artist_id GLOB 'musicbrainz:*'))
+        END AND json_valid(p.payload)),'')";
+
 fn group_album_editions(grouped: &mut [(Track, Vec<LibraryEntity>)]) {
     use sha2::Digest;
     let mut editions: HashMap<(String, String, AlbumEvidence), Vec<usize>> = HashMap::new();
@@ -2291,6 +2312,7 @@ impl Store {
             offset,
             artist_grouping,
             None,
+            None,
         )
     }
 
@@ -2307,6 +2329,7 @@ impl Store {
         offset: usize,
         artist_grouping: ArtistGrouping,
         added_from: Option<&str>,
+        countries: Option<&[String]>,
     ) -> Result<LibraryEntityPage> {
         if !matches!(kind, "artist" | "album") {
             return Err("Unknown library entity kind".into());
@@ -2449,6 +2472,39 @@ impl Store {
             (true, _) => "DESC",
             (false, _) => "ASC",
         };
+        let countries = countries.filter(|_| kind == "artist");
+        let mut facets = Vec::new();
+        let mut filter = filter;
+        if let Some(wanted) = countries {
+            let mut counted = conn
+                .prepare(&format!("SELECT {ARTIST_COUNTRY} AS code,COUNT(*) FROM library_entities e WHERE {filter} GROUP BY code ORDER BY COUNT(*) DESC,code"))
+                .map_err(err)?;
+            let rows = counted
+                .query_map(
+                    params![kind, query, artist_id, source, year, added_from],
+                    |r| {
+                        Ok(LibraryCountry {
+                            code: r.get(0)?,
+                            count: r.get(1)?,
+                        })
+                    },
+                )
+                .map_err(err)?;
+            for row in rows {
+                facets.push(row.map_err(err)?);
+            }
+            // Only plain ISO letters reach the statement.
+            let chosen = wanted
+                .iter()
+                .filter(|code| {
+                    code.len() <= 2 && code.bytes().all(|byte| byte.is_ascii_uppercase())
+                })
+                .map(|code| format!("'{code}'"))
+                .collect::<Vec<_>>();
+            if !chosen.is_empty() {
+                filter = format!("{filter} AND {ARTIST_COUNTRY} IN ({})", chosen.join(","));
+            }
+        }
         let total = conn
             .query_row(
                 &format!("SELECT COUNT(*) FROM library_entities e WHERE {filter}"),
@@ -2489,7 +2545,11 @@ impl Store {
             e.saved_track_ids.clear();
             items.push(e);
         }
-        Ok(LibraryEntityPage { items, total })
+        Ok(LibraryEntityPage {
+            items,
+            total,
+            countries: facets,
+        })
     }
 
     pub fn list_library_entity_tracks(
@@ -5003,4 +5063,59 @@ fn listening_values(
         }
     }
     Ok(Some(values))
+}
+
+#[cfg(test)]
+mod country_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn library_artists_are_counted_and_filtered_by_stored_country_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_for_test(&dir.path().join("library.sqlite")).unwrap();
+        let id = "10000000-0000-4000-8000-000000000001";
+        for artist in [
+            json!({"kind":"artist","name":"Chilean","provider":"musicbrainz","providerId":id}),
+            json!({"kind":"artist","name":"Unplaced","provider":"spotify","providerId":"FixtureArtist"}),
+        ] {
+            store
+                .save_library_artist(serde_json::from_value(artist).unwrap())
+                .unwrap();
+        }
+        store
+            .set_provider_cache(
+                "artists.profile.musicbrainz",
+                id,
+                &json!({"country":"CL"}),
+                60,
+            )
+            .unwrap();
+        let page = |countries: &[String]| {
+            store
+                .list_library_entities_by_source(
+                    "artist",
+                    None,
+                    "",
+                    None,
+                    None,
+                    "name",
+                    false,
+                    10,
+                    0,
+                    ArtistGrouping::Individual,
+                    None,
+                    Some(countries),
+                )
+                .unwrap()
+        };
+        let all = page(&[]);
+        assert_eq!(all.total, 2);
+        assert_eq!(all.countries.len(), 2);
+        let chile = page(&["CL".into()]);
+        assert_eq!((chile.total, chile.items[0].name.as_str()), (1, "Chilean"));
+        // The counts stay those of the other filters, so another country can be added.
+        assert_eq!(chile.countries, all.countries);
+        assert_eq!(page(&[String::new()]).items[0].name, "Unplaced");
+    }
 }
