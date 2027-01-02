@@ -1295,6 +1295,7 @@ async fn gated_call(
         local: local && !device.is_guest(),
         connections_only: device.connections_only_sync(),
     };
+    let owner = caller.owner;
     let dispatch = burrata_service::device_sync::CALLER.scope(
         caller,
         crate::party::CALLER.scope(
@@ -1302,6 +1303,15 @@ async fn gated_call(
             catalog::registry().dispatch(handler, &state.service.idempotency, request(dry_run)),
         ),
     );
+    // Boxed: the two branches would otherwise each hold the whole dispatch future.
+    let dispatch = Box::pin(dispatch);
+    let dispatch = async {
+        if owner {
+            dispatch.await
+        } else {
+            burrata_store::storage::NOT_OWNER.scope((), dispatch).await
+        }
+    };
     let guest_view = match &guest_perms {
         Some(perms) => Some(guest_playlist_view(state, perms, call).await?),
         None => None,
@@ -1366,6 +1376,17 @@ async fn gated_call(
             if p.radio_stations.mode == crate::guest_access::Reach::Selected {
                 scope.radio_ids = p.radio_stations.stations.clone();
             }
+        }
+        if listening
+            && name == "search_radio_stations"
+            && call.arguments["browse"] == true
+            && guest_perms.as_ref().is_some_and(|p| p.search_online)
+        {
+            let devices = state.devices.clone();
+            let id = device.id.clone();
+            scope.radio_directory_access = Some(Arc::new(move || {
+                guest_revision.is_some() && devices.transfer_revision(&id) == guest_revision
+            }));
         }
         let removal = call.name == "remove_playlist_entries";
         if !device.is_party_guest()
@@ -2264,10 +2285,13 @@ mod tests {
             ..allowed.clone()
         };
 
-        for (label, update, restore) in [
-            ("unchanged", false, false),
-            ("withdrawn", true, false),
-            ("restored", true, true),
+        for (label, browse, update, restore) in [
+            ("unchanged", false, false, false),
+            ("withdrawn", false, true, false),
+            ("restored", false, true, true),
+            ("browse-unchanged", true, false, false),
+            ("browse-withdrawn", true, true, false),
+            ("browse-restored", true, true, true),
         ] {
             let (info, token) = host
                 .devices
@@ -2282,7 +2306,11 @@ mod tests {
                 &remote,
                 &token,
                 "search_radio_stations",
-                json!({"country":"CA","limit":20}),
+                if browse {
+                    json!({"query":"","browse":true})
+                } else {
+                    json!({"country":"CA","limit":20})
+                },
                 json!({"stations":[{
                     "id":"rb:550e8400-e29b-41d4-a716-446655440000",
                     "name":"Synthetic directory station"

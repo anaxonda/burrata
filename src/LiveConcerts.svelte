@@ -2,6 +2,7 @@
   import ConcertYoutubeLinks from "./ConcertYoutubeLinks.svelte";
   import type { ConcertYoutubeRead } from "./lib/concert-youtube";
   import { onDestroy, onMount, tick, untrack } from "svelte";
+  import { scrollPage } from "./lib/auto-page";
   import { getScrollTop, onPageScroll, setScrollTop } from "./lib/page-scroll";
   import ListHeader from "./ListHeader.svelte";
   import ListStatusLine from "./ListStatusLine.svelte";
@@ -57,6 +58,7 @@
   });
   let viewport: HTMLElement | null = null;
   let positionRevision = 0;
+  let pagingScope = $state(0);
 
   function save(next: LiveConcertsState) {
     navigation = next;
@@ -148,6 +150,7 @@
 
   function navigate(next: LivePage, step = true) {
     stop();
+    pagingScope++;
     loadedFilter = "";
     const current = { ...navigation.current, scroll: viewport ? getScrollTop(viewport) : navigation.current.scroll };
     if (onNavigate && step) {
@@ -167,6 +170,7 @@
     const previous = navigation.history[navigation.history.length - 1];
     if (!allowed || !previous) return false;
     stop();
+    pagingScope++;
     save({ ...navigation, current: previous, history: navigation.history.slice(0, -1), future: [navigation.current, ...navigation.future] });
     void restorePosition(previous.scroll);
     return true;
@@ -176,6 +180,7 @@
     const next = navigation.future[0];
     if (!allowed || !next) return false;
     stop();
+    pagingScope++;
     save({ ...navigation, current: next, history: [...navigation.history, navigation.current], future: navigation.future.slice(1) });
     void restorePosition(next.scroll);
     return true;
@@ -204,6 +209,7 @@
 
   function edit(next: LivePage) {
     stop();
+    pagingScope++;
     updatePage(next);
   }
 
@@ -236,6 +242,7 @@
   }
 
   function searchShows(current: Extract<LivePage, { kind: "shows" }>, more = false) {
+    if (more && (loading || page !== current)) return;
     const cursor = more ? current.results?.nextCursor : null;
     const offset = more ? current.results?.nextOffset : null;
     const prior = more ? current.results?.shows ?? [] : [];
@@ -250,11 +257,17 @@
     }, signal), result => updatePage({
       ...current,
       years: result.years.length ? result.years : current.years,
-      results: { ...result, shows: [...new Map([...prior, ...result.shows].map(show => [`${show.id}:${show.date}`, show])).values()].slice(0, maxRows) },
+      results: {
+        ...result,
+        shows: [...new Map([...prior, ...result.shows].map(show => [`${show.id}:${show.date}`, show])).values()].slice(0, maxRows),
+        nextCursor: result.nextCursor === cursor ? null : result.nextCursor,
+        nextOffset: forwardOffset(result.nextOffset, offset),
+      },
     }));
   }
 
   function selectYear(current: Extract<LivePage, { kind: "shows" }>, year: string) {
+    pagingScope++;
     const next = { ...current, year, results: null };
     updatePage(next);
     searchShows(next);
@@ -267,6 +280,8 @@
   }
 
   function searchVenues(current: Extract<LivePage, { kind: "venues" }>, more = false) {
+    if (more && (loading || page !== current)) return;
+    if (!more) pagingScope++;
     const offset = more ? current.results?.nextOffset : null;
     const prior = more ? current.results?.venues ?? [] : [];
     const limit = Math.min(pageSize, maxRows - prior.length);
@@ -277,8 +292,21 @@
       ...(query ? { query } : {}),
       ...(offset == null ? {} : { offset }),
     }, signal), result => updatePage({
-      ...current, results: { ...result, venues: [...prior, ...result.venues].slice(0, maxRows) },
+      ...current,
+      results: {
+        ...result,
+        venues: [...new Map([...prior, ...result.venues].map(venue => [venueKey(venue), venue])).values()].slice(0, maxRows),
+        nextOffset: forwardOffset(result.nextOffset, offset),
+      },
     }));
+  }
+
+  function forwardOffset(next: number | null, current: number | null | undefined): number | null {
+    return next !== null && Number.isSafeInteger(next) && next > (current ?? 0) ? next : null;
+  }
+
+  function venueKey(venue: LiveVenue): string {
+    return venue.id ?? JSON.stringify([venue.name, venue.location]);
   }
 
   function openSongs(artist: LiveArtist, query = "", step = true) {
@@ -476,7 +504,10 @@
         {@render aboveRows()}
         {@render showRows(current.artist, current.results.shows.filter(matchesShow))}
         {#if current.results.nextCursor || current.results.nextOffset !== null}
-          {#if current.results.shows.length < maxRows}<button type="button" disabled={Boolean(loading)} onclick={() => searchShows(current, true)}>More shows</button>
+          {#if current.results.shows.length < maxRows}
+            <button type="button" use:scrollPage={{ key: `${pagingScope}:${current.results.shows.length}`,
+              enabled: allowed && !loading && !error && !loadedFilter.trim() && current.results.shows.length > 0, onMore: () => searchShows(current, true) }}
+              disabled={Boolean(loading)} onclick={() => searchShows(current, true)}>Load more shows</button>
           {:else}<p class="hint" role="status">Showing the first {maxRows} concerts. Use a year or venue to narrow the list.</p>{/if}
         {:else if current.results.truncated}<p class="hint" role="status">Some shows may be missing from this list.</p>{/if}
       {:else if !loading && !error}
@@ -499,7 +530,7 @@
         {#if current.results.venues.length}
           {@render aboveRows()}
           <ul class="results">
-            {#each current.results.venues.filter(row => matchesListFilter(loadedFilter, row.name, row.location)) as venue}
+            {#each current.results.venues.filter(row => matchesListFilter(loadedFilter, row.name, row.location)) as venue (venueKey(venue))}
               <li>
                 {#snippet venueLabel()}
                   <strong>{venue.name}</strong>
@@ -511,11 +542,15 @@
               </li>
             {/each}
           </ul>
-          {#if current.results.nextOffset !== null}
-            {#if current.results.venues.length < maxRows}<button type="button" disabled={Boolean(loading)} onclick={() => searchVenues(current, true)}>More venues</button>
-            {:else}<p class="hint" role="status">Showing the first {maxRows} venues. Enter a more specific venue or location.</p>{/if}
-          {:else if current.results.truncated}<p class="hint" role="status">Some venues may be missing from this list.</p>{/if}
-        {:else}<p class="hint" role="status">Relisten has no venues for this selection.</p>{/if}
+        {/if}
+        {#if current.results.nextOffset !== null}
+          {#if current.results.venues.length < maxRows}
+            <button type="button" use:scrollPage={{ key: `${pagingScope}:${current.results.venues.length}`,
+              enabled: allowed && !loading && !error && !loadedFilter.trim() && current.results.venues.length > 0, onMore: () => searchVenues(current, true) }}
+              disabled={Boolean(loading)} onclick={() => searchVenues(current, true)}>Load more venues</button>
+          {:else}<p class="hint" role="status">Showing the first {maxRows} venues. Enter a more specific venue or location.</p>{/if}
+        {:else if current.results.truncated}<p class="hint" role="status">Some venues may be missing from this list.</p>
+        {:else if !current.results.venues.length}<p class="hint" role="status">Relisten has no venues for this selection.</p>{/if}
       {/if}
     {:else if page.kind === "songs"}
       {@const current = page}

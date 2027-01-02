@@ -142,12 +142,55 @@ async fn session_save(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError
     if session.to_string().len() > MAX_SESSION_BYTES {
         return Err(CommandError::invalid_argument("session is too large"));
     }
-    let named = session.get("queueRef").is_some_and(Value::is_string);
+    let named = session.get("queueRef").is_some_and(Value::is_string)
+        && !session["queue"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| temporary_row(ctx, row)));
     let mut saved = put_session(ctx, &device_id, &device_name, session).await?;
     if named && saved["stale"] != true {
         saved["positionUpdates"] = json!(true);
     }
     Ok(saved)
+}
+
+/// Whether a client's queue row is a station that may not be kept: a directory station the owner
+/// has not saved, whatever the row says about itself, or one marked as only being played.
+fn temporary_row(ctx: &ServiceCtx, track: &Value) -> bool {
+    if burrata_store::storage::is_temporary_station(&track["provenance"]) {
+        return true;
+    }
+    let id = track["id"].as_str().unwrap_or_default();
+    let listing = format!(
+        "{}:{}",
+        track["provider"].as_str().unwrap_or_default(),
+        track["providerId"].as_str().unwrap_or_default()
+    );
+    // A list that cannot be read keeps nothing.
+    [id, &listing]
+        .iter()
+        .any(|id| ctx.store.is_unsaved_station(id).unwrap_or(true))
+}
+
+/// A temporary station is never stored, whatever the client sent, and rows stored before this
+/// are not handed out. The index and position follow the rows that stay.
+fn drop_temporary_stations(session: &mut Value, temporary: impl Fn(&Value) -> bool) {
+    let index = session["index"].as_u64().unwrap_or(0) as usize;
+    let Some(queue) = session["queue"].as_array_mut() else {
+        return;
+    };
+    let drop: Vec<bool> = queue.iter().map(temporary).collect();
+    if !drop.contains(&true) {
+        return;
+    }
+    let current = drop.get(index) == Some(&true);
+    let before = drop.iter().take(index).filter(|drop| !**drop).count();
+    let mut dropped = drop.iter();
+    queue.retain(|_| dropped.next() != Some(&true));
+    let index = before.min(queue.len().saturating_sub(1));
+    session["index"] = index.into();
+    if current {
+        session["position"] = 0.into();
+    }
 }
 
 /// Apply a save without a queue to the stored session holding the queue it
@@ -211,6 +254,14 @@ pub(super) async fn put_session(
     device_name: &str,
     mut session: Value,
 ) -> Result<Value, CommandError> {
+    let sent = session["queue"].as_array().map(Vec::len);
+    drop_temporary_stations(&mut session, |track| temporary_row(ctx, track));
+    // The client's positions count rows that are not stored: it sends the whole queue next time.
+    if session["queue"].as_array().map(Vec::len) != sent {
+        if let Some(object) = session.as_object_mut() {
+            object.remove("queueRef");
+        }
+    }
     let _guard = ctx.mutations.lock().await;
     let mut sessions = load_index(ctx)?;
     if let Some(stored) = newer_revision(&sessions, device_id, &mut session) {
@@ -306,6 +357,7 @@ pub(super) fn find_session(
                     .entry("queue")
                     .or_insert_with(|| queue.unwrap_or_else(|| json!([])));
             }
+            drop_temporary_stations(&mut entry["session"], |track| temporary_row(ctx, track));
             entry
         }))
 }
@@ -1452,6 +1504,20 @@ pub(super) fn call<'a>(
                     .cloned()
                     .filter(Value::is_object)
                     .ok_or_else(|| CommandError::invalid_argument("command must be an object"))?;
+                if command["action"] == "play_directory_radio" {
+                    let owner = super::radio::directory_owner(ctx).ok_or_else(|| {
+                        CommandError::new(
+                            ErrorCode::PermissionDenied,
+                            "Directory tuning requires the owner.",
+                        )
+                    })?;
+                    let mut result = native(ctx)?
+                        .execute_directory_radio(owner, command)
+                        .await
+                        .map_err(failed)?;
+                    strip_native_playback_fields(&mut result);
+                    return Ok(result);
+                }
                 if command["action"] == "resolve_artist_library" {
                     if command["fromView"]["view"] != "artistLibrary" {
                         return Err(CommandError::invalid_argument(
@@ -1627,5 +1693,64 @@ mod session_storage_tests {
         );
         assert_eq!(entries[0]["session"], json!({"queueRef":"r","position":4}));
         assert_eq!(entries[1]["session"], json!({"position":9}));
+    }
+}
+
+#[cfg(test)]
+mod temporary_station_tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_browser_session_leaves_temporary_stations_out() {
+        let song = |id: &str| json!({"id": id});
+        let station = json!({"id":"radio:rb:x","provenance":{"temporaryRadio":true}});
+        for (queue, index, kept, at, position) in [
+            (
+                vec![station.clone(), song("a"), song("b")],
+                2,
+                vec!["a", "b"],
+                1,
+                30,
+            ),
+            (
+                vec![song("a"), station.clone(), song("b")],
+                1,
+                vec!["a", "b"],
+                1,
+                0,
+            ),
+            (vec![song("a"), station.clone()], 1, vec!["a"], 0, 0),
+            (vec![station.clone()], 0, vec![], 0, 0),
+        ] {
+            let mut session = json!({"queue": queue, "index": index, "position": 30});
+            drop_temporary_stations(&mut session, |track| {
+                burrata_store::storage::is_temporary_station(&track["provenance"])
+            });
+            let ids: Vec<&str> = session["queue"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|track| track["id"].as_str())
+                .collect();
+            assert_eq!(ids, kept);
+            assert_eq!(session["index"], at);
+            assert_eq!(session["position"], position);
+        }
+    }
+
+    // The mark has to reach the checks: both sanitizers drop keys by their ending.
+    #[test]
+    fn the_sanitizers_keep_the_temporary_mark() {
+        let row = json!({"provenance":{"temporaryRadio":true, "localPath":"/x"}});
+        for strip in [
+            strip_file_fields,
+            crate::tracks::strip_native_playback_fields,
+        ] {
+            let mut value = row.clone();
+            strip(&mut value);
+            assert!(burrata_store::storage::is_temporary_station(
+                &value["provenance"]
+            ));
+        }
     }
 }

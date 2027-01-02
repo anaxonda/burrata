@@ -65,6 +65,18 @@
   const badge = $derived((panelField && value.trim() ? 1 : 0) + activeCount + (spec && filter ? specActiveCount(spec, filter) : 0));
   function filterChanged(next: ListFilterState) { if (spec) saveState(spec, next); onFilterChange?.(next); }
   let open = $state(false);
+  // With an apply step the panel edits this copy, taken each time it opens.
+  let draft: ListFilterState | undefined = $state.raw();
+  function openPanel() {
+    open = !open;
+    if (!open) return;
+    draft = undefined;
+    onOptionsOpen?.();
+  }
+  function applyDraft() {
+    if (draft) { filter = draft; filterChanged(draft); }
+    close();
+  }
   let trigger = $state<HTMLButtonElement>();
   let popover = $state<HTMLDivElement>();
   let floating = $state(false);
@@ -263,7 +275,7 @@
 {#snippet filterControls()}
   {#if panelField}<div class="list-header-sheet-field">{@render field()}</div>{/if}
   {#if spec && filter}
-    <div class="list-option-controls"><FilterPanel noDefaults={compact} {spec} {sourceControls} hideSort={hasSort} bind:filter={filter} count={shownCount} {noun} onchange={filterChanged} externalActive={activeCount > 0} onExternalReset={onClear} /></div>
+    <div class="list-option-controls"><FilterPanel noDefaults={compact} {spec} {sourceControls} hideSort={hasSort} bind:filter={() => spec.apply ? draft ?? filter! : filter!, next => { if (spec.apply) draft = next; else filter = next; }} count={shownCount} {noun} onchange={spec.apply ? undefined : filterChanged} onApply={spec.apply ? applyDraft : undefined} externalActive={activeCount > 0} onExternalReset={onClear} /></div>
   {:else if options}
     <div class="list-option-controls">{@render options()}</div>
   {/if}
@@ -300,7 +312,7 @@
 </div>
 {/snippet}
 {#if !docked}{@render bar()}{:else}<div class="list-header-spacer" bind:this={spacerEl} style:height="{scrollsWithPage ? barHeight : 0}px" aria-hidden="true"></div>{/if}
-{#if open && phone && hasOptions}<PhoneSheet label={panelName} title={spec && filter ? "Filter" : "Sort & filter"} onClose={close} closeLabel="Done" closeX footer={!spec} expandable={Boolean(spec)} onClear={spec ? undefined : onClear}>{@render filterControls()}</PhoneSheet>{/if}
+{#if open && phone && hasOptions}<PhoneSheet label={panelName} title={spec && filter ? "Filter" : "Sort & filter"} onClose={close} closeLabel="Done" closeX footer={!spec} fit={Boolean(spec)} onClear={spec ? undefined : onClear}>{@render filterControls()}</PhoneSheet>{/if}
 
 <style>
   .list-header { position: sticky; top: 0; z-index: 4; background: var(--list-bar-bg, var(--base, var(--surface))); display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; box-sizing: border-box; }

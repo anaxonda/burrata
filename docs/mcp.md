@@ -185,8 +185,11 @@ listener shares. See the [discovery guide](discovery.md) for coverage.
 
 ## Radio station control
 
-Use `search_radio_stations` with a name, country or tag, then pass one returned
-station object to `add_radio_station`. For a known stream URL, use
+Use `search_radio_stations` with a name, country or tag. `country` and `tag` may be
+comma-separated lists; `"tagMatch":"all"` requires every tag. Send
+`{"query":"","browse":true}` to discover up to 150 stations with coordinates
+worldwide. Pass one returned station object to `add_radio_station` to save it.
+For a known stream URL, use
 `add_custom_radio_station` with `name` and `url`. `list_radio_stations`,
 `rename_radio_station`, `remove_radio_station`, `get_station_details` and
 `play_radio_station` operate on stable station IDs. Station mutations require

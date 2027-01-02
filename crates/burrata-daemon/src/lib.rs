@@ -29,7 +29,6 @@ pub mod hosts;
 pub mod http;
 mod lan;
 pub mod net_policy;
-mod own_networks;
 pub mod party;
 pub mod plain_http;
 pub mod playback;

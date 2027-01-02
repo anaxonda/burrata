@@ -1,13 +1,78 @@
 //! The addresses of this machine and the networks it is directly on. Devices at home have global
 //! IPv6 addresses too, so an address can be public and still be the router or a NAS next to it.
 
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+/// True for globally routable unicast addresses only.
+pub fn is_public_address(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(ip) => public_v4(ip),
+        IpAddr::V6(ip) => public_v6(ip),
+    }
+}
+
+fn public_v4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    !(ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+        || ip.is_unspecified()
+        || ip.is_documentation()
+        || o[0] == 0
+        || o[0] >= 240
+        || (o[0] == 100 && (64..=127).contains(&o[1]))
+        || (o[0] == 198 && matches!(o[1], 18 | 19))
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0))
+}
+
+fn public_v6(ip: Ipv6Addr) -> bool {
+    if let Some(mapped) = ip.to_ipv4_mapped() {
+        return public_v4(mapped);
+    }
+    let s = ip.segments();
+    // Only global unicast 2000::/3.
+    if (s[0] & 0xe000) != 0x2000 || (s[0] == 0x2001 && s[1] == 0x0db8) {
+        return false;
+    }
+    let embedded =
+        |hi: u16, lo: u16| Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8);
+    // 6to4 (2002::/16) and NAT64 (64:ff9b::/96 is outside 2000::/3 already)
+    // carry an IPv4 address that must itself be public.
+    if s[0] == 0x2002 {
+        return public_v4(embedded(s[1], s[2]));
+    }
+    true
+}
+
+/// Whether a public-only fetch must not reach one of `addresses`.
+pub fn near(own: Option<Vec<Network>>, addresses: &[SocketAddr]) -> bool {
+    addresses.iter().any(|address| match (address.ip(), &own) {
+        // Teredo carries the address of a device behind a home router.
+        (IpAddr::V6(ip), _) if ip.segments()[..2] == [0x2001, 0] => true,
+        // Without the list a neighbour cannot be told from the internet.
+        (IpAddr::V6(_), None) => true,
+        (IpAddr::V4(_), None) => false,
+        (ip, Some(own)) => {
+            contains(own, ip)
+                || matches!(ip, IpAddr::V6(v6) if embedded_v4(v6)
+                        .is_some_and(|v4| contains(own, v4)))
+        }
+    })
+}
+
+/// Whether a station of the public directory must not be fetched from `addresses`. Without the
+/// list of networks it is refused for IPv4 as for IPv6.
+pub fn near_station(own: Option<Vec<Network>>, addresses: &[SocketAddr]) -> bool {
+    own.is_none() || near(own, addresses)
+}
 
 /// An address of this machine with the length of its on-link prefix.
-pub(crate) type Network = (IpAddr, u8);
+pub type Network = (IpAddr, u8);
 
 /// Every address of this machine, or `None` when the system does not say.
-pub(crate) fn read() -> Option<Vec<Network>> {
+pub fn read() -> Option<Vec<Network>> {
     system().filter(|found| !found.is_empty())
 }
 
@@ -159,6 +224,16 @@ mod tests {
         let found = read().expect("interfaces");
         assert!(contains(&found, "127.0.0.1".parse().unwrap()));
         assert!(!contains(&found, "8.8.8.8".parse().unwrap()));
+    }
+
+    #[test]
+    fn a_directory_station_needs_the_list_of_networks() {
+        let public: [SocketAddr; 1] = ["8.8.8.8:80".parse().unwrap()];
+        assert!(near_station(None, &public));
+        assert!(!near_station(
+            Some(vec![("93.184.216.34".parse().unwrap(), 32)]),
+            &public
+        ));
     }
 
     #[test]

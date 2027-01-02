@@ -229,13 +229,15 @@ pub const MAX_BATCH_BYTES: usize = 512 * 1024;
 
 /// Fields of the `application` settings object that sync. Everything else
 /// (audio device, paths, window, tab bar, secrets) is device-specific.
-pub const SYNCED_SETTING_KEYS: [&str; 27] = [
+pub const SYNCED_SETTING_KEYS: [&str; 29] = [
     // The group's one Liked Songs playlist (its id): see `apply_setting`.
     "favoritesPlaylistId",
     "theme",
     "crossfadeEnabled",
     "crossfadeSeconds",
     "softNextEnabled",
+    "fadeOnPause",
+    "fadePauseSeconds",
     "autoPreview",
     "playRadioOnClick",
     "showProviderCounts",
@@ -6399,7 +6401,7 @@ impl Store {
         if !unchanged {
             for (_, _, track) in &entries {
                 ensure_track(&tx, track)?;
-                promote_track(&tx, &track.id)?;
+                promote_replicated_track(&tx, &track.id)?;
             }
         }
         for (key, listing) in observations {

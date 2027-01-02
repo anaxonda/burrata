@@ -125,6 +125,10 @@ export interface NativePlaybackSnapshot {
   revision: number;
   naturalQueueEnd?: boolean;
   pauseAfterEntryId?: string | null;
+  /** The song is fading out towards a pause. */
+  fading?: boolean;
+  /** False where this device cannot turn its sound down. */
+  canFade?: boolean;
   /** Only needed when browser shuffle plays upcoming entries outside queue row order. */
   pauseAfterUpcomingEntryIds?: string[];
   diagnostics?: {
@@ -428,6 +432,8 @@ export interface Settings {
   softNextEnabled?: boolean;
   softTrackSelectionEnabled?: boolean;
   crossfadeSeconds?: number;
+  fadeOnPause?: boolean;
+  fadePauseSeconds?: number;
   downloadAudioVerificationEnabled?: boolean;
   embedLyricsOnDownload?: boolean;
   downloadLayout?: DownloadLayout;

@@ -441,50 +441,87 @@ pub async fn run_off_workers(
         return call(ctx, name, arguments).await;
     };
     let (ctx, name) = (ctx.clone(), name.to_owned());
-    // Task-locals do not follow a task onto another thread: carry over who is calling (this crate's own
-    // caller, plus any a host registered with `register_task_context`).
-    let principal = crate::dispatch::CALLER.try_with(Clone::clone).ok();
-    let caller = crate::device_sync::CALLER.try_with(Clone::clone).ok();
-    // Preserve even an empty allowlist. Missing scope means unrestricted visibility.
-    let visible = VISIBLE_PLAYLIST_IDS.try_with(Clone::clone).ok();
-    let guest_catalog = GUEST_CATALOG.try_with(|_| ()).is_ok();
-    let guest_caller = burrata_store::storage::guest_search_scope();
-    let shared = VISIBLE_SHARED_PLAYLIST_IDS.try_with(Clone::clone).ok();
-    let guest_playlist_rows = GUEST_PLAYLIST_ROWS.try_with(Clone::clone).ok();
-    let carried: Vec<(&'static TaskContext, Box<dyn std::any::Any + Send>)> = task_contexts()
-        .iter()
-        .filter_map(|c| (c.capture)().map(|v| (*c, v)))
-        .collect();
-    tokio::task::spawn_blocking(move || {
-        let mut work: BoxFuture<'_, Result<Value, CommandError>> = call(&ctx, &name, arguments);
-        if let Some(principal) = principal {
+    // Task-locals do not follow a task onto another thread: carry over who is calling.
+    let marks = CallerMarks::capture();
+    tokio::task::spawn_blocking(move || handle.block_on(marks.scope(call(&ctx, &name, arguments))))
+        .await
+        .map_err(|error| CommandError::failed(format!("The tool stopped unexpectedly: {error}")))?
+}
+
+type Wrapped = (&'static TaskContext, Box<dyn std::any::Any + Send>);
+
+/// Everything that says who is calling. Task-locals stay behind when work moves to another task
+/// or thread, so capture these before the first such move and [`scope`](Self::scope) the work.
+pub struct CallerMarks {
+    principal: Option<crate::dispatch::Principal>,
+    device: Option<crate::device_sync::Caller>,
+    library: Option<burrata_store::storage::GuestScope>,
+    /// Preserve even an empty allowlist. Missing scope means unrestricted visibility.
+    visible: Option<Vec<String>>,
+    shared: Option<Vec<String>>,
+    playlist_rows: Option<std::collections::HashMap<String, GuestPlaylistRows>>,
+    guest_catalog: bool,
+    guest: Option<burrata_store::storage::GuestSearchScope>,
+    non_owner: bool,
+    /// The host's own, added with [`register_task_context`] (the daemon's calling device).
+    host: Vec<Wrapped>,
+}
+
+impl CallerMarks {
+    pub fn capture() -> Self {
+        Self {
+            principal: crate::dispatch::CALLER.try_with(Clone::clone).ok(),
+            device: crate::device_sync::CALLER.try_with(Clone::clone).ok(),
+            library: GUEST_SCOPE.try_with(|scope| *scope).ok(),
+            visible: VISIBLE_PLAYLIST_IDS.try_with(Clone::clone).ok(),
+            shared: VISIBLE_SHARED_PLAYLIST_IDS.try_with(Clone::clone).ok(),
+            playlist_rows: GUEST_PLAYLIST_ROWS.try_with(Clone::clone).ok(),
+            guest_catalog: GUEST_CATALOG.try_with(|_| ()).is_ok(),
+            guest: burrata_store::storage::guest_search_scope(),
+            non_owner: burrata_store::storage::NOT_OWNER.try_with(|_| ()).is_ok(),
+            host: task_contexts()
+                .iter()
+                .filter_map(|c| (c.capture)().map(|v| (*c, v)))
+                .collect(),
+        }
+    }
+
+    pub fn scope<'a>(
+        self,
+        mut work: BoxFuture<'a, Result<Value, CommandError>>,
+    ) -> BoxFuture<'a, Result<Value, CommandError>> {
+        if let Some(principal) = self.principal {
             work = Box::pin(crate::dispatch::CALLER.scope(principal, work));
         }
-        if guest_catalog {
+        if self.guest_catalog {
             work = Box::pin(GUEST_CATALOG.scope((), work));
         }
-        if let Some(guest) = guest_caller {
+        if let Some(guest) = self.guest {
             work = Box::pin(burrata_store::storage::GUEST_CALLER.scope(guest, work));
         }
-        if let Some(ids) = visible {
+        if self.non_owner {
+            work = Box::pin(burrata_store::storage::NOT_OWNER.scope((), work));
+        }
+        if let Some(library) = self.library {
+            work = Box::pin(GUEST_SCOPE.scope(library, work));
+        }
+        if let Some(ids) = self.visible {
             work = Box::pin(VISIBLE_PLAYLIST_IDS.scope(ids, work));
         }
-        if let Some(ids) = shared {
+        if let Some(ids) = self.shared {
             work = Box::pin(VISIBLE_SHARED_PLAYLIST_IDS.scope(ids, work));
         }
-        if let Some(rows) = guest_playlist_rows {
+        if let Some(rows) = self.playlist_rows {
             work = Box::pin(GUEST_PLAYLIST_ROWS.scope(rows, work));
         }
-        for (context, value) in carried {
+        for (context, value) in self.host {
             work = (context.wrap)(value, work);
         }
-        match caller {
-            Some(caller) => handle.block_on(crate::device_sync::CALLER.scope(caller, work)),
-            None => handle.block_on(work),
+        match self.device {
+            Some(device) => Box::pin(crate::device_sync::CALLER.scope(device, work)),
+            None => work,
         }
-    })
-    .await
-    .map_err(|error| CommandError::failed(format!("The tool stopped unexpectedly: {error}")))?
+    }
 }
 
 /// A host's task-local that a handler may read (the daemon's calling device). `capture` reads it on the calling
@@ -534,7 +571,10 @@ fn name_the_tool_over_a_maximum(name: &str, mut error: CommandError) -> CommandE
 /// nulls only where null means something: the edit tools clear a field with
 /// it, and a schema property that lists the `null` type allows it.
 fn without_null_arguments(name: &str, schema: Option<&Value>, mut arguments: Value) -> Value {
-    if library_edit::NAMES.contains(&name) {
+    // The explicit worldwide mode accepts exactly two keys, even if an extra key is null.
+    if library_edit::NAMES.contains(&name)
+        || (name == "search_radio_stations" && arguments.get("browse").is_some())
+    {
         return arguments;
     }
     if let Some(map) = arguments.as_object_mut() {
@@ -633,6 +673,55 @@ pub const APP_SIDE_NAMES: &[&str] = &[
 
 #[cfg(test)]
 mod tests {
+    /// Work moves to other tasks, threads and timers; who asked goes along to each.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn caller_marks_follow_work_wherever_it_moves() {
+        use burrata_store::storage::{GuestSearchScope, GUEST_CALLER, NOT_OWNER};
+        fn seen() -> Value {
+            serde_json::json!([
+                crate::dispatch::may_spend(),
+                burrata_store::storage::is_non_owner_call(),
+                burrata_store::storage::is_guest_call(),
+                super::VISIBLE_PLAYLIST_IDS.try_with(Clone::clone).ok(),
+            ])
+        }
+        let read = || Box::pin(async { Ok(seen()) });
+        let asked = super::VISIBLE_PLAYLIST_IDS.scope(
+            vec![],
+            NOT_OWNER.scope(
+                (),
+                GUEST_CALLER.scope(
+                    GuestSearchScope::default(),
+                    crate::dispatch::CALLER.scope(crate::dispatch::Principal::ReadOnly, async {
+                        (seen(), [(); 4].map(|_| super::CallerMarks::capture()))
+                    }),
+                ),
+            ),
+        );
+        let (here, [task, blocking, thread, timer]) = asked.await;
+        assert_eq!(here, serde_json::json!([false, true, true, []]));
+        let spawned = tokio::spawn(task.scope(read())).await.unwrap().unwrap();
+        let handle = tokio::runtime::Handle::current();
+        let pooled = handle.clone();
+        let blocked = tokio::task::spawn_blocking(move || pooled.block_on(blocking.scope(read())))
+            .await
+            .unwrap()
+            .unwrap();
+        let threaded = std::thread::spawn(move || handle.block_on(thread.scope(read())));
+        let later = tokio::spawn(timer.scope(Box::pin(async {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            Ok(seen())
+        })));
+        for moved in [
+            spawned,
+            blocked,
+            threaded.join().unwrap().unwrap(),
+            later.await.unwrap().unwrap(),
+        ] {
+            assert_eq!(moved, here);
+        }
+    }
+
     use super::*;
     use std::collections::BTreeSet;
 

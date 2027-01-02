@@ -65,6 +65,17 @@ describe("HttpTransport.call", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("preserves the worldwide radio browse opt-in and unwraps located stations", async () => {
+    const station = { id: "rb:550e8400-e29b-41d4-a716-446655440000", location: { latitude: 45, longitude: -72 } };
+    const fetchMock = vi.fn().mockResolvedValue(reply(envelope({ stations: [station], count: 1 })));
+    const http = new HttpTransport({ fetch: fetchMock });
+    expect(await http.call("search_radio_stations", { query: "", browse: true })).toEqual([station]);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      name: "search_radio_stations",
+      arguments: { query: "", browse: true },
+    });
+  });
+
   it("calls every shared-only tool by its own name, arguments unchanged, and reports it supported", async () => {
     const { SHARED_ONLY_TOOLS } = await import("./shared-tools");
     const { supportsOnWeb, toolFor } = await import("./http-commands");
