@@ -6,7 +6,7 @@ use burrata_core::{
 };
 use burrata_store::storage::Store;
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::HashSet;
 
 pub use burrata_core::chart_changes::changes;
 

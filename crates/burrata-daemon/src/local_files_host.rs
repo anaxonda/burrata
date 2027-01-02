@@ -21,13 +21,13 @@ struct Workers {
 }
 
 pub struct DaemonLocalFiles {
-    subsonic: media_server::Service,
+    subsonic: Arc<media_server::Service>,
     diagnostics: Mutex<Vec<String>>,
     workers: Arc<Mutex<Workers>>,
 }
 
 impl DaemonLocalFiles {
-    pub fn new(subsonic: media_server::Service) -> Self {
+    pub fn new(subsonic: Arc<media_server::Service>) -> Self {
         Self {
             subsonic,
             diagnostics: Default::default(),
