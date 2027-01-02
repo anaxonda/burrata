@@ -275,8 +275,18 @@ async fn an_unsaved_directory_listing_is_refused_without_the_mark_too() {
     let mut track = display_track(&public());
     track.provenance = json!({"sourceKind":"radio"});
     let list = store.create_collection("Evening").unwrap();
+    // Every public way into the Library ends in the same check: saving one or many, liking,
+    // shortlisting, editing, and the playlist and collection writers. Albums, charts, playlist
+    // replacement and downloads reach the same function (`promote_track`).
     let keep = || {
         [
+            store.save_track(&track).map(|_| ()),
+            store
+                .save_library_tracks(std::slice::from_ref(&track))
+                .map(|_| ()),
+            store.update_track(&track).map(|_| ()),
+            store.append_playlist_entries(&list.id, std::slice::from_ref(&track)),
+            store.replace_playlist_entries(&list.id, std::slice::from_ref(&track)),
             store.set_favorite(&track, true),
             store.set_disposition(&track, Some("shortlist")),
             store.replace_favorites(std::slice::from_ref(&track), &[]),
@@ -288,6 +298,10 @@ async fn an_unsaved_directory_listing_is_refused_without_the_mark_too() {
     for result in keep() {
         assert_eq!(result.unwrap_err(), "Save the station first.");
     }
+    assert!(
+        store.list_tracks("library", None).unwrap().is_empty(),
+        "nothing was kept"
+    );
     burrata_providers::radio::add_radio_station(public(), &store).unwrap();
     for result in keep() {
         result.unwrap();
