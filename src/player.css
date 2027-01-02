@@ -320,7 +320,6 @@ footer.player .player-heart[aria-pressed="true"] { color:var(--heart); }
   .history-page { padding: 0 10px 10px; }
   .history-filters { margin-inline: -10px; padding-inline: 10px; }
 }
-.compact-track-actions .row-heart[aria-pressed="true"] { color:var(--heart); }
 .row-play.buffering { display:grid;place-items:center;box-sizing:border-box;opacity:1!important;border:0!important;border-radius:50%;padding:0; }
 
 @media (min-width: 900px) and (max-width: 1000px) {
