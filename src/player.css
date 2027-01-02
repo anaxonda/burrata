@@ -286,6 +286,8 @@ footer.player .queue-toggle[aria-pressed="true"] { color:var(--accent); backgrou
 footer.player .player-transport .play-button.buffering { position:relative; isolation:isolate; overflow:hidden; }
 footer.player .player-transport .play-button.fading .play-button-icon { animation:play-button-fading 1s ease-in-out infinite alternate; }
 @keyframes play-button-fading { to { opacity:.25; } }
+/* Animations off: dimmed and still, so the fade can be told from plain playing. */
+html.animations-off footer.player .player-transport .play-button.fading .play-button-icon { opacity:.55; }
 @media(prefers-reduced-motion:reduce) { footer.player .player-transport .play-button.fading .play-button-icon { animation:none; opacity:.55; } }
 footer.player .play-button.has-pause-marker { position: relative; }
 footer.player .play-pause-marker {
