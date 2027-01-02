@@ -6,6 +6,21 @@
 export const IDLE_AFTER_MS = 60_000;
 export const windowIdle = $state({ idle: false });
 
+// What is watched without being touched (Now Playing with its lyrics and visuals) keeps everything moving.
+let unused = false, holds = 0;
+function apply() {
+  const idle = unused && holds === 0;
+  windowIdle.idle = idle;
+  document.documentElement.classList.toggle("window-idle", idle);
+}
+/** Nothing rests while this is held; returns the release. */
+export function keepAwake(): () => void {
+  holds++;
+  apply();
+  let held = true;
+  return () => { if (held) { held = false; holds--; apply(); } };
+}
+
 type FocusSource = (changed: (focused: boolean) => void) => Promise<() => void>;
 
 function nativeFocus(): FocusSource | null {
@@ -23,10 +38,7 @@ export function watchWindowIdle(source: FocusSource | null = nativeFocus()): () 
   let focused = true, stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let unlisten: (() => void) | undefined;
-  const set = (idle: boolean) => {
-    windowIdle.idle = idle;
-    document.documentElement.classList.toggle("window-idle", idle);
-  };
+  const set = (value: boolean) => { unused = value; apply(); };
   // Awake now; without focus, idle again a minute from now.
   const wake = () => {
     clearTimeout(timer);

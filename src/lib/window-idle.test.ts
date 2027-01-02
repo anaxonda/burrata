@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { IDLE_AFTER_MS, watchWindowIdle, windowIdle } from "./window-idle.svelte";
+import { IDLE_AFTER_MS, keepAwake, watchWindowIdle, windowIdle } from "./window-idle.svelte";
 
 const idle = () => [windowIdle.idle, document.documentElement.classList.contains("window-idle")];
 afterEach(() => { vi.useRealTimers(); });
@@ -46,5 +46,21 @@ it("never becomes idle while focused, or without a native window", async () => {
   stop();
   watchWindowIdle(null)();
   vi.advanceTimersByTime(IDLE_AFTER_MS);
+  expect(idle()).toEqual([false, false]);
+});
+
+it("stays awake while something watched is on screen, and rests again when it goes", async () => {
+  const { focus, stop } = await watched();
+  const release = keepAwake();
+  focus(false);
+  vi.advanceTimersByTime(IDLE_AFTER_MS);
+  expect(idle()).toEqual([false, false]);
+  release();
+  release();
+  expect(idle()).toEqual([true, true]);
+  const again = keepAwake();
+  expect(idle()).toEqual([false, false]);
+  again();
+  stop();
   expect(idle()).toEqual([false, false]);
 });
