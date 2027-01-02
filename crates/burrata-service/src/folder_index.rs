@@ -81,6 +81,15 @@ fn running() -> &'static Mutex<(HashSet<String>, HashSet<String>)> {
     RUNNING.get_or_init(Default::default)
 }
 
+/// Whether a folder is being indexed.
+pub fn indexing() -> bool {
+    !running()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .0
+        .is_empty()
+}
+
 /// Claim the folder; false when a pass is already running (it will run once more when it ends).
 fn claim(root_id: &str) -> bool {
     let mut guard = running().lock().unwrap_or_else(|e| e.into_inner());

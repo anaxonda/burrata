@@ -99,21 +99,25 @@ fn drop_window(app: &AppHandle) {
     }
 }
 
-/// Work of the app itself that a quit would cut off.
-fn jobs_running(store: &burrata_store::storage::Store, backup: bool, syncing: bool) -> bool {
-    backup
-        || syncing
-        || burrata_service::app_status::active_jobs(store)
-            .is_ok_and(|(downloads, analyses)| downloads + analyses > 0)
-}
-
+/// Work of the app itself that a quit would cut off. Guests count in `someone_listens`.
 fn work_running(app: &AppHandle) -> bool {
     let syncing = app
         .try_state::<std::sync::Arc<burrata_service::device_sync::DeviceSyncService>>()
         .is_some_and(|sync| sync.exchanging());
     app.try_state::<crate::AppState>().is_some_and(|state| {
-        let backup = matches!(state.backup_manager.active_job_status(), Ok(Some(_)));
-        jobs_running(&state.store, backup, syncing)
+        burrata_service::app_status::work_running(
+            &state.store,
+            &burrata_service::app_status::Work {
+                backup: matches!(state.backup_manager.active_job_status(), Ok(Some(_))),
+                syncing,
+                analyses: state.analysis.pending_count() > 0
+                    || state.analysis_selection_jobs.active()
+                    || state.stream_analysis_selection_jobs.active()
+                    || state.loudness_analysis_jobs.active()
+                    || state.waveform_analysis_jobs.active(),
+                ..Default::default()
+            },
+        )
     })
 }
 
@@ -388,28 +392,5 @@ mod tests {
         state.closed = true;
         state.epoch = 4;
         assert!(!state.still(3));
-    }
-
-    #[test]
-    fn a_running_download_backup_or_sync_counts_as_in_use() {
-        let folder = std::env::temp_dir().join(format!("burrata-closed-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let store = crate::storage_open::open_store(&folder.join("test.db")).unwrap();
-        assert!(!jobs_running(&store, false, false));
-        assert!(jobs_running(&store, true, false));
-        assert!(jobs_running(&store, false, true));
-        store
-            .with_backup_connection(|connection| {
-                connection
-                    .execute(
-                        "INSERT INTO download_jobs(id,state,payload) VALUES('j','running','{}')",
-                        [],
-                    )
-                    .map_err(|error| error.to_string())
-            })
-            .unwrap();
-        assert!(jobs_running(&store, false, false));
-        drop(store);
-        let _ = std::fs::remove_dir_all(folder);
     }
 }

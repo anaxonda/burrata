@@ -458,7 +458,7 @@ impl RunningDaemon {
         self._lock.retire();
     }
 
-    /// Whether anything still wants this daemon: sound, a download, or a request within `quiet`.
+    /// Whether anything still wants this daemon: sound, running work, or a request within `quiet`.
     pub fn in_use(&self, quiet: Duration) -> bool {
         let ctx = &self.service.ctx;
         let playing = ctx.playback.as_ref().is_some_and(|playback| {
@@ -467,17 +467,23 @@ impl RunningDaemon {
                 Some("playing" | "buffering" | "resolving")
             )
         });
-        let downloading = || {
-            ctx.store.list_jobs().map_or(true, |jobs| {
-                jobs.iter().any(|job| {
-                    matches!(
-                        job.state.as_str(),
-                        "queued" | "downloading" | "validating" | "publishing"
-                    )
-                })
-            })
+        let work = || burrata_service::app_status::Work {
+            backup: ctx
+                .backups
+                .as_ref()
+                .is_some_and(|backups| matches!(backups.manager.active_job_status(), Ok(Some(_)))),
+            syncing: ctx
+                .device_sync
+                .as_ref()
+                .is_some_and(|sync| sync.exchanging()),
+            guests: guest_activity::listening(),
+            writing: self.service.writers.receiver_count() > 0,
+            analyses: ctx.analysis.pending_count() > 0
+                || ctx.analysis_jobs.as_ref().is_some_and(|jobs| jobs.active()),
         };
-        playing || quit::requested_within(quiet) || downloading()
+        playing
+            || quit::requested_within(quiet)
+            || burrata_service::app_status::work_running(&ctx.store, &work())
     }
 
     /// Resolve when the server task ends on its own (it only does so after

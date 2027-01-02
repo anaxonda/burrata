@@ -31,6 +31,11 @@ pub struct AnalysisManager {
 }
 
 impl AnalysisManager {
+    /// Tracks queued or being analysed by this process.
+    pub fn pending_count(&self) -> usize {
+        self.pending.lock().map_or(0, |pending| pending.len())
+    }
+
     pub fn new(events: Arc<dyn EventSink>, store: Arc<Store>, host: Arc<dyn AnalysisHost>) -> Self {
         let (sender, mut receiver) = mpsc::unbounded_channel::<AnalysisWorkItem>();
         let pending = Arc::new(Mutex::new(HashSet::new()));

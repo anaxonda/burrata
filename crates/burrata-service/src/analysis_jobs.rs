@@ -18,6 +18,15 @@ pub struct AnalysisJobs {
 }
 
 impl AnalysisJobs {
+    /// Whether any explicit analysis job is still to be done.
+    pub fn active(&self) -> bool {
+        self.loudness.active()
+            || self.waveform.active()
+            || self.selection.active()
+            || self.stream_selection.active()
+            || self.album.active()
+    }
+
     pub fn new() -> Self {
         Self {
             loudness: Arc::default(),
