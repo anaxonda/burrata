@@ -20,6 +20,8 @@
   background: #0e1311;
   font-synthesis: none;
   font-weight: 400;
+  /* Times and counts line up and don't jitter. */
+  font-variant-numeric: tabular-nums;
 }
 * {
   box-sizing: border-box;
@@ -3036,10 +3038,10 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
   --k-tracks: #fbe53a; --k-albums: #86d5f7; --k-artists: #ffb766; --k-playlists: #a2e8a8; --k-liked: #a2e8a8; --k-radio: #ff9f90; --k-history: #fbe53a;
   color-scheme: dark;
 }
-.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.brand, main > header h1, main .page-heading > h1, main .page-heading .station-copy h1) {
-  font-family: var(--interface-font-family, "Roboto Condensed", "Arial Narrow", "Liberation Sans Narrow", "Aptos Narrow", system-ui, "Noto Sans Arabic", "Noto Naskh Arabic", sans-serif);
-  font-weight: 900;
-  letter-spacing: -.025em;
+/* One heading rule: the interface font (or the chosen one), heavier. */
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.brand, h1, h2) {
+  font-weight: 850;
+  letter-spacing: -.015em;
 }
 /* Bottom tabs and sidebar: a black bar lettered in the page's paper, both ways round. */
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.phone-tabs, .mobile-nav, .sidebar, .library-sidebar.library-sidebar) {
@@ -3233,6 +3235,9 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) .notice.error { border: 2px solid var(--text); }
 
 .app-shell[data-interface-font] { font-family: var(--interface-font-family); }
+.app-shell[data-interface-font="easy"] {
+  --interface-font-family: "Atkinson Hyperlegible Next", system-ui, -apple-system, "Segoe UI", "Noto Sans Arabic", "Noto Naskh Arabic", sans-serif;
+}
 .app-shell[data-interface-font="system"] {
   --interface-font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans Arabic", "Noto Naskh Arabic", sans-serif;
 }

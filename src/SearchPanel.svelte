@@ -839,12 +839,14 @@
     : selectedSourceNames[0]);
   function portalSourcePicker(node: HTMLDivElement) {
     const theme = sourceButton && getComputedStyle(sourceButton);
-    for (const property of ["--line", "--surface", "--raised", "--base", "--text", "--muted", "--accent", "--accent-ink",
+    for (const property of ["--line", "--edge", "--preset-corner", "--surface", "--raised", "--base", "--text", "--muted", "--accent", "--accent-ink",
       "--button-min-height", "--button-radius", "--button-fill", "--button-edge", "--button-hover", "--button-down"]) {
       const value = theme?.getPropertyValue(property);
       if (value) node.style.setProperty(property, value);
     }
     if (theme?.colorScheme) node.style.colorScheme = theme.colorScheme;
+    // outside the app shell, so the chosen font is carried over too
+    if (theme) node.style.fontFamily = theme.fontFamily;
     document.body.appendChild(node);
     const dismissOnScroll = (event: Event) => {
       if (!(event.target instanceof Node && node.contains(event.target))) closeSourcePicker();
