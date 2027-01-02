@@ -62,3 +62,16 @@ it("names a chart song as a radio observation of it would", () => {
   expect(track.id).toMatch(/^radio_song:[a-f0-9]{64}$/);
   expect(track.id).toBe(chartSongTrack({ artist: "fixture artist", title: "SONG" }, "AR").id);
 });
+
+it("takes the country from the page when it has one, without a chooser of its own", async () => {
+  const props = $state({ call: vi.fn(), selectedCountries: ["AR"] as string[], state: { ...initialRegionalChart(), countryCode: "CL", result: chart } });
+  app = mount(RegionalSongChart, { target: document.body, props: props as never });
+  await settle();
+  expect(document.body.textContent).not.toContain("Chart country");
+  expect(document.body.textContent).not.toContain("Fixture 3");
+  props.selectedCountries = ["CL"];
+  await settle();
+  document.querySelector<HTMLFormElement>(".song-chart form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  await settle();
+  expect(props.call).toHaveBeenCalledWith("get_regional_song_chart", { countryCode: "CL" });
+});

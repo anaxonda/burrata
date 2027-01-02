@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { getContext, onDestroy, onMount } from "svelte";
+  import { getContext, onDestroy, untrack } from "svelte";
   import InfoPopover from "./InfoPopover.svelte";
   import PageError from "./PageError.svelte";
   import TrackList from "./TrackList.svelte";
@@ -25,11 +25,14 @@
   const readActions = getContext<(() => ChartTrackActions) | undefined>(CHART_TRACK_ACTIONS);
   const actions = $derived(readActions?.() ?? {});
 
-  onMount(() => {
-    if (!hasRegionalChart(chart.countryCode)) {
-      const countryCode = selectedCountries.find(hasRegionalChart) ?? "";
-      if (countryCode !== chart.countryCode) chart = { ...chart, countryCode };
-    }
+  // The page's countries, when it has some, are the choice: it shows the control for them.
+  $effect(() => {
+    const chosen = selectedCountries;
+    untrack(() => {
+      if (!chosen.length || chosen.includes(chart.countryCode) && hasRegionalChart(chart.countryCode)) return;
+      const countryCode = chosen.find(hasRegionalChart) ?? "";
+      if (countryCode !== chart.countryCode) chart = { ...chart, countryCode, result: null, failed: false, evicted: false, visible: CHART_PAGE_SIZE };
+    });
   });
 
   let loading = $state("");
@@ -77,7 +80,9 @@
 
 <div class="song-chart">
   <form onsubmit={event => { event.preventDefault(); void compare(); }}>
-    {#if !externalFilters}
+    {#if selectedCountries.length}
+      {#if !chart.countryCode}<p>Shazam has no chart for this country.</p>{/if}
+    {:else if !externalFilters}
       <label>Chart country
         <select value={chart.countryCode} onchange={event => choose({ country: event.currentTarget.value })}>
           <option value="">Choose a country</option>
