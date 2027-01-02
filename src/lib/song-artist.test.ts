@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { performerChoices, resolveSongArtist, storedArtist } from "./song-artist";
+import { performerChoices, resolveSongArtist, provenArtist, storedArtist } from "./song-artist";
 import type { ArtistRef, ArtistReleasePage, ArtistSearchPage } from "./artist-types";
 import type { Track } from "./types";
 
@@ -83,4 +83,12 @@ it("uses an earlier library identity for a missing name but never to pick among 
   expect(await resolveSongArtist(song, { ...reads, library, search: async () => page([]) }, signal)).toEqual({ artist: second });
   expect(await resolveSongArtist(song, { ...reads, library, releases: async () => releases("Album") }, signal))
     .toMatchObject({ choices: [{ id: "1" }, { id: "2" }] });
+});
+
+it("takes a record's performer only when a recording proves the artist", async () => {
+  const track = { id: "t", provider: "archive78", title: "Night Drive", artist: "The Harbour Band" } as never;
+  const artist = { provider: "musicbrainz" as const, id: "1" };
+  const search = async () => ({ results: [{ artist, name: "The Harbour Band" }] }) as never;
+  expect(await provenArtist(track, { search, recording: async () => null })).toBeNull();
+  expect(await provenArtist(track, { search, recording: async candidates => candidates[0]! })).toEqual(artist);
 });

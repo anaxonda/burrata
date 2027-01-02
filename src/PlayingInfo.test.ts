@@ -1123,3 +1123,11 @@ it("offers beat detection beside the tempo for a song outside playback", async (
   expect(action.closest("dl")?.textContent).toContain("123 BPM");
   expect(action.closest("dd")?.textContent).toContain("No steady beat found");
 });
+
+it("names a 78 rpm record by label, number and side", async () => {
+  const target = render({ id: "archive78:78_a_gbia1a", provider: "archive78", providerId: "78_a_gbia1a",
+    title: "Night Drive", artist: "The Harbour Band", album: "Lantern 12-A",
+    provenance: { record: { side: "A" } } } as unknown as Track);
+  await settle();
+  expect(target.textContent).toContain("Lantern 12-A, side A");
+});
