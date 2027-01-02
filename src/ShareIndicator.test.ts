@@ -475,7 +475,9 @@ describe("Share on network settings", () => {
     }
     expect(target.querySelector("[data-testid=share-status-line]")).toBeNull();
     expect(target.querySelector("input[type=number]")).toBeNull();
-    const options = [...advanced.querySelectorAll("#network-share-port option")].map((o) => o.textContent);
+    advanced.querySelector<HTMLButtonElement>("#network-share-port")!.click();
+    await settle();
+    const options = [...document.querySelectorAll("[data-action] > span")].map((o) => o.firstChild!.textContent);
     expect(options).toEqual(["Automatic (8787)", "8787", "8443", "9443", "8080", "Custom…"]);
   });
 
@@ -513,15 +515,17 @@ describe("Share on network settings", () => {
     };
     const target = render(NetworkShareSettings);
     await settle();
-    const select = target.querySelector<HTMLSelectElement>("#network-share-port")!;
-    select.value = "8443";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-    await settle();
+    const port = target.querySelector<HTMLButtonElement>("#network-share-port")!;
+    const choose = async (value: string) => {
+      port.click();
+      await settle();
+      document.querySelector<HTMLButtonElement>(`[data-action="${value}"]`)!.click();
+      await settle();
+    };
+    await choose("8443");
     expect(calls.find((c) => c.command === "set_network_share")!.args).toEqual({ enabled: true, acknowledged: false, port: 8443 });
-    expect(select.value).toBe("8443");
-    select.value = "custom";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-    await settle();
+    expect(port.getAttribute("aria-label")).toBe("Port: 8443");
+    await choose("custom");
     expect(target.querySelector("input[type=number]")).not.toBeNull();
   });
 

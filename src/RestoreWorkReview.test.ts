@@ -52,7 +52,7 @@ describe("RestoreWorkReview", () => {
     expect(document.body.textContent).not.toContain("whole album");
     expect(document.body.textContent).toContain("does not save audio or change library metadata");
     expect(call).toHaveBeenCalledTimes(1);
-    expect(call).toHaveBeenCalledWith("get_restore_work_policy");
+    expect(call).toHaveBeenCalledWith("get_restore_work_policy", { panel: true });
     expect(onReviewed).toHaveBeenCalledWith(pausedPolicy);
 
     const checkboxes = [...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
@@ -97,7 +97,7 @@ describe("RestoreWorkReview", () => {
     await importBackupSettings("preview", { application: false, preferenceKeys: ["loudness.v1"], frontendPreferenceKeys: [] });
     await settle();
     expect(mocks.call).toHaveBeenNthCalledWith(2, "apply_backup_settings", expect.anything());
-    expect(mocks.call).toHaveBeenNthCalledWith(3, "get_restore_work_policy");
+    expect(mocks.call).toHaveBeenNthCalledWith(3, "get_restore_work_policy", { panel: true });
     expect(stream().checked).toBe(false);
     expect(document.body.textContent).toContain("“Always ahead” lets Burrata download unplayed songs even on mobile data.");
     expect(document.body.textContent).toContain("Mobile data charges may apply.");

@@ -81,7 +81,7 @@
     loading = true;
     error = message;
     try {
-      const fresh = await call<Policy>("get_restore_work_policy");
+      const fresh = await call<Policy>("get_restore_work_policy", { panel: true });
       if (current !== request) return;
       policy = fresh;
       for (const key of Object.keys(resume) as (keyof Resume)[]) resume[key] = false;
