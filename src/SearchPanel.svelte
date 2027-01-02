@@ -88,10 +88,17 @@
 
   const DEFAULT_SOURCES: Source[] = [
     { id: "library", name: "My library" }, { id: "musicbrainz", name: "MusicBrainz" }, { id: "discogs", name: "Discogs" }, { id: "monochrome", name: "Monochrome", kinds: ["track", "artist", "album"] },
-    { id: "deezer", name: "Deezer", kinds: ["track"] }, { id: "itunes", name: "iTunes Search", kinds: ["track"] },
+    { id: "deezer", name: "Deezer", kinds: ["track"] }, { id: "itunes", name: "iTunes Search", kinds: ["track"] }, { id: "archive78", name: "78 rpm records", kinds: ["track"] },
     { id: "youtube", name: "YouTube" }, { id: "youtube-music", name: "YouTube Music", kinds: ["track", "artist", "album"] }, { id: "soundcloud", name: "SoundCloud" }, { id: "soulseek", name: "Soulseek" }, { id: "bandcamp", name: "Bandcamp", kinds: ["track", "artist", "album"] },
   ];
-  const ONLINE_SOURCE_IDS = ["spotify", "musicbrainz", "discogs", "deezer", "itunes", "youtube", "youtube-music", "soundcloud", "soulseek", "monochrome", "bandcamp"];
+  const ONLINE_SOURCE_IDS = ["spotify", "musicbrainz", "discogs", "deezer", "itunes", "youtube", "youtube-music", "soundcloud", "soulseek", "monochrome", "bandcamp", "archive78"];
+  // Old 78 rpm records come after every other source and, in All, as a few rows
+  // that never hold anything up or report a failure there.
+  const RECORDS_SOURCE = "archive78";
+  const RECORDS_IN_ALL = 5;
+  const RECORDS_ALL_DEADLINE_MS = 2500;
+  /** The search whose records All cut short: a last row then opens the source itself. */
+  let recordsCut = $state("");
   const PREF_KEY = "burrata.discovery.search-scope.v2";
   const OLD_PREF_KEY = "burrata.discovery.sources.v1";
   // "Play the rest of the results", on unless turned off; written only when the person flips it.
@@ -719,7 +726,8 @@
     const available = searchMode === "library"
       ? sources.filter(source => source.id === "library" && sourceEnabled(source.id))
       : (sourceChoice === "all" ? enabledOnlineSources : enabledOnlineSources.filter(source => configuredSourceMode(sourceChoice) ? customSourceIds.includes(source.id) : source.id === sourceChoice)).filter(source => sourceSupports(source.id));
-    return [...available].sort((left, right) => Number(left.id === "musicbrainz") - Number(right.id === "musicbrainz"));
+    const place = (id: string) => id === RECORDS_SOURCE ? 2 : Number(id === "musicbrainz");
+    return [...available].sort((left, right) => place(left.id) - place(right.id));
   });
   function activeSourceIds() {
     if (searchMode === "library") return sourceEnabled("library") ? ["library"] : [];
@@ -1045,6 +1053,18 @@
       && activeSources.length === 1 && activeSources[0] === "youtube";
     const uploaded = uploadApplicable && sourceId === "youtube" ? uploadedRequestValue(uploadedFilter) : undefined;
     const policy = { ...(exactVideoUrl ? { exactVideoUrl } : {}), ...(uploaded ? { uploaded } : {}) };
+    if (sourceId === RECORDS_SOURCE && sourceChoice === "all") {
+      const args = { query, sourceIds: [sourceId], kinds: requestedKinds(), cursor: null, limit: RECORDS_IN_ALL };
+      const expired = new AbortController();
+      const asked = searchSource ? searchSource(args) : reads.read<SearchPage>("search_source", args, expired.signal);
+      return withDeadline(asked, RECORDS_ALL_DEADLINE_MS, SOURCE_TIMED_OUT, () => expired.abort()).then(
+        page => {
+          recordsCut = page.nextCursor || (page.results?.length ?? 0) > RECORDS_IN_ALL ? query : "";
+          return { ...page, results: page.results?.slice(0, RECORDS_IN_ALL), nextCursor: null, complete: true, warnings: [] };
+        },
+        () => ({ sourceId, results: [], complete: true }),
+      );
+    }
     if (searchSource) return withDeadline(searchSource({ query, sourceIds: [sourceId], kinds: requestedKinds(), cursor, limit, ...policy }), SOURCE_DEADLINE_MS, SOURCE_TIMED_OUT);
     const args = { query, sourceIds: [sourceId], kinds: requestedKinds(), cursor: cursor ?? null, limit, ...policy };
     // Soulseek creates a separately polled job; its dedicated cancellation command owns that lifecycle.
@@ -1764,7 +1784,9 @@
     const term = nominationName(submitted);
     const artistTerm = artistNameTokens(submitted);
     const exactArtistTerm = artistNameTokens(submitted, canonicalMatchingText);
-    const sourceOrder = new Map(activeSourceIds().map((id, index) => [id, index]));
+    const ordered = activeSourceIds();
+    // A transfer never outranks another source's match of the same relevance.
+    const sourceOrder = new Map(ordered.map((id, index) => [id, id === RECORDS_SOURCE ? ordered.length : index]));
     const sourcePositions = new Map(Object.values(rowsBySource).flatMap(rows =>
       rows.map((row, index) => [identity(row), index] as const)));
     const unranked = Number.MAX_SAFE_INTEGER;
@@ -1888,11 +1910,14 @@
   let holdPlaces = $state(false);
   const sections = $derived.by(() => {
     const places = rowPlaces, hold = holdPlaces;
+    // In All, records stay under the other sources' rows, whichever answered first.
+    const recordsLast = (rows: SearchRow[]) => sourceChoice !== "all" || effectiveSort !== "sourceOrder" ? rows
+      : [...rows.filter(row => row.sourceId !== RECORDS_SOURCE), ...rows.filter(row => row.sourceId === RECORDS_SOURCE)];
     if (mergedMode) return resultSections([{ id: "merged", name: "Merged catalogs", rows: rankedMergedRows }],
       { arrange: rows => rows[0]?.kind === "artist" ? artistGrouping.ordered
-        : keepPlaces(phone ? orderResults(rows, effectiveSort, effectiveDirection) : rows, places, hold, identity) });
+        : recordsLast(keepPlaces(phone ? orderResults(rows, effectiveSort, effectiveDirection) : rows, places, hold, identity)) });
     return resultSections(displayedSources.map(source => ({ ...source, rows: rowsBySource[source.id] ?? [] })),
-      { shown: matchesLoadedResult, field: effectiveSort, direction: effectiveDirection, bySource: groupedBySource, arrange: rows => keepPlaces(rows, places, hold, identity) });
+      { shown: matchesLoadedResult, field: effectiveSort, direction: effectiveDirection, bySource: groupedBySource, arrange: rows => recordsLast(keepPlaces(rows, places, hold, identity)) });
   });
   // Names that more than one shown artist row carries: a phone row then says which is which.
   const namesakes = $derived.by(() => {
@@ -2943,7 +2968,7 @@
                 {#if bandcampAliasUrl(row)}<a href={bandcampAliasUrl(row)} target="_blank" rel="noreferrer">Open Bandcamp source ↗︎</a>{/if}
                 {#if track}
                   {#if onPlaylistTracks && searchSelectionMode}<label class="search-track-select"><input type="checkbox" aria-label={`Select ${track.title} for playlist`} checked={isSearchTrackSelected(row)} onchange={() => toggleSelectedSearchTrack(row)} />Select</label>{/if}
-                  <div class="compact-track"><TrackList queueOnly={guest} showNotes={!guest} {showProviderCounts} showLibraryStatus libraryMembership={searchLibraryMembership} showUpcomingAvailability={searchMode === "online" && row.sourceId === "youtube"} tracks={[track]} videoDescription={row.sourceId === "youtube" && row.kind === "video" ? boundedDescription((row.data as { description?: unknown } | null)?.description) : null} presentation="playlist" fixedRowHeight={searchTrackHeight} position={() => rows.slice(0, _index + 1).filter(item => item.track).length} listLabel={`${providerName} track result`} onPlay={guest || isUndownloadedSoulseek(track, row.sourceId) ? undefined : () => playSearchResult(track, row.sourceId, row)} onDownload={guest || !onDownload ? undefined : item => onDownload?.(playbackRow.track ?? item)} onFavorite={guest ? undefined : onFavorite} onNext={onNext ? (item) => onNext(queueSearchTrack(item, row)) : undefined} onQueue={onQueue ? (item) => onQueue(queueSearchTrack(item, row)) : undefined} onArtist={guest ? undefined : onArtistTrack} onAlbum={onTrackAlbum && !guest ? (item) => onTrackAlbum(item, searchMode === "library" && row.sourceId === "library") : undefined} onContext={onContext && !guest ? (item, event) => openResultActions(item, row, event) : undefined} onInfo={guest ? undefined : () => { expanded = { ...expanded, [identity(row)]: !expanded[identity(row)] }; }} meta={() => phone ? track.provider === "slskd" ? "Download to play" : null : [groupedBySource ? null : providerName, playbackRow.sourceId !== row.sourceId ? `Play from ${sourceName(playbackRow.sourceId)}` : track.provider === "slskd" ? "Download to play" : null, searchMode === "online" ? dateLabel : track.releaseDate].filter(Boolean).join(" · ")} metaTail={() => track.durationSeconds ? `${Math.floor(track.durationSeconds / 60)}:${String(Math.floor(track.durationSeconds % 60)).padStart(2, "0")}` : null} playingTrack={playbackDisplayTrack(playingTrack, playingTrackId, track, alternatives)} bufferingTrack={playbackDisplayTrack(bufferingTrack, bufferingTrackId, track, alternatives)} {playingTrackId} {bufferingTrackId} {paused} /></div>
+                  <div class="compact-track"><TrackList queueOnly={guest} showNotes={!guest} {showProviderCounts} showLibraryStatus libraryMembership={searchLibraryMembership} showUpcomingAvailability={searchMode === "online" && row.sourceId === "youtube"} tracks={[track]} videoDescription={row.sourceId === "youtube" && row.kind === "video" ? boundedDescription((row.data as { description?: unknown } | null)?.description) : null} presentation="playlist" fixedRowHeight={searchTrackHeight} position={() => rows.slice(0, _index + 1).filter(item => item.track).length} listLabel={`${providerName} track result`} onPlay={guest || isUndownloadedSoulseek(track, row.sourceId) ? undefined : () => playSearchResult(track, row.sourceId, row)} onDownload={guest || !onDownload ? undefined : item => onDownload?.(playbackRow.track ?? item)} onFavorite={guest ? undefined : onFavorite} onNext={onNext ? (item) => onNext(queueSearchTrack(item, row)) : undefined} onQueue={onQueue ? (item) => onQueue(queueSearchTrack(item, row)) : undefined} onArtist={guest ? undefined : onArtistTrack} onAlbum={onTrackAlbum && !guest ? (item) => onTrackAlbum(item, searchMode === "library" && row.sourceId === "library") : undefined} onContext={onContext && !guest ? (item, event) => openResultActions(item, row, event) : undefined} onInfo={guest ? undefined : () => { expanded = { ...expanded, [identity(row)]: !expanded[identity(row)] }; }} meta={() => phone ? track.provider === "slskd" ? "Download to play" : null : [groupedBySource ? null : providerName, playbackRow.sourceId !== row.sourceId ? `Play from ${sourceName(playbackRow.sourceId)}` : track.provider === "slskd" ? "Download to play" : null, searchMode === "online" ? dateLabel : track.releaseDate].filter(Boolean).join(" · ")} metaTail={() => track.durationSeconds ? `${Math.floor(track.durationSeconds / 60)}:${String(Math.floor(track.durationSeconds % 60)).padStart(2, "0")}` : phone && track.provider === RECORDS_SOURCE ? [track.album, track.releaseDate].filter(Boolean).join(" · ") : null} playingTrack={playbackDisplayTrack(playingTrack, playingTrackId, track, alternatives)} bufferingTrack={playbackDisplayTrack(bufferingTrack, bufferingTrackId, track, alternatives)} {playingTrackId} {bufferingTrackId} {paused} /></div>
                   {@const cachedChapterState = chapterState(row)}
                   {@const pendingRecordingCredits = row.sourceId === "musicbrainz" ? recordingCredits[track.providerId] : undefined}
                   {#if expanded[identity(row)]}<p class="result-details">{detailLines(track).join(" · ")}</p>
@@ -3055,6 +3080,9 @@
     <div class="search-tail" aria-hidden="true" use:autoPage={automaticSearchPage}></div>
     {#if submitted && sourcesWithMore.length && !(groupedBySource && kind !== "all")}
       <button type="button" class="load-more more-results" disabled={loadingResults || collectingSearch} onclick={() => { for (const { id } of sourcesWithMore) void runSearch(id); }}>Load more results</button>
+    {/if}
+    {#if sourceChoice === "all" && submitted && recordsCut === submitted && (kind === "all" || kind === "tracks") && rowsBySource[RECORDS_SOURCE]?.length}
+      <button type="button" class="load-more more-results" onclick={() => selectSources([RECORDS_SOURCE])}>All 78 rpm records</button>
     {/if}
   </div>
   </div>

@@ -8,7 +8,7 @@ export const ALBUM_LOOKUP_PENDING = Symbol("album lookup pending");
 export type TrackAlbumTarget =
   | { kind: "server" }
   | { kind: "spotify"; albumId: string }
-  | { kind: "catalog"; release: ArtistReleaseRef; artist: ArtistRef }
+  | { kind: "catalog"; release: ArtistReleaseRef; artist?: ArtistRef }
   | { kind: "search"; album: string; artist: string };
 
 export function normalizeArtistLookup(value: string): string {
@@ -177,6 +177,14 @@ export function directCatalogAlbumTarget(track: Track): { release: ArtistRelease
 /** Determine the navigation destination for opening a track's album. Pure move from App.svelte. */
 export function trackAlbumTarget(track: Track): TrackAlbumTarget | null {
   if (chapterOrigin(track)?.album === null) return null;
+  // A 78 rpm record is its own two-sided release, named by either side.
+  if (track.provider === "archive78") return { kind: "catalog", release: {
+    release: { provider: "archive78", id: track.providerId ?? "" }, sourceUrl: track.sourceUrl ?? "",
+    title: track.album?.trim() || track.title, tracks: [],
+    credits: [{ name: track.artist, artist: null, role: "", creditedAs: null, joinPhrase: null, sourceUrl: "" }],
+    label: track.label, catalogNumber: track.catalogNumber, releaseDate: track.releaseDate,
+    year: Number(track.releaseDate) || null, artworkUrls: [],
+  } };
   const provenance = track.provenance && typeof track.provenance === "object"
     ? track.provenance as Record<string, unknown>
     : {};

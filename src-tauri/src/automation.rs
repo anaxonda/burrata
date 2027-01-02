@@ -83,6 +83,7 @@ const SEARCH_UI_SOURCE_IDS: &[&str] = &[
     "soulseek",
     "monochrome",
     "spotify",
+    "archive78",
 ];
 const SEARCH_UI_KINDS: &[&str] = &[
     "all",
