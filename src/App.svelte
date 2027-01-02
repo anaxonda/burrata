@@ -780,7 +780,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { cachedPageTheme, setPageControls, setPageTheme, systemPrefersLight } from "./lib/page-tone";
   import { loadSidebarHidden, saveSidebarHidden, sidebarStorageChange } from "./lib/sidebar-visibility";
   import { loadInterfaceFont, saveInterfaceFont, type InterfaceFont } from "./lib/interface-font";
-  import { coverWash, isMonochromePreset, isRavePreset, loadPrintTheme, pageKind, sectionKind, palettePrefersLight, ravePaperColor, ravePaperFor, savePrintTheme, type PrintTheme } from "./lib/print-theme";
+  import { APPEARANCE_PRESETS, coverWash, isMonochromePreset, isRavePreset, loadPrintTheme, pageKind, sectionKind, palettePrefersLight, ravePaperColor, ravePaperFor, savePrintTheme, type PrintTheme } from "./lib/print-theme";
   import { highResArtworkSources } from "./lib/artwork-url";
   import { createWaveformDemand } from "./lib/waveform-demand";
   import { coverTintKey, loadCoverTintMode, parseCoverTintMode, type CoverTintMode } from "./lib/cover-tint";
@@ -4435,13 +4435,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let ytUpdateBusy = $state(false);
   let ytUpdateProgress = $state<YoutubeUpdateProgress | null>(null);
   const settingsSummaries = $derived.by((): Partial<Record<SettingsCategory, string>> => {
+    // A preset or print look replaces the plain Dark or Light choice.
+    const themeName = printTheme.enabled ? "print" : APPEARANCE_PRESETS.find(preset => preset.value === printTheme.preset)?.label ?? settings.theme ?? "system";
     if (!hostTools) return {
-      general: `Theme ${settings.theme ?? "system"}`,
+      general: `Theme ${themeName}`,
       playback: [page.lyrics && "Lyrics", beatsAllowed && "Beats"].filter(Boolean).join(", "),
     };
     const on = (value: boolean | undefined, name: string) => `${name} ${value ? "on" : "off"}`;
     return {
-      general: `Theme ${settings.theme ?? "system"}`,
+      general: `Theme ${themeName}`,
       playback: [on(settings.crossfadeEnabled, "Crossfade"), `matching ${settings.matchingLevel === "flexible" ? "flexible" : "strict"}`].join(", "),
       library: settings.playlistMirroringEnabled ? "Playlist files kept in sync" : "Liked Songs, playlists, backup",
       // A server leaves host paths out of a remote device's settings: absent is not the same as unset.

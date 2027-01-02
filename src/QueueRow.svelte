@@ -95,6 +95,8 @@
   .track-copy strong,.track-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .track-copy strong { display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;white-space:normal;overflow-wrap:anywhere;line-height:1.35;color:var(--text);font-size:12px;font-weight:590; }
   .track-select.current .track-copy strong { color: var(--accent); }
+  /* Rows with a cover have no playing glyph of their own; colour alone must not say which song is playing. */
+  .track-select.current:not(:has(.track-index)) .track-copy strong::before { content: "♫ "; }
   .track-copy small { color: var(--muted); font-size: 10px; }
   .track-copy .party-added-by { display:block; color:var(--party-ink, var(--party)); font-size:.75em; }
   .queue-row { display: flex; align-items: center; gap: 0.6rem; min-height: 56px; padding: 6px 4px; box-sizing: border-box; border-radius: var(--preset-corner, 8px); }

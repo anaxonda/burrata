@@ -421,6 +421,8 @@
   /* --- Join: a corner chip on narrow screens, expanding on tap; always below the header row --- */
   .pl-join.chip { top: calc(max(1.6vmin, var(--sai-top)) + 52px); right: max(2.4vw, var(--sai-right)); transform: none; display: grid; justify-items: end; gap: .5rem; width: auto; max-width: 80vw; padding: 0; color: inherit; /* not the ink of the app's own .chip */ }
   .pl-chip { min-height: 36px; padding: 0 12px; border-radius: var(--preset-corner, 999px); border: 1px solid rgba(255,255,255,.28); background: rgba(10,10,16,.6); color: #fff; font: inherit; font-size: 12.5px; text-shadow: none; backdrop-filter: blur(6px); cursor: pointer; }
+  /* Over a light theme's paper the buttons are the theme's own, not dark glass. */
+  :global(.app-shell.light) .pl:not(.standalone) :is(.pl-chip, .pl-btn) { background: var(--surface); color: var(--text); border-color: var(--line); backdrop-filter: none; }
   .pl-join.chip.open { grid-template-columns: auto; padding: 10px; border-radius: var(--preset-corner, 14px); background: rgba(10,10,16,.78); backdrop-filter: blur(8px); text-align: left; justify-items: stretch; }
   .pl-join.chip.open .pl-qr { width: clamp(6rem, 30vw, 9rem); justify-self: center; }
   .pl[data-phone-landscape="true"] .pl-next { top: 50%; bottom: auto; transform: translateY(-50%); }
