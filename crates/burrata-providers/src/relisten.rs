@@ -1,5 +1,6 @@
 //! Read-only Relisten catalog metadata. No access to the library or player.
 mod cache;
+pub mod download;
 pub mod playback;
 #[cfg(test)]
 mod tests;

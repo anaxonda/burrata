@@ -44,6 +44,7 @@ impl MonochromeResourceRegistrar for NativeRelayRegistrar {
             headers: vec![],
             decoder_hint: None,
             cenc: Some(EncryptedMp4Audio::with_registered_lease(key, lease)),
+            transport: Default::default(),
         })
     }
 }

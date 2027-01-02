@@ -77,6 +77,7 @@ async fn live_three_public_ids_existing_decoder_pcm() {
                 }),
 
                 cenc: None,
+                transport: Default::default(),
             };
             let before_decode_ms = started.elapsed().as_secs_f64() * 1000.0;
             let pcm = burrata_engine::native_output::direct_pcm_experiment::collect_until(

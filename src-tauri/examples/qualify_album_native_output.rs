@@ -104,6 +104,7 @@ fn local_source(path: &Path, ffmpeg: &Path) -> AudioSource {
         headers: Vec::new(),
         decoder_hint: None,
         cenc: None,
+        transport: Default::default(),
     }
 }
 
