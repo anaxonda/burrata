@@ -2,10 +2,9 @@
 //! [`burrata_daemon::app_share`], and its commands.
 use burrata_daemon::{
     app_share::{AppShare, ShareHost},
-    events::EventBus,
     web::UiAssets,
 };
-use burrata_service::ServiceCtx;
+use burrata_service::{events::EventBus, ServiceCtx};
 use serde_json::Value;
 use std::{
     path::PathBuf,

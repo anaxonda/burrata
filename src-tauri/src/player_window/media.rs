@@ -97,7 +97,28 @@ pub(crate) fn attach(daemon: &burrata_daemon::RunningDaemon) -> Box<dyn Any> {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+/// On Windows the player holds the controls only after the last window has gone and music was
+/// meant to go on; a window takes them back by coming.
+#[cfg(target_os = "windows")]
+pub(crate) fn attach(daemon: &burrata_daemon::RunningDaemon) -> Box<dyn Any> {
+    let (Some(engine), Some(left_playing)) = (
+        daemon.service.ctx.playback.clone(),
+        daemon.window_left_playing(),
+    ) else {
+        return Box::new(());
+    };
+    let runtime = tokio::runtime::Handle::current();
+    match crate::system_media::hold_while(engine, left_playing, runtime) {
+        Ok(controls) => Box::new(controls),
+        Err(error) => {
+            log::warn!("System media controls unavailable: {error}");
+            Box::new(())
+        }
+    }
+}
+
+/// macOS: the window holds them; a player without one has none yet.
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 pub(crate) fn attach(_daemon: &burrata_daemon::RunningDaemon) -> Box<dyn Any> {
     Box::new(())
 }
