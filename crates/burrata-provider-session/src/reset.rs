@@ -3,6 +3,9 @@
 use crate::PersistedSession;
 use std::{fs, path::Path};
 
+/// What a player's own entries start with, in its own credential store.
+pub const PLAYER_NAMESPACE: &str = "provider-session/";
+
 /// The keyring service of the sign-ins the app keeps for Spotify and YouTube.
 pub const KEYRING_SERVICE: &str = "org.burrata.discovery.provider-session";
 
@@ -15,8 +18,25 @@ pub fn reset_profile_credentials(
     old_profile: &Path,
     delete: &dyn Fn(&str, &str) -> bool,
 ) -> Option<String> {
-    let file = old_profile.join("managed-provider-session/session.json");
-    let metadata = match fs::symlink_metadata(&file) {
+    forget(
+        &old_profile.join("managed-provider-session/session.json"),
+        &|name| delete(KEYRING_SERVICE, name),
+    )
+}
+
+/// The same for the sign-ins a player kept itself (`provider-session.json`). `delete(name)`
+/// removes one entry of the player's credential store.
+pub fn reset_player_credentials(
+    old_profile: &Path,
+    delete: &dyn Fn(&str) -> bool,
+) -> Option<String> {
+    forget(&old_profile.join("provider-session.json"), &|name| {
+        delete(&format!("{PLAYER_NAMESPACE}{name}"))
+    })
+}
+
+fn forget(file: &Path, delete: &dyn Fn(&str) -> bool) -> Option<String> {
+    let metadata = match fs::symlink_metadata(file) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
         Err(_) => return Some(UNKNOWN.into()),
@@ -24,7 +44,7 @@ pub fn reset_profile_credentials(
     if !metadata.is_file() || metadata.len() > 64 * 1024 {
         return Some(UNKNOWN.into());
     }
-    let session = fs::read(&file)
+    let session = fs::read(file)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<PersistedSession>(&bytes).ok())
         .filter(|session| {
@@ -41,16 +61,12 @@ pub fn reset_profile_credentials(
         .iter()
         .map(|provider| format!("{provider}:{}", session.session_id))
         .collect();
-    names.extend(
-        session
-            .accounts
-            .get("spotify")
-            .map(|account| format!("spotify:{}", account.account_id)),
-    );
-    let failed = names
-        .iter()
-        .filter(|name| !delete(KEYRING_SERVICE, name))
-        .count();
+    names.extend(session.accounts.iter().filter_map(|(provider, account)| {
+        ["spotify", "youtube"]
+            .contains(&provider.as_str())
+            .then(|| format!("{provider}:{}", account.account_id))
+    }));
+    let failed = names.iter().filter(|name| !delete(name)).count();
     (failed > 0).then(|| KEPT.into())
 }
 

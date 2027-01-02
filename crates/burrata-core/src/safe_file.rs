@@ -73,6 +73,57 @@ pub fn open_log(path: &Path) -> io::Result<File> {
     open(OpenOptions::new().append(true).create(true), path)
 }
 
+/// An existing plain file, for reading.
+pub fn open_read(path: &Path) -> io::Result<File> {
+    open(OpenOptions::new().read(true), path)
+}
+
+/// The contents of a plain file of at most `limit` bytes, never through a link.
+pub fn read_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    read_from(&open_read(path)?, limit)
+}
+
+fn read_from(file: &File, limit: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "file too large"));
+    }
+    Ok(bytes)
+}
+
+/// A journal of destructive work, `None` when there is none: a plain file with one name,
+/// of this user, that nobody else can write. On Windows the owner is checked; the access
+/// list, usually inherited from the folder, is not.
+pub fn read_own(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+        Ok(_) => {}
+    }
+    let file = open_read(path)?;
+    if !sole_name(&file) {
+        return Err(refused(path, "has a second name"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let data = file.metadata()?;
+        // SAFETY: geteuid takes nothing and cannot fail.
+        if data.uid() != unsafe { libc::geteuid() } {
+            return Err(refused(path, "belongs to another user"));
+        }
+        if data.mode() & 0o022 != 0 {
+            return Err(refused(path, "can be changed by other users"));
+        }
+    }
+    #[cfg(windows)]
+    if !windows::owned(&file)? {
+        return Err(refused(path, "belongs to another user"));
+    }
+    read_from(&file, limit).map(Some)
+}
+
 /// Whether the file has no second name, so that emptying it empties nothing else.
 pub fn sole_name(file: &File) -> bool {
     #[cfg(unix)]
@@ -80,7 +131,11 @@ pub fn sole_name(file: &File) -> bool {
         use std::os::unix::fs::MetadataExt;
         file.metadata().is_ok_and(|data| data.nlink() == 1)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        windows::links(file).is_ok_and(|links| links == 1)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = file;
         true
@@ -134,11 +189,7 @@ pub fn check_private(file: &File, path: &Path) -> io::Result<()> {
 /// token is a lasting one and is never sent.
 pub fn read_record(path: &Path) -> io::Result<serde_json::Value> {
     let file = open(OpenOptions::new().read(true), path)?;
-    let mut bytes = Vec::new();
-    (&file).take(RECORD_LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > RECORD_LIMIT {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
+    let bytes = read_from(&file, RECORD_LIMIT)?;
     let record: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "not a discovery record"))?;
     let current = record["pid"].as_u64().is_some_and(|pid| pid > 0)
@@ -160,12 +211,74 @@ mod windows {
         Foundation::{CloseHandle, LocalFree, ERROR_SUCCESS, HANDLE},
         Security::{
             Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
-            EqualSid, GetAce, GetTokenInformation, TokenUser, ACCESS_ALLOWED_ACE, ACL,
+            EqualSid, GetAce, GetTokenInformation, TokenOwner, TokenUser, ACCESS_ALLOWED_ACE, ACL,
             DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-            TOKEN_QUERY, TOKEN_USER,
+            TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER,
         },
+        Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION},
         System::Threading::{GetCurrentProcess, OpenProcessToken},
     };
+
+    pub(super) fn links(file: &File) -> io::Result<u32> {
+        // SAFETY: the structure is plain data the call fills for this open handle.
+        unsafe {
+            let mut facts: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+            if GetFileInformationByHandle(file.as_raw_handle(), &mut facts) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(facts.nNumberOfLinks)
+        }
+    }
+
+    /// Owned by the current user, or by what this user's new files belong to.
+    pub(super) fn owned(file: &File) -> io::Result<bool> {
+        // SAFETY: as in `owned_and_private`; the buffers are aligned and large enough.
+        unsafe {
+            let mut token: HANDLE = ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut user = [0u64; 32];
+            let mut default = [0u64; 32];
+            let size = std::mem::size_of_val(&user) as u32;
+            let mut used = 0;
+            let read =
+                GetTokenInformation(token, TokenUser, user.as_mut_ptr().cast(), size, &mut used)
+                    != 0
+                    && GetTokenInformation(
+                        token,
+                        TokenOwner,
+                        default.as_mut_ptr().cast(),
+                        size,
+                        &mut used,
+                    ) != 0;
+            let failed = (!read).then(io::Error::last_os_error);
+            CloseHandle(token);
+            if let Some(error) = failed {
+                return Err(error);
+            }
+            let mut owner: PSID = ptr::null_mut();
+            let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+            let status = GetSecurityInfo(
+                file.as_raw_handle(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                &mut owner,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut descriptor,
+            );
+            if status != ERROR_SUCCESS {
+                return Err(io::Error::from_raw_os_error(status as i32));
+            }
+            let own = !owner.is_null()
+                && (EqualSid(owner, (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid) != 0
+                    || EqualSid(owner, (*default.as_ptr().cast::<TOKEN_OWNER>()).Owner) != 0);
+            LocalFree(descriptor);
+            Ok(own)
+        }
+    }
 
     /// Owned by the current user, with an access list of exactly one entry: that user.
     pub(super) fn owned_and_private(file: &File) -> io::Result<bool> {
@@ -254,6 +367,20 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&link).unwrap(), "marker");
         std::fs::hard_link(&other, dir.path().join("second")).unwrap();
         assert!(!sole_name(&open_log(&other).unwrap()));
+    }
+
+    #[test]
+    fn a_journal_counts_only_when_nobody_else_can_have_written_it() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read_own(&dir.path().join("none"), 64).unwrap().is_none());
+        let path = record(dir.path(), "{}", 0o644);
+        assert_eq!(read_own(&path, 64).unwrap().unwrap(), b"{}");
+        assert!(read_own(&record(dir.path(), "{}", 0o660), 64).is_err());
+        let path = record(dir.path(), "{}", 0o600);
+        symlink(&path, dir.path().join("link")).unwrap();
+        assert!(read_own(&dir.path().join("link"), 64).is_err());
+        std::fs::hard_link(&path, dir.path().join("second")).unwrap();
+        assert!(read_own(&path, 64).is_err());
     }
 
     #[test]

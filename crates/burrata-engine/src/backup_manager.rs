@@ -3027,6 +3027,38 @@ fn atomic_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     crate::backup_archive::sync_directory(parent).map_err(|e| e.to_string())
 }
 
+/// The journal of a restore: it moves databases, so only one that this user alone can have
+/// written counts.
+fn read_pending(path: &Path) -> Result<Option<PendingRestoreWire>, String> {
+    burrata_core::safe_file::read_own(path, 64 * 1024)
+        .map_err(|error| format!("Cannot read the restore journal: {error}"))?
+        .map(|raw| serde_json::from_slice(&raw).map_err(|error| error.to_string()))
+        .transpose()
+}
+
+/// A plain file, not a link to one.
+fn is_plain_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|found| found.is_file())
+}
+
+/// Before a live database is touched: everything the rollback will copy from is there
+/// and sound.
+fn check_recovery_pair(pending: &PendingRestoreWire) -> Result<(), String> {
+    let recovery = PathBuf::from(&pending.recovery_directory);
+    if !is_plain_file(Path::new(&pending.recovery_archive)) {
+        return Err("Pre-restore recovery archive is missing".into());
+    }
+    for (db, existed) in [
+        ("burrata.sqlite", pending.had_library),
+        ("playback-history.sqlite", pending.had_history),
+    ] {
+        if existed && !is_plain_file(&recovery.join(db)) {
+            return Err(format!("Recovery database {db} is missing"));
+        }
+    }
+    validate_available_pair(&recovery)
+}
+
 /// Apply a staged, trusted reconstruction before any Store or history
 /// connection is opened. A crash during the DB-pair swap is rolled back from
 /// the same-directory recovery files.
@@ -3040,12 +3072,9 @@ pub fn apply_pending_restore_with_staging(
     staging: &BackupStaging,
 ) -> Result<bool, String> {
     let journal_path = data_dir.join(PENDING_RESTORE_FILE);
-    if !journal_path.exists() {
+    let Some(mut pending) = read_pending(&journal_path)? else {
         return Ok(false);
-    }
-    let mut pending: PendingRestoreWire =
-        serde_json::from_reader(File::open(&journal_path).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+    };
     let transaction_id =
         Uuid::parse_str(&pending.transaction_id).map_err(|_| "Pending restore ID is invalid")?;
     Uuid::parse_str(&pending.snapshot_id).map_err(|_| "Pending backup ID is invalid")?;
@@ -3086,6 +3115,11 @@ pub fn apply_pending_restore_with_staging(
                 return Err("Pre-restore recovery archive identity is invalid".into());
             }
             drop(verified_recovery);
+            for name in ["burrata.sqlite", "playback-history.sqlite"] {
+                if !is_plain_file(&expected_stage.join(name)) {
+                    return Err(format!("Staged restore file {name} is missing"));
+                }
+            }
             prepare_recovery_pair(data_dir, &pending)
                 .map_err(|error| format!("Cannot prepare the restore recovery pair: {error}"))?;
             pending.phase = "swapping".into();
@@ -3098,6 +3132,7 @@ pub fn apply_pending_restore_with_staging(
             Ok(true)
         }
         "swapping" => {
+            check_recovery_pair(&pending)?;
             rollback_pair(data_dir, &pending)?;
             // Keep a durable terminal phase until both databases have opened.
             // Deleting the journal here orphaned the staged/recovery copies;
@@ -3121,12 +3156,9 @@ pub fn apply_pending_restore_with_staging(
 /// Call after Store and PlaybackHistory have both opened successfully.
 pub fn finalize_pending_restore(data_dir: &Path) -> Result<(), String> {
     let journal_path = data_dir.join(PENDING_RESTORE_FILE);
-    if !journal_path.exists() {
+    let Some(pending) = read_pending(&journal_path)? else {
         return Ok(());
-    }
-    let pending: PendingRestoreWire =
-        serde_json::from_reader(File::open(&journal_path).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+    };
     if !matches!(pending.phase.as_str(), "committed" | "rolled_back") {
         return Err("Restore journal is not ready for cleanup".into());
     }
@@ -3225,32 +3257,50 @@ fn rollback_pair(data_dir: &Path, pending: &PendingRestoreWire) -> Result<(), St
         ("burrata.sqlite", pending.had_library),
         ("playback-history.sqlite", pending.had_history),
     ] {
-        if existed && !recovery.join(db).is_file() {
+        // The side files go first: they must never meet the other database.
+        for suffix in ["-wal", "-shm"] {
+            remove_if_there(&data_dir.join(format!("{db}{suffix}")))?;
+        }
+        if !existed {
+            remove_if_there(&data_dir.join(db))?;
+            continue;
+        }
+        if !recovery.join(db).is_file() {
             return Err(format!("Recovery database {db} is missing"));
         }
         for suffix in ["", "-wal", "-shm"] {
             let name = format!("{db}{suffix}");
-            let target = data_dir.join(&name);
-            let backup = recovery.join(&name);
-            match fs::remove_file(&target) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.to_string()),
-            }
-            if existed && backup.is_file() {
-                fs::copy(&backup, &target).map_err(|e| e.to_string())?;
-                // Match prepare_recovery_pair: FlushFileBuffers needs a
-                // write-capable handle on Windows, without truncating data.
-                OpenOptions::new()
-                    .write(true)
-                    .open(&target)
-                    .and_then(|file| file.sync_all())
-                    .map_err(|e| e.to_string())?;
+            if recovery.join(&name).is_file() {
+                copy_into_place(&recovery.join(&name), &data_dir.join(&name))?;
             }
         }
     }
     sync_directory(data_dir).map_err(|e| e.to_string())?;
     validate_available_pair(data_dir)
+}
+
+fn remove_if_there(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+        _ => Ok(()),
+    }
+}
+
+/// A crash leaves the target as it was or complete, never half written.
+fn copy_into_place(source: &Path, target: &Path) -> Result<(), String> {
+    let mut name = target.file_name().unwrap_or_default().to_owned();
+    name.push(".restoring");
+    let temp = target.with_file_name(name);
+    remove_if_there(&temp)?;
+    fs::copy(source, &temp).map_err(|e| e.to_string())?;
+    // Match prepare_recovery_pair: FlushFileBuffers needs a write-capable handle on
+    // Windows, without truncating data.
+    OpenOptions::new()
+        .write(true)
+        .open(&temp)
+        .and_then(|file| file.sync_all())
+        .map_err(|e| e.to_string())?;
+    fs::rename(&temp, target).map_err(|e| e.to_string())
 }
 
 fn validate_available_pair(data_dir: &Path) -> Result<(), String> {
@@ -5624,7 +5674,15 @@ mod tests {
     fn a_restore_interrupted_at_any_step_ends_old_or_new_never_mixed() {
         const LIVE: [&str; 2] = ["burrata.sqlite", "playback-history.sqlite"];
         // While swapping, each live database is the old one, gone, or the new one.
-        let states = [None, Some("old"), Some("new")];
+        // Or part of a file: nothing, half a database, something else.
+        let states = [
+            None,
+            Some("old"),
+            Some("new"),
+            Some("empty"),
+            Some("half"),
+            Some("garbage"),
+        ];
         let mut cases = Vec::new();
         for library in states {
             for history in states {
@@ -5639,8 +5697,17 @@ mod tests {
             let data = tempfile::tempdir().unwrap();
             let pending = write_pending(data.path(), Uuid::new_v4(), phase);
             for (name, state) in LIVE.iter().zip(live) {
-                if let Some(value) = state {
-                    write_db(data.path(), name, value);
+                let live = data.path().join(name);
+                match state {
+                    Some("empty") => fs::write(live, b"").unwrap(),
+                    Some("garbage") => fs::write(live, [7u8; 4096]).unwrap(),
+                    Some("half") => {
+                        write_db(data.path(), name, "old");
+                        let whole = fs::read(&live).unwrap();
+                        fs::write(live, &whole[..whole.len() / 2]).unwrap();
+                    }
+                    Some(value) => write_db(data.path(), name, value),
+                    None => {}
                 }
                 let stage = Path::new(&pending.stage_directory);
                 let recovery = Path::new(&pending.recovery_directory);

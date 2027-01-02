@@ -3,7 +3,7 @@
 //! Credentials reuse the connector credential store the host already built (the Keystore-keyed
 //! encrypted file on Android, the keyring or encrypted file on a server), so there is one
 //! place secrets live. Non-secret session state is a small JSON file.
-use burrata_provider_session::reset::KEYRING_SERVICE;
+use burrata_provider_session::reset::{KEYRING_SERVICE, PLAYER_NAMESPACE};
 use burrata_provider_session::traits::{
     CredentialKey, CredentialStore, SessionStateStore, StoreError,
 };
@@ -16,8 +16,6 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-
-const NAMESPACE: &str = "provider-session/";
 
 pub struct ConnectorBackedCredentials {
     inner: Arc<dyn ConnectorCredentials>,
@@ -45,7 +43,7 @@ impl ConnectorBackedCredentials {
     pub fn new(inner: Arc<dyn ConnectorCredentials>, kind: &'static str) -> Self {
         Self {
             inner,
-            namespace: NAMESPACE,
+            namespace: PLAYER_NAMESPACE,
             kind,
         }
     }

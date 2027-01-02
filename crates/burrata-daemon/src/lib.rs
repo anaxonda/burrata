@@ -615,7 +615,7 @@ fn select_credential_store(
 }
 
 /// Open everything and start serving. Must run inside a Tokio runtime.
-pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
+pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
     let networked = !config.listen.ip().is_loopback();
     if networked && !config.allow_network {
         return Err(format!(
@@ -626,9 +626,13 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     config.chain.validate()?;
     burrata_service::handlers::register_task_context(&party::CALLER_CONTEXT);
     stream::set_direct_youtube_streams(config.direct_youtube_streams);
+    // One spelling of the path for everything, as the app uses: aliases and relative paths
+    // would name other journals and other per-library credentials.
+    std::fs::create_dir_all(&config.data_dir)
+        .map_err(|error| format!("cannot create {}: {error}", config.data_dir.display()))?;
+    config.data_dir = std::fs::canonicalize(&config.data_dir)
+        .map_err(|error| format!("cannot resolve {}: {error}", config.data_dir.display()))?;
     let data_dir = config.data_dir.clone();
-    std::fs::create_dir_all(&data_dir)
-        .map_err(|error| format!("cannot create {}: {error}", data_dir.display()))?;
     // The desktop app's library is opened only when nothing is left for the app to do first.
     // Asked before the lock, so that a refused start leaves no file behind.
     let app_version = version::server_info().app_version;
@@ -991,6 +995,14 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             warnings.extend(burrata_provider_session::reset::reset_profile_credentials(
                 &quarantine,
                 &burrata_providers::connections::delete_os_entry,
+            ));
+        }
+        // Sign-ins a player kept itself: switched off with the moved file, and removed unless
+        // a copied app profile shares their names with the original.
+        if !app_keyring || default_profile {
+            warnings.extend(burrata_provider_session::reset::reset_player_credentials(
+                &quarantine,
+                &|name| credentials.delete(name).is_ok(),
             ));
         }
         if desktop {

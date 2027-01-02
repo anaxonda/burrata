@@ -6696,11 +6696,7 @@ impl AutomationService {
             None => None,
         };
         let ui_control = self.ui_control_enabled();
-        let tools = tool_definitions()
-            .iter()
-            .filter(|tool| ui_control || !tool["name"].as_str().is_some_and(drives_ui))
-            .map(|tool| json!({"name":tool["name"],"scope":tool["scope"]}))
-            .collect::<Vec<_>>();
+        let tools = capability_tools(ui_control);
         Ok(
             json!({"contractVersion":1,"schemaVersion":1,"playbackPublisherProtocol":PLAYBACK_PUBLISHER_PROTOCOL,
             "tools":tools, "guidance":CAPABILITIES_GUIDANCE,
@@ -7580,6 +7576,18 @@ fn drives_ui(name: &str) -> bool {
 
 /// Every automation tool as `/automation/tools` publishes it, in registry
 /// order. The metadata lives in `burrata-service` (`data/commands.json`).
+/// What `get_capabilities` lists: no tool that is the window's alone.
+fn capability_tools(ui_control: bool) -> Vec<Value> {
+    tool_definitions()
+        .iter()
+        .filter(|tool| {
+            let name = tool["name"].as_str().unwrap_or_default();
+            (ui_control || !drives_ui(name)) && !burrata_service::handlers::window_only(name)
+        })
+        .map(|tool| json!({"name":tool["name"],"scope":tool["scope"]}))
+        .collect()
+}
+
 fn tool_definitions() -> Vec<Value> {
     burrata_service::catalog::registry()
         .list()
@@ -7591,6 +7599,14 @@ fn tool_definitions() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capabilities_leave_out_the_windows_own_tools() {
+        for tool in capability_tools(true) {
+            let name = tool["name"].as_str().unwrap();
+            assert!(!burrata_service::handlers::window_only(name), "{name}");
+        }
+    }
 
     #[test]
     fn ui_driving_tools_are_identified_from_registry_effects() {

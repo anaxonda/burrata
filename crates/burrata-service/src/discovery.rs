@@ -48,7 +48,7 @@ pub fn read_window(data_dir: &Path) -> Option<(String, LocalCredential)> {
 
 /// The non-empty token stored in `data_dir/name`, if any.
 pub fn read_token(data_dir: &Path, name: &str) -> Option<String> {
-    std::fs::read(data_dir.join(name))
+    burrata_core::safe_file::read_bounded(&data_dir.join(name), 16 * 1024)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<DiscoveryFile>(&bytes).ok())
         .map(|file| file.token)
