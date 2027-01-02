@@ -257,9 +257,10 @@ fn a_commit_during_a_list_rebuild_neither_fails_it_nor_is_forgotten() {
     let during = title.clone();
     super::library::between_read_and_write(move || during("During"));
     store.refresh_library_entities_if_dirty().unwrap();
-    assert!(
-        store.library_entities_dirty().unwrap(),
-        "the later commit is still to be shown"
+    assert_eq!(
+        store.library_entities_change().unwrap(),
+        1,
+        "the later change is the user's and is still to be shown"
     );
     store.refresh_library_entities_if_dirty().unwrap();
     assert!(!store.library_entities_dirty().unwrap());
@@ -291,4 +292,54 @@ fn enrichment_marks_the_lists_apart_from_the_users_own_changes() {
         .apply_playlist_enrichment("manual:song-00001", &found, &source)
         .unwrap();
     assert_eq!(store.library_entities_change().unwrap(), 1);
+}
+
+#[test]
+fn a_rebuild_that_read_the_users_change_no_longer_counts_it_as_waiting() {
+    let (directory, store) = library(20);
+    let path = directory.path().join("library.sqlite");
+    let enrichment = Store::open_for_test(&path).unwrap();
+    store.refresh_library_entities_if_dirty().unwrap();
+    let users_change = || {
+        store
+            .lock_connection()
+            .unwrap()
+            .execute("UPDATE library_entity_state SET dirty=1", [])
+            .unwrap();
+    };
+
+    // Enrichment commits while the user's change is being built: what is left
+    // is enrichment's own, and may wait.
+    users_change();
+    super::library::between_read_and_write(move || {
+        let found = burrata_core::playlist_enrichment::EnrichmentFields {
+            album: Some("Found album".into()),
+            ..Default::default()
+        };
+        let filled = enrichment
+            .apply_playlist_enrichment(
+                "manual:song-00001",
+                &found,
+                &serde_json::json!({"source": "test"}),
+            )
+            .unwrap();
+        assert!(!filled.is_empty());
+    });
+    store.refresh_library_entities_if_dirty().unwrap();
+    assert_eq!(store.library_entities_change().unwrap(), 2);
+
+    // A rebuild that fails has not shown the change.
+    users_change();
+    let breaker = Connection::open(&path).unwrap();
+    breaker
+        .execute_batch(
+            "CREATE TRIGGER breaks BEFORE INSERT ON library_entities
+             BEGIN SELECT RAISE(ABORT,'broken'); END",
+        )
+        .unwrap();
+    assert!(store.refresh_library_entities_if_dirty().is_err());
+    assert_eq!(store.library_entities_change().unwrap(), 1);
+    breaker.execute_batch("DROP TRIGGER breaks").unwrap();
+    store.refresh_library_entities_if_dirty().unwrap();
+    assert_eq!(store.library_entities_change().unwrap(), 0);
 }

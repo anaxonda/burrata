@@ -1573,6 +1573,7 @@ pub(super) fn refresh(hooks: &dyn crate::hooks::StoreHooks, conn: &Connection) -
     // first, then take the write lock only to write: a commit made meanwhile
     // must neither fail the rebuild nor be forgotten.
     let _ = super::local_matches::key_noted_files(conn);
+    let mut claimed = Claimed::take(conn)?;
     let version = data_version(conn)?;
     conn.execute_batch("SAVEPOINT library_projection_read")
         .map_err(err)?;
@@ -1909,14 +1910,46 @@ pub(super) fn refresh(hooks: &dyn crate::hooks::StoreHooks, conn: &Connection) -
         })
         .map_err(err)
     });
-    if done.is_err() {
-        let _ = conn.execute_batch(if own {
-            "ROLLBACK"
-        } else {
-            "ROLLBACK TO library_projection; RELEASE library_projection"
-        });
+    match &done {
+        Ok(()) => claimed.0 = None,
+        Err(_) => {
+            let _ = conn.execute_batch(if own {
+                "ROLLBACK"
+            } else {
+                "ROLLBACK TO library_projection; RELEASE library_projection"
+            });
+        }
     }
     done
+}
+
+/// A rebuild is about to read whatever the user changed, so from here the mark
+/// says only that it is outdated (2); a further change of theirs makes it 1
+/// again. Left armed, by a failure or a panic, it gives the 1 back.
+struct Claimed<'a>(Option<&'a Connection>);
+
+impl<'a> Claimed<'a> {
+    fn take(conn: &'a Connection) -> Result<Self> {
+        // Inside a caller's transaction nothing can be committed meanwhile.
+        if !conn.is_autocommit() {
+            return Ok(Self(None));
+        }
+        let users = conn
+            .execute("UPDATE library_entity_state SET dirty=2 WHERE dirty=1", [])
+            .map_err(err)?
+            > 0;
+        Ok(Self(users.then_some(conn)))
+    }
+}
+
+impl Drop for Claimed<'_> {
+    fn drop(&mut self) {
+        let Some(conn) = self.0 else { return };
+        if !conn.is_autocommit() {
+            let _ = conn.execute_batch("ROLLBACK");
+        }
+        let _ = conn.execute("UPDATE library_entity_state SET dirty=1 WHERE dirty=2", []);
+    }
 }
 
 /// Changes when another connection commits.
