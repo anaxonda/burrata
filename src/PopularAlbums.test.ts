@@ -14,7 +14,7 @@ let cleanup: (() => void) | undefined;
 afterEach(() => { cleanup?.(); cleanup = undefined; document.body.replaceChildren(); });
 
 async function settle() { for (let i = 0; i < 6; i++) { await tick(); await Promise.resolve(); } }
-const rows = { open: vi.fn(), play: vi.fn(async () => undefined), actions: () => ({}), openArtist: vi.fn() };
+const rows = { open: vi.fn(), play: vi.fn(async () => undefined), actions: () => ({ queue: () => undefined }) };
 
 async function view(call: unknown) {
   const target = document.createElement("main");
@@ -25,7 +25,7 @@ async function view(call: unknown) {
   await settle();
   return { target, instance: instance as unknown as { captureNavigation: () => ReturnType<typeof initialArtistPlaces> } };
 }
-const titles = () => [...document.querySelectorAll(".popular .album-title")].map(node => node.textContent);
+const titles = () => [...document.querySelectorAll(".popular .phone-row-title")].map(node => node.textContent);
 const press = async (text: string) => {
   const button = [...document.querySelectorAll("button")].find(element => element.textContent?.trim() === text || element.getAttribute("aria-label") === text);
   expect(button, text).toBeDefined();
@@ -46,7 +46,7 @@ it("opens with the 2020s worldwide, and a decade chip asks again while the old l
   answer(page([album(3)]));
   await settle();
   expect(titles()).toEqual(["Record 3"]);
-  document.querySelector<HTMLButtonElement>(".popular .album-title")!.click();
+  document.querySelector<HTMLButtonElement>(".popular button.phone-row-main")!.click();
   expect(rows.open).toHaveBeenCalledWith(expect.objectContaining({ sourceUrl: `https://musicbrainz.org/release-group/${album(3).releaseGroupMbid}` }));
 });
 
@@ -74,6 +74,16 @@ it("lists each release group once when pages overlap, and keeps only the filters
   const state = instance.captureNavigation();
   expect(artistPlacesSnapshotRows(state)).toBe(3);
   expect(stripArtistPlaces(state).popular).toEqual({ filters: defaultPopularFilters() });
+});
+
+it("is the shared list row: rank, artist and year, play on the cover and a ⋯ menu", async () => {
+  await view(vi.fn().mockResolvedValue(page([album(1)])));
+  const row = document.querySelector(".popular li.list-row")!;
+  expect(row.textContent).toMatch(/1.*Record 1.*Band.*· 1975/);
+  await press("Play album Record 1");
+  expect(rows.play).toHaveBeenCalledWith(expect.objectContaining({ releaseGroupId: album(1).releaseGroupMbid }));
+  await press("More actions for Record 1");
+  expect(document.querySelector('.album-menu')?.textContent).toContain("Add to queue");
 });
 
 it("names periods and builds the ordinary release-group reference", () => {
