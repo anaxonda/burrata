@@ -677,13 +677,13 @@ impl NetworkShare {
 pub(crate) async fn party_tool(
     name: &str,
     arguments: Value,
-) -> Result<Value, crate::automation::ToolError> {
+) -> Result<Value, burrata_service::page_requests::ToolError> {
     let share = global()
-        .ok_or_else(|| crate::automation::ToolError::failed("Share on network is not ready"))?;
+        .ok_or_else(|| burrata_service::page_requests::ToolError::failed("Share on network is not ready"))?;
     share
         .party(name, arguments)
         .await
-        .map_err(crate::automation::ToolError::from)
+        .map_err(burrata_service::page_requests::ToolError::from)
 }
 
 /// The registry tools (`get_network_share`, `set_network_share`,
@@ -691,8 +691,8 @@ pub(crate) async fn party_tool(
 pub(crate) async fn tool(
     name: &str,
     arguments: Value,
-) -> Result<Value, crate::automation::ToolError> {
-    use crate::automation::ToolError;
+) -> Result<Value, burrata_service::page_requests::ToolError> {
+    use burrata_service::page_requests::ToolError;
     let share = global().ok_or_else(|| ToolError::failed("Share on network is not ready"))?;
     let object = arguments.as_object().cloned().unwrap_or_default();
     match name {
@@ -788,7 +788,7 @@ pub(crate) async fn tool(
         }
         _ => {
             let request = embedded::parse_invite_request(&arguments)
-                .map_err(crate::automation::ToolError::from)?;
+                .map_err(burrata_service::page_requests::ToolError::from)?;
             share
                 .invite(
                     request.role.as_str(),

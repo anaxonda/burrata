@@ -2045,6 +2045,9 @@ async fn a_hub_cannot_flip_its_role_opt_itself_in_or_endorse_a_device() {
     sync_all(&[&desktop, &hub]).await;
     let hub_id = hub.sync().device_id().unwrap();
     let hub_keys = keys_of(&hub);
+    // No exchange after this: a hub that saw the forged record would publish its real one again,
+    // which the desktop, having seen the forged record's higher number, ignores as a replay.
+    hub.daemon.shutdown().await;
     // The hub publishes a fresh record: hub:false, wants every connection.
     let flipped = record_with(
         &hub_id,
