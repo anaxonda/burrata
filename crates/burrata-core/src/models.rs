@@ -803,6 +803,9 @@ mod ai_matching_tests {
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub music_directory: String,
+    /// Closing the desktop window leaves playing music going.
+    #[serde(default)]
+    pub keep_playing_when_closed: bool,
     #[serde(default)]
     pub download_layout: DownloadLayout,
     #[serde(default)]
@@ -1339,6 +1342,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             music_directory: String::new(),
+            keep_playing_when_closed: false,
             download_layout: DownloadLayout::LidarrJellyfin,
             embed_lyrics_on_download: false,
             auto_preview: false,

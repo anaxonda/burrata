@@ -445,7 +445,7 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
     "clear_playback_history", "remove_playback_history_entry", "factory_reset", "get_backup_frontend_preferences", "get_backup_playback_restore",
     "get_factory_reset_status", "get_restore_work_policy", "preview_restored_playlist_sync",
     "reset_application_settings", "restore_backup", "resume_reviewed_restored_playlist_sync",
-    "review_restored_automatic_work", "set_network_share", "submit_backup_checkpoint",
+    "review_restored_automatic_work", "set_network_share", "submit_backup_checkpoint", "closed_window_report",
   ],
   "uses file paths of the machine running Burrata (a web client never holds them)": [
     "list_assets_for_paths", "list_asset_presence_for_paths",

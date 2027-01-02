@@ -132,6 +132,50 @@ describe("ArtistPage", () => {
     } finally { read.mockImplementation(original); }
   });
 
+  it.each([
+    ["Person", null, ""], ["Group", null, ""], ["Orchestra", null, "Orchestra"], ["Person", "CL", "Person · Chile"],
+  ])("shows no facts line for a bare %s with country %s", async (artistType, country, line) => {
+    const ref = { ...artist(`facts-${artistType}-${country}`, "Fixture Artist"), artistType, country };
+    const target = render({ initialArtistRef: ref.artist, getArtistProfile: async () => profile(ref) });
+    await settle();
+    expect(target.querySelector(".artist-summary")?.textContent ?? "").toBe(line);
+  });
+
+  it("starts a phone’s facts line with the country, without the type or birthplace", async () => {
+    vi.spyOn(await import("./lib/phone.svelte"), "isPhone").mockReturnValue(true);
+    const ref = { ...artist("facts-phone", "Fixture Artist"), artistType: "Person", country: "CL", beginDate: "1903-02-06", endDate: "1991-06-09", disambiguation: "pianist" };
+    const beginArea = { mbid: "00000000-0000-4000-8000-000000000001", name: "Chillán", type: "City" };
+    const target = render({ initialArtistRef: ref.artist, getArtistProfile: async () => ({ ...profile(ref), beginArea }), onExploreArtistPlace: vi.fn() });
+    await settle();
+    expect(target.querySelector(".artist-summary")?.textContent).toBe("Chile · 1903–1991 · pianist");
+    expect(target.querySelector('.artist-summary [aria-label="Explore artists in Chile"]')).not.toBeNull();
+    vi.restoreAllMocks();
+  });
+
+  // Each of these devices is handed no Concerts action by the app, or is refused by its server.
+  it.each([
+    ["is given no Concerts action", false, null],
+    ["is a guest without online search", true, "This guest cannot search online."],
+    ["is a paired device whose server refuses", true, "This device is not allowed to change that on the server."],
+  ])("shows no Concerts tab where the device %s", async (_why, action, refusal) => {
+    const mbid = action ? (refusal!.includes("guest") ? "0b7c9a52-1111-4aaa-8aaa-000000000001" : "0b7c9a52-1111-4aaa-8aaa-000000000002") : "0b7c9a52-1111-4aaa-8aaa-000000000003";
+    const ref = artist(mbid, "Listed Artist");
+    const read = vi.mocked(call);
+    const original = read.getMockImplementation()!;
+    let asked = 0;
+    read.mockImplementation((async (command: string, args?: never) => {
+      if (command !== "search_live_artists") return original(command as never, args);
+      asked++;
+      throw new Error(refusal ?? "unexpected");
+    }) as never);
+    try {
+      const target = render({ initialArtistRef: ref.artist, getArtistProfile: async () => profile(ref), ...(action ? { onOpenConcerts: vi.fn() } : {}) });
+      await settle();
+      expect(target.querySelector('[data-testid="artist-tab-concerts"]')).toBeNull();
+      expect(asked).toBe(action ? 1 : 0);
+    } finally { read.mockImplementation(original); }
+  });
+
   it.each([false, true])("keeps the Save toggle in More on a small phone (saved %s)", async saved => {
     vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
     vi.spyOn(phoneLayout, "isSmallPhone").mockReturnValue(true);
@@ -902,7 +946,7 @@ describe("ArtistPage", () => {
   it.each([
     ["not configured", "Connect Last.fm in Settings to load top tracks."],
     ["unavailable", "Unavailable right now"],
-    ["available", "No Last.fm top tracks to display for this artist."],
+    ["available", ""],
   ])("shows the specific Last.fm empty state for %s", async (status, message) => {
     const ref = artist("lastfm-coverage-artist", "Fixture Artist");
     const getArtistProfile = vi.fn(async () => ({
@@ -913,7 +957,9 @@ describe("ArtistPage", () => {
       initialArtistRef: ref.artist, initialSection: "overview", getArtistProfile,
     });
     await settle();
-    expect(target.querySelector(".top-tracks")?.textContent).toContain(message);
+    // Nothing to list, nothing to do and nothing failed: no section at all.
+    if (!message) expect(target.querySelector(".top-tracks")).toBeNull();
+    else expect(target.querySelector(".top-tracks")?.textContent).toContain(message);
     const retry = [...target.querySelectorAll<HTMLButtonElement>(".top-tracks button")]
       .find(button => button.textContent === "Retry");
     if (status === "unavailable") {

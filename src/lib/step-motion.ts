@@ -11,7 +11,7 @@ export function isWebKitGtk(agent = globalThis.navigator?.userAgent ?? ""): bool
   return /Linux/.test(agent) && /AppleWebKit/.test(agent) && !/Chrome|Chromium|Android/.test(agent);
 }
 
-const STEP_MS = 100;
+const STEP_MS = 170;
 export interface StepMotion {
   moving: boolean;
   /** Something else lies over the element (which no observer reports). */
@@ -24,13 +24,14 @@ let timer: ReturnType<typeof setInterval> | undefined;
 let stop: (() => void) | undefined;
 let observer: IntersectionObserver | undefined;
 
-const still = () => document.hidden || prefersReducedMotion();
+// `window-idle`: the window has been without focus for a minute (window-idle.svelte.ts).
+const still = () => document.hidden || prefersReducedMotion() || document.documentElement.classList.contains("window-idle");
 
 function step() {
   for (const mover of movers.values()) {
     if (!mover.moving || !mover.seen || mover.covered?.(mover.node)) continue;
     mover.at += STEP_MS / 1000;
-    mover.node.style.setProperty("--motion-at", `${mover.at.toFixed(1)}s`);
+    mover.node.style.setProperty("--motion-at", `${mover.at.toFixed(2)}s`);
   }
 }
 
@@ -61,7 +62,8 @@ function listen(): () => void {
 }
 
 /** Svelte action for an element whose (or whose children's) animation is stepped. */
-export function stepMotion(node: HTMLElement, options: StepMotion) {
+export function stepMotion(element: HTMLElement | SVGElement, options: StepMotion) {
+  const node = element as HTMLElement;
   if (!isWebKitGtk()) return {};
   stop ??= listen();
   const mover: Mover = { ...options, node, at: 0, seen: true };

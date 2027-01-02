@@ -486,6 +486,8 @@ export interface Settings {
   playlistMirroringEnabled?: boolean;
   djXmlTargetMusicRoot?: string;
   compactPlaybackBar?: boolean;
+  /** Closing the desktop window leaves playing music going. */
+  keepPlayingWhenClosed?: boolean;
   /** Android: id of the granted folder that receives copies of the managed playlist files. */
   playlistFolderId?: string;
   compactPlaybackBarVersion?: number;
