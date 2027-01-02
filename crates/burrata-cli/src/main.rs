@@ -15,6 +15,7 @@ use std::time::Duration;
 // client stays free of the core crate).
 #[path = "../../burrata-core/src/api_version.rs"]
 mod api_version;
+mod background;
 mod concerts;
 mod owned_daemon;
 mod playback;
@@ -1061,6 +1062,8 @@ enum Action {
     Version,
     Tools,
     Terminal(terminal::Options),
+    Start(background::Start),
+    Stop,
     Now,
     Events(Option<String>),
     Call(Call),
@@ -1157,6 +1160,10 @@ data and browsing commands:
   tui [--control] [--line]      browse in the terminal (read-only unless --control)
   tui --start-local PROFILE [--daemon PATH] [--audio] [--control] [--line]
                                run an owned loopback daemon in a new profile
+  start [--daemon PATH] [--no-audio]
+                               run Burrata's daemon in the background on the existing library; it quits
+                               after 30 minutes with nothing playing or downloading
+  stop                         quit a daemon started with `start`
 commands requiring control, management or cache writes (refused with --read-only):
   release by ID, artist overview/tracks and search --source write to the library cache
   sync status | sync pair <address> [code] [--fingerprint SHA256:..] | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] [--replace-identity] | sync confirm <device> [code] [--replace-identity] | sync approve <device-id-or-fingerprint> | sync allow-hub <hub> <provider>... | sync forget-removal <device> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
@@ -2813,6 +2820,9 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
         "tui" => Action::Terminal(terminal::parse(rest)?),
         "concerts" => Action::Concerts(concerts::parse(rest, g)?),
         "now" => Action::Now,
+        "start" => Action::Start(background::parse_start(rest)?),
+        "stop" if rest.is_empty() => Action::Stop,
+        "stop" => return Err("stop takes no arguments".into()),
         "events" => {
             let o = parse_opts(rest, &["--names"], &[])?;
             if !o.pos.is_empty() {
@@ -4081,6 +4091,7 @@ fn is_mutating(action: &Action) -> bool {
         Action::ResolvePlayback(_) => true,
         // release tracks and artist profile/recordings write tracks into the library cache
         Action::Release(_) => true,
+        Action::Start(_) | Action::Stop => true,
         Action::Artist(a) => matches!(a.section, Section::Overview | Section::Tracks),
         _ => false,
     }
@@ -4948,11 +4959,13 @@ fn run() -> Result<(), CliError> {
         a if g.read_only && is_mutating(a) => {
             return Err(CliError::Usage(READ_ONLY_REFUSAL.into()));
         }
+        Action::Start(options) => return background::start(options, &g),
+        Action::Stop => return background::stop(&g),
         _ => {}
     }
     let (ep, token) = automation_endpoint(&g)?;
     match p.action {
-        Action::Help | Action::Version | Action::Terminal(_) => {}
+        Action::Help | Action::Version | Action::Terminal(_) | Action::Start(_) | Action::Stop => {}
         Action::Tools => {
             let (status, resp) =
                 http(&ep, &token, "GET", "/tools", None).map_err(CliError::Unreachable)?;
