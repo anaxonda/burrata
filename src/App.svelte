@@ -15738,8 +15738,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             fallback={settings.downloadFallbackSources ?? [...defaultDownloadFallbackSources]}
             sources={downloadSourceOptions}
             onchange={(primary, enabled, sources) => void saveSourceOrder("download", primary, enabled, sources)} />
-          <SettingRow label="Other source quality" hint="When a lossless download has to use another source." info="Lossless only accepts only lossless files from other sources. Chapter downloads keep their selected source.">
-            <SettingChoice id="allow-lossy-setting" label="Other source quality" value={settings.downloadFallbackAllowLossy ? "lossy" : "lossless"} options={[{value:"lossless",label:"Lossless only"},{value:"lossy",label:"Allow lossy"}]} onchange={(value) => { settings.downloadFallbackAllowLossy = value === "lossy"; void saveSettingsFields(["downloadFallbackAllowLossy"], "Download quality choice saved."); }} />
+          <SettingRow label="Quality from other sources" hint="When a lossless download has to use another source." info="Lossless only accepts only lossless files from other sources. Chapter downloads keep their selected source.">
+            <SettingChoice id="allow-lossy-setting" label="Quality from other sources" value={settings.downloadFallbackAllowLossy ? "lossy" : "lossless"} options={[{value:"lossless",label:"Lossless only"},{value:"lossy",label:"Allow lossy"}]} onchange={(value) => { settings.downloadFallbackAllowLossy = value === "lossy"; void saveSettingsFields(["downloadFallbackAllowLossy"], "Download quality choice saved."); }} />
           </SettingRow>
           </SettingsDisclosure>
         </SettingsDisclosure>
