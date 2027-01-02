@@ -8419,10 +8419,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         || (options && JSON.stringify(options) !== JSON.stringify(localPageOptions()))) return;
     void playTrackList(list, shuffle);
   }
-  /** "Jan 1, 10:58 PM"; the year only when it is not this one. */
+  /** "Jan 1, 10:58 PM"; a play older than twelve months says its date and year instead of the hour. */
   function shortPlayTime(playedAt: string) {
     const date = new Date(playedAt);
-    return date.toLocaleString(undefined, { month: "short", day: "numeric", year: date.getFullYear() === new Date().getFullYear() ? undefined : "numeric", hour: "numeric", minute: "2-digit" });
+    const yearAgo = new Date();
+    yearAgo.setFullYear(yearAgo.getFullYear() - 1);
+    return date.toLocaleString(undefined, date < yearAgo ? { month: "short", day: "numeric", year: "numeric" } : { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   }
   function playHistoryList(shuffle: boolean) {
     void playTrackList(displayedHistoryItems.map(item => item.track), shuffle);
