@@ -881,7 +881,7 @@ async fn a_station_removed_from_the_saved_ones_cannot_be_resumed_by_others() {
     state.output_ready = true;
     state.store = Some(store.clone());
     *player.inner.state.lock().unwrap() = state;
-    burrata_providers::radio::remove_radio_station(ID, &store).unwrap();
+    burrata_providers::radio::remove_radio_station(ID.to_string(), &store).unwrap();
     let error = burrata_store::storage::NOT_OWNER
         .scope((), player.execute(json!({"action":"resume"})))
         .await
@@ -951,7 +951,7 @@ async fn a_migrated_session_still_protects_a_station_that_stops_being_saved() {
         )
         .await
         .unwrap();
-    burrata_providers::radio::remove_radio_station(ID, &store).unwrap();
+    burrata_providers::radio::remove_radio_station(ID.to_string(), &store).unwrap();
     let error = burrata_store::storage::NOT_OWNER
         .scope((), player.execute(json!({"action":"resume"})))
         .await
