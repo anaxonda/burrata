@@ -137,6 +137,12 @@ impl Gone {
     }
 }
 static DEFAULT_GONE: std::sync::OnceLock<Arc<Mutex<Gone>>> = std::sync::OnceLock::new();
+#[cfg(test)]
+thread_local! {
+    /// Stands in for the public service in a test on its own thread.
+    pub(crate) static TEST_CLIENT: std::cell::RefCell<Option<Client>> =
+        const { std::cell::RefCell::new(None) };
+}
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
@@ -162,6 +168,10 @@ fn dedupe_candidates(candidates: Vec<Candidate>) -> Vec<Candidate> {
 
 impl Client {
     pub fn new() -> Result<Self, String> {
+        #[cfg(test)]
+        if let Some(client) = TEST_CLIENT.with(|client| client.borrow().clone()) {
+            return Ok(client);
+        }
         Ok(Self {
             http: default_http_client()?,
             base: BASE.into(),

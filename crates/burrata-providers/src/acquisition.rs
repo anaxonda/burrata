@@ -3055,7 +3055,13 @@ pub async fn search_provider_candidates(
                 {
                     return (vec![], vec![error])
                 }
-                Err(error) => errors.push(error),
+                // A source that is gone says so once, not once per spelling:
+                // the failure is recognized by its whole text.
+                Err(error) => {
+                    if !errors.contains(&error) {
+                        errors.push(error);
+                    }
+                }
             }
         }
         let mut by_id = HashMap::<String, usize>::new();

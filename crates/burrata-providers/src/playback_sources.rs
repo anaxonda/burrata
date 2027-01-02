@@ -616,6 +616,10 @@ impl OriginalPlaylistYoutubeLink {
 
 #[derive(Clone)]
 pub struct SourceTrace {
+    /// Providers whose search answered completely.
+    searched_completely: Arc<std::sync::Mutex<Vec<String>>>,
+    /// Search rows that may well be the requested recording itself.
+    could_be_exact: Arc<std::sync::Mutex<Vec<String>>>,
     id: uuid::Uuid,
     started: Instant,
     enabled: bool,
@@ -849,6 +853,8 @@ impl SourceTrace {
             verified_search_titles: Vec::new(),
             resolved_rejections: Default::default(),
             search_near_misses: Default::default(),
+            searched_completely: Default::default(),
+            could_be_exact: Default::default(),
             ai_search_words: Default::default(),
             found_uploads: Default::default(),
             nothing_fits: Default::default(),
@@ -920,6 +926,7 @@ impl SourceTrace {
         candidate: &Candidate,
         assessment: &crate::recording_match::MatchAssessment,
     ) {
+        self.remember_if_could_be_exact(candidate, assessment);
         if !crate::acoustid_verification::metadata_only_blockers(assessment)
             && !burrata_core::other_version::may_be_other_version(assessment)
         {
@@ -1005,6 +1012,91 @@ impl SourceTrace {
         self.play_anyway_candidate()
             .as_ref()
             .and_then(play_anyway_offer_from)
+    }
+
+    fn remember_if_could_be_exact(
+        &self,
+        candidate: &Candidate,
+        assessment: &crate::recording_match::MatchAssessment,
+    ) {
+        use crate::recording_match::{Comparison, MatchAction, MatchReason};
+        let dimensions = &assessment.dimensions;
+        if assessment.action == MatchAction::Reject
+            || assessment
+                .reasons
+                .contains(&MatchReason::ReleaseUnconfirmed)
+            || dimensions.title != Comparison::Agree
+            || dimensions.artists != Comparison::Agree
+            || dimensions.version == Comparison::Conflict
+            || dimensions.runtime != Comparison::Agree
+        {
+            return;
+        }
+        if let Ok(mut rows) = self.could_be_exact.lock() {
+            if !rows.contains(&candidate.id) {
+                rows.push(candidate.id.clone());
+            }
+        }
+    }
+
+    /// A provider's search came back. Rows that say another part of it failed
+    /// mean the search was cut off.
+    pub fn note_search_completed(&self, provider: &str, found: &[Candidate]) {
+        let cut_off = found.iter().any(|candidate| {
+            candidate
+                .reasons
+                .iter()
+                .any(|reason| reason.starts_with("Some providers failed:"))
+        });
+        if cut_off {
+            return;
+        }
+        if let Ok(mut providers) = self.searched_completely.lock() {
+            providers.push(provider.to_owned());
+        }
+    }
+
+    /// Whether one of the rows that may be the recording itself was tried and
+    /// failed for a reason other than being something else.
+    fn likely_recording_failed_to_load(&self) -> bool {
+        let (Ok(likely), Ok(failed), Ok(rejected)) = (
+            self.could_be_exact.lock(),
+            self.other_failed_sources.lock(),
+            self.identity_rejected_sources.lock(),
+        ) else {
+            return true;
+        };
+        failed.iter().any(|source| {
+            likely.contains(&source.id) && !rejected.iter().any(|other| other.id == source.id)
+        })
+    }
+
+    /// The other version to play after `error`, if any. One source that is
+    /// down does not prevent it; a source that was not searched completely
+    /// (offline, cut off) offers nothing, and neither does a failure to play
+    /// what may well be the recording itself.
+    pub fn stand_in_candidate(
+        &self,
+        track: &Track,
+        error: &str,
+        failed: &[FailedPlaybackCandidate],
+    ) -> Option<(ResolvedRejection, burrata_core::other_version::OtherVersion)> {
+        use crate::playback_failure::FailureCategory;
+        if error == SOURCE_ACCESS_REFUSED
+            || matches!(
+                crate::playback_failure::classify(error).category,
+                FailureCategory::Cancelled
+                    | FailureCategory::Output
+                    | FailureCategory::Storage
+                    | FailureCategory::UnsupportedAudio
+            )
+            || self.likely_recording_failed_to_load()
+        {
+            return None;
+        }
+        let searched = self.searched_completely.lock().ok()?.clone();
+        self.other_version_candidate(track, failed)
+            .filter(|(row, _)| searched.contains(&row.resolved.provider))
     }
 
     /// The best other performance of this song by this artist among what the
@@ -2554,17 +2646,14 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_collecting(
             .is_ok_and(|source| source.candidate.is_some());
     }
     let mut result = normalize_resolver_deadline(result, deadline, *cancel.borrow());
-    // Only once every source, and the AI where it is set up, found nothing
-    // certain.
-    let nothing_certain = result.as_ref().err().is_some_and(|error| {
-        use crate::playback_failure::FailureCategory;
-        matches!(
-            crate::playback_failure::classify(error).category,
-            FailureCategory::RecordingIdentityMismatch | FailureCategory::NoMatch
-        )
-    });
-    if play_other_versions && nothing_certain && !*cancel.borrow() {
-        if let Some((row, found)) = trace.other_version_candidate(track, failed) {
+    // Only once every source that answers, and the AI where it is set up,
+    // found nothing certain.
+    if play_other_versions && !*cancel.borrow() {
+        let stand_in = result
+            .as_ref()
+            .err()
+            .and_then(|error| trace.stand_in_candidate(track, error, failed));
+        if let Some((row, found)) = stand_in {
             let source = play_other_version(
                 store,
                 acquisition,
@@ -10547,6 +10636,7 @@ async fn resolve_serial(
                 json!({"ok":true,"found":found.len()}),
             );
             searched_other |= provider != "monochrome";
+            trace.note_search_completed(&provider, &found);
             trace.remember_found_uploads(&found);
             failures.had_results |= !found.is_empty();
             if found.is_empty() {
@@ -29857,6 +29947,118 @@ mod play_anyway_tests {
             duration: None,
         };
         assert!(!crate::verified_source::qualifies(&source));
+    }
+
+    /// The owner's failure of 1 January 2027, in order: Monochrome's search
+    /// address answers 410 for the first time, then YouTube answers with 23
+    /// uploads, none from the requested release.
+    #[tokio::test]
+    async fn the_owners_arrau_ballade_plays_another_recording_after_the_first_410() {
+        use axum::{routing::get, Router};
+        const ROWS: [(&str, f64, bool); 23] = [
+            ("Chopin: Ballade no. 3 en la bémol majeur op. 47 - Claudio Arrau", 480.0, false),
+            ("Chopin Ballade No. 3 In A flat major, Op. 47 - Claudio Arrau", 470.0, false),
+            ("Chopin | Ballade N°3, Op.47 | Claudio Arrau (1984)", 486.0, false),
+            ("Chopin Ballade No. 3 in A flat major, Op. 47 - Claudio Arrau", 481.0, false),
+            ("Frédéric Chopin (1810-1849) : Ballade No.3 in A flat major Op.47 - Claudio Arrau (p) 1939", 415.0, false),
+            ("Arrau plays Chopin - Ballade Nº3 in A-flat major, Op. 47", 480.0, false),
+            ("Chopin, Ballade N°3 Op.47 - Simon Bürki", 459.0, false),
+            ("Arrau plays Chopin - Ballade Nº3 in A-flat major, Op. 47", 838.0, false),
+            ("Arrau plays Chopin - Ballade Nº3 in A-flat major, Op. 47", 838.0, false),
+            ("Arrau plays Chopin - Ballade Nº3 in A-flat major, Op. 47", 838.0, false),
+            ("Arrau plays Chopin - Ballade Nº3 in A-flat major, Op. 47", 838.0, false),
+            ("Arrau plays Chopin Ballade No. 3 in A flat major (1939)", 409.0, false),
+            ("Chopin, Ballade no. 3: Arrau, 1939", 408.0, false),
+            ("Chopin: Ballade No. 3 in A-Flat Major, Op. 47", 463.0, true),
+            ("Chopin - Ballade No.3 in A flat Major Op.47", 448.0, false),
+            ("Chopin - Ballade No.3 Op.47 in A flat Major", 463.0, false),
+            ("Chopin - Ballade No. 3 in A-flat major, Op. 47", 466.0, false),
+            ("Ballade No. 3 in A-Flat Major, Op. 47", 412.0, true),
+            ("Ballade No. 3 in A-Flat Major, Op. 47", 409.0, true),
+            ("Ballade No. 3 in A-Flat Major, Op. 47", 444.0, false),
+            ("Krystian Zimerman - Chopin - Ballade No. 3 in A flat major, Op. 47", 423.0, false),
+            ("CHOPIN - Ballade n° 3 en La bémol majeur, op. 47 - Philippe Bianconi", 462.41, false),
+            ("03 - Ballade n°3 en la bémol majeur op.47 - Ivan Moravec", 474.14, false),
+        ];
+        let track = Track {
+            id: "musicbrainz:ballade".into(),
+            provider: "musicbrainz".into(),
+            title: "Ballade n° 3 en la bémol majeur op. 47".into(),
+            artist: "Claudio Arrau".into(),
+            album: Some("Préludes op. 28 / Ballades nos 3 et 4".into()),
+            duration_seconds: Some(459.973),
+            ..Track::default()
+        };
+        let app = Router::new().fallback(get(|| async { (axum::http::StatusCode::GONE, "") }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        crate::monochrome::TEST_CLIENT.with(|client| {
+            *client.borrow_mut() = Some(crate::monochrome::Client::at(&address).unwrap());
+        });
+        let (_sender, cancel) = watch::channel(false);
+        let (rows, errors) = crate::acquisition::search_provider_candidates(
+            "monochrome",
+            &track,
+            &Settings::default(),
+            cancel,
+            10,
+            Duration::from_secs(5),
+            None,
+            None,
+            None,
+            false,
+            None,
+        )
+        .await;
+        crate::monochrome::TEST_CLIENT.with(|client| *client.borrow_mut() = None);
+        server.abort();
+        assert!(rows.is_empty());
+        // Already on the first 410, as one message.
+        assert_eq!(errors.join("; "), MONOCHROME_UNAVAILABLE);
+
+        let trace = SourceTrace::new(None, None, None);
+        let mut found = Vec::new();
+        for (index, (title, seconds, named)) in ROWS.into_iter().enumerate() {
+            let id = format!("arrau{:06}", index + 1);
+            let candidate = Candidate {
+                id: format!("youtube:{id}"),
+                provider: "youtube".into(),
+                url: format!("https://www.youtube.com/watch?v={id}"),
+                title: title.into(),
+                duration_seconds: Some(seconds),
+                source_metadata: named.then(|| {
+                    json!({"provider":"youtube","sourceMetadataOrigin":"ytDlpFullInfo",
+                        "resolvedProviderId":id,"track":title,"duration":seconds,
+                        "artists":["Claudio Arrau"],"artistCount":1})
+                }),
+                ..Candidate::default()
+            };
+            let assessment = crate::recording_match::assess(
+                &track,
+                &candidate,
+                crate::recording_match::MatchLevel::Balanced,
+                crate::recording_match::MatchStage::Search,
+            );
+            assert_ne!(assessment.action, MatchAction::Accept, "row {}", index + 1);
+            trace.remember_search_near_miss(&candidate, &assessment);
+            found.push(candidate);
+        }
+        let error = merge_resolution_errors(errors.join("; "), SOURCE_IDENTITY_REJECTED.into());
+        assert_eq!(error, UNSURE_MONOCHROME_UNAVAILABLE);
+        // A search that did not finish offers nothing.
+        assert!(trace.stand_in_candidate(&track, &error, &[]).is_none());
+        trace.note_search_completed("youtube", &found);
+        let (row, _) = trace.stand_in_candidate(&track, &error, &[]).unwrap();
+        // Arrau's 463 s recording: not Bürki (459 s) or Bianconi (462 s).
+        assert_eq!(row.resolved.id, "youtube:arrau000014");
+        // The same with Monochrome's failure left as the only message.
+        assert!(trace
+            .stand_in_candidate(&track, MONOCHROME_UNAVAILABLE, &[])
+            .is_some());
+        assert!(trace
+            .stand_in_candidate(&track, SOURCE_ACCESS_REFUSED, &[])
+            .is_none());
     }
 
     #[test]
