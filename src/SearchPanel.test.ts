@@ -2959,23 +2959,23 @@ describe("SearchPanel", () => {
         ? { complete: true, results: [second, third] }
         : { complete: false, nextCursor: "page-two", results: [first] });
     storage.delete("burrata.discovery.play-rest.v1");
-    const onQueueTracks = vi.fn();
+    const onContinueQueue = vi.fn();
     const onPlay = vi.fn();
-    const target = render({ searchSource, onQueueTracks, onPlay }); await settle();
+    const target = render({ searchSource, onContinueQueue, onPlay }); await settle();
     const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     input.value = "song"; input.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector<HTMLFormElement>(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); await settle();
-    expect(onQueueTracks).not.toHaveBeenCalled();
+    expect(onContinueQueue).not.toHaveBeenCalled();
 
     target.querySelector<HTMLButtonElement>(".source-results .track-title")!.click(); await settle();
     expect(onPlay).toHaveBeenLastCalledWith(first.track, [first.track], 0);
     target.querySelector<HTMLButtonElement>(".load-more")!.click(); await settle();
-    expect(onQueueTracks).toHaveBeenCalledTimes(1);
-    expect(onQueueTracks).toHaveBeenLastCalledWith([second.track], "append");
+    expect(onContinueQueue).toHaveBeenCalledTimes(1);
+    expect(onContinueQueue).toHaveBeenLastCalledWith([second.track]);
     target.querySelector<HTMLButtonElement>(".load-more")!.click(); await settle();
-    expect(onQueueTracks).toHaveBeenCalledTimes(2);
-    expect(onQueueTracks).toHaveBeenLastCalledWith([third.track], "append");
-    expect(onQueueTracks).not.toHaveBeenCalledWith([first.track], "append");
+    expect(onContinueQueue).toHaveBeenCalledTimes(2);
+    expect(onContinueQueue).toHaveBeenLastCalledWith([third.track]);
+    expect(onContinueQueue).not.toHaveBeenCalledWith([first.track]);
     expect(onPlay).toHaveBeenCalledOnce();
   });
 
@@ -2989,8 +2989,8 @@ describe("SearchPanel", () => {
     const searchSource = vi.fn(async ({ cursor }: { cursor?: string | null }) => cursor === "page-two"
       ? { complete: true, results: [first, unknown, matching, outside] }
       : { complete: false, nextCursor: "page-two", results: [first] });
-    const onQueueTracks = vi.fn();
-    const target = render({ searchSource, onQueueTracks, onPlay: vi.fn() });
+    const onContinueQueue = vi.fn();
+    const target = render({ searchSource, onContinueQueue, onPlay: vi.fn() });
     await settle();
     const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     input.value = "song";
@@ -2998,7 +2998,7 @@ describe("SearchPanel", () => {
     target.querySelector<HTMLFormElement>(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
 
-    for (const label of ["Released from", "Released through"]) {
+    for (const label of ["Released from", "Released to"]) {
       const bound = target.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
       bound.value = "1985";
       bound.dispatchEvent(new Event("input", { bubbles: true }));
@@ -3014,7 +3014,7 @@ describe("SearchPanel", () => {
     await settle();
 
     expect(searchSource).toHaveBeenCalledTimes(2);
-    expect(onQueueTracks).toHaveBeenCalledExactlyOnceWith([matching.track], "append");
+    expect(onContinueQueue).toHaveBeenCalledExactlyOnceWith([matching.track]);
     expect(target.textContent).toContain("Song match");
     expect(target.textContent).not.toContain("Song unknown");
     expect(target.textContent).not.toContain("Song outside");
@@ -3050,8 +3050,8 @@ describe("SearchPanel", () => {
       // The older switch, turned off by hand, stays off.
       if (off) storage.set("burrata.discovery.auto-queue-search-results.v1", "false");
       const searchSource = vi.fn(async ({ query }: { query: string }) => ({ complete: true, results: [row(`${query} one`), row(`${query} two`)] }));
-      const onQueueTracks = vi.fn(), onPlay = vi.fn();
-      const target = render({ searchSource, onQueueTracks, onPlay }); await settle();
+      const onContinueQueue = vi.fn(), onPlay = vi.fn();
+      const target = render({ searchSource, onContinueQueue, onPlay }); await settle();
       const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
       const submit = async (query: string) => {
         input.value = query; input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -3061,7 +3061,7 @@ describe("SearchPanel", () => {
       target.querySelector<HTMLButtonElement>(".source-results .track-title")!.click(); await settle();
       expect(onPlay.mock.calls[0]!.length).toBe(off ? 1 : 3);
       await submit("second");
-      expect(onQueueTracks).not.toHaveBeenCalled();
+      expect(onContinueQueue).not.toHaveBeenCalled();
       destroy?.(); destroy = undefined; document.body.innerHTML = "";
     }
   });
@@ -3867,12 +3867,12 @@ it("keeps the rows that were already loaded when See all reads the first page ag
 
 it("queues no song a second time when See all reads the first page again", async () => {
   storage.delete("burrata.discovery.play-rest.v1");
-  const onQueueTracks = vi.fn();
-  await seeAllTracks({ onQueueTracks, onPlay: vi.fn() }, async page => {
+  const onContinueQueue = vi.fn();
+  await seeAllTracks({ onContinueQueue, onPlay: vi.fn() }, async page => {
     page.querySelector<HTMLButtonElement>(".source-results .track-title")!.click(); await settle();
     await loadMore(page);
   });
-  const queued = onQueueTracks.mock.calls.flatMap(([tracks]) => (tracks as { id: string }[]).map(track => track.id));
+  const queued = onContinueQueue.mock.calls.flatMap(([tracks]) => (tracks as { id: string }[]).map(track => track.id));
   expect(queued).toEqual([...new Set(queued)]);
   expect(queued).toContain("only on page two");
 });

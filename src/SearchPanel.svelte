@@ -101,7 +101,7 @@
   const kinds = MUSIC_DISCOVERY_TYPES;
   let {
     query: initialQuery = "", navigationSnapshotKey = null, initialSources, availableSources, sourceCapabilities = {}, searchSource, enrichSource, enrichTrack, searchPreset, startupReadStorage,
-    onRemoteResult = () => {}, onAddRemotePlaylist, onOpenBandcampPlaylist, onOpenSpotifyLink, onOpenYoutubePlaylist, onPlaylistTracks, onQueueTracks, onDownloadTracks, onArtist = () => {}, loadArtistProfile, searchArtists, artistLinks, matchingCollections, onOpenConcertCollection, federatedArtistSuggestions, searchSuggestionsEnabled = true, onArtistTrack = () => {}, onAlbum = () => {}, onSearchAlbumYouTube, onDownloadAlbum, onSearchAlbumSoulseek, onTrackAlbum, onQueryChange = () => {}, onPlay = () => {}, onDownload = () => {}, onFavorite, onNext, onQueue, onContext,
+    onRemoteResult = () => {}, onAddRemotePlaylist, onOpenBandcampPlaylist, onOpenSpotifyLink, onOpenYoutubePlaylist, onPlaylistTracks, onContinueQueue, onQueueTracks, onDownloadTracks, onArtist = () => {}, loadArtistProfile, searchArtists, artistLinks, matchingCollections, onOpenConcertCollection, federatedArtistSuggestions, searchSuggestionsEnabled = true, onArtistTrack = () => {}, onAlbum = () => {}, onSearchAlbumYouTube, onDownloadAlbum, onSearchAlbumSoulseek, onTrackAlbum, onQueryChange = () => {}, onPlay = () => {}, onDownload = () => {}, onFavorite, onNext, onQueue, onContext,
     onPlayChapter = () => {}, onQueueChapter = () => {}, onDownloadChapter = () => {}, onInfoChapter = () => {}, onInspectedChapters,
     partyButton, discoveryDestinations = [], onOpenDiscovery, onNavigate, guest = false,
     hideLibrary = false,
@@ -123,6 +123,8 @@
     onAddRemotePlaylist?: (row: SearchRow, options: { signal: AbortSignal; onProgress: (message: string) => void }) => Promise<{ partial?: boolean; cancelled?: boolean } | void> | void;
     onPlaylistTracks?: (tracks: Track[]) => Promise<void> | void;
     onDownloadTracks?: (tracks: Track[]) => Promise<void> | void;
+    /** Later pages of a played search: they continue that list, they are not songs queued by hand. */
+    onContinueQueue?: (tracks: Track[]) => void;
     onQueueTracks?: (tracks: Track[], mode: "append" | "next") => void;
     onQueryChange?: (query: string) => void;
     discoveryDestinations?: readonly DiscoveryDestination[];
@@ -1015,7 +1017,7 @@
     return true;
   }
   function queueNewSearchRows(incoming: SearchRow[], request: number) {
-    if (!onQueueTracks || request !== generation || navigationDestroyed) return;
+    if (!onContinueQueue || request !== generation || navigationDestroyed) return;
     const playing = playingTrack?.id ?? playingTrackId;
     const appending = continueSearch && restRequest === request && (!playing || restIds.has(playing));
     const fresh: Track[] = [];
@@ -1026,7 +1028,7 @@
       seenSearchRows.add(key);
       if (appending && takeRest(row.track, row.sourceId)) fresh.push(trackWithSearchChapters(row.track, row));
     }
-    if (fresh.length) onQueueTracks(fresh, "append");
+    if (fresh.length) onContinueQueue(fresh);
   }
   function setContinueSearch(enabled: boolean) {
     continueSearch = enabled;

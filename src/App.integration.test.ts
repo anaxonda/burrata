@@ -3627,7 +3627,7 @@ describe("saved recording navigation", () => {
     await settle();
     expect(document.querySelector('[aria-label="Play Example undated song"]')).not.toBeNull();
 
-    for (const label of ["Released from", "Released through"]) {
+    for (const label of ["Released from", "Released to"]) {
       const bound = document.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
       bound.value = "1985";
       bound.dispatchEvent(new Event("input", { bubbles: true }));
@@ -15152,7 +15152,7 @@ describe("native playback frontend", () => {
         await click('.search-panel [data-tab-id="places"]');
         await submit("section.places .place-query input", "Canada");
         await click("section.places .country-shortcut, section.places ul .result");
-        await click("section.places .artists .result");
+        await click("section.places .artists .phone-row-main");
       } else {
         await click('.search-panel [data-tab-id="works"]');
         await submit(".works-discovery input", "Composer Fixture");

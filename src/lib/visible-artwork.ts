@@ -56,7 +56,7 @@ export function observeArtwork(node: HTMLElement, request: ArtworkLookup & { app
   };
   const observer = typeof IntersectionObserver === "function" ? new IntersectionObserver(entries => {
     // Entries come oldest first: the last one says where the row is now.
-    const visible = request.keepNone ? entries.at(-1)?.isIntersecting : entries.some(entry => entry.isIntersecting);
+    const visible = request.keepNone ? entries[entries.length - 1]?.isIntersecting : entries.some(entry => entry.isIntersecting);
     if (!visible) { waiting.delete(start); return; }
     if (!request.keepNone) observer?.disconnect();
     schedule();
