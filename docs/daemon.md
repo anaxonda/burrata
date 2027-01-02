@@ -41,8 +41,12 @@ The managed YouTube tools look for `tools/` and `youtube-support/` next to the d
 
 The project supplies no standalone macOS or Windows daemon package. From a checkout, build both executables with `cargo build --release --locked -p burrata-daemon -p burrata-cli`. The default target directory is `src-tauri/target/release/`, with `.exe` filenames on Windows. For the web UI, run `npm ci` and `npm run build` from the checkout, then start the daemon with `--web-ui /absolute/path/to/dist`.
 
-A data directory made by a version before 0.1.69 that the daemon cannot recognise
-as its own is refused; start it once with `--server-library`.
+A data directory with a library made before 0.1.69 is refused until it has been
+started once with `--server-library`.
+
+The token in `DATA_DIR/automation.json` is new at every start and the file is
+removed on a clean stop: read it each time, or make a lasting token with
+`burrata-daemon token create`.
 
 ## First setup on a headless server
 

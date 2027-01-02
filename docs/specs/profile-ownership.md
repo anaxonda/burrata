@@ -56,6 +56,11 @@ identity backfills, media-server indexing, artwork, metadata and lyrics
 lookups, and the other blocking tasks of single requests. The process does not
 end while a blocking task of the runtime runs; plain threads end with it.
 
+A stopping daemon cancels the backup or restore where that is safe and waits at
+most 60 seconds, then ends the process without giving the profile up first. A
+staged factory reset is not waited for; a server's next start carries it out
+(the app's library waits for the app).
+
 The app lets go only when its process ends (a running backup is cut off, as
 before).
 
@@ -69,11 +74,11 @@ write-ahead log included.
 - The app's default directory: always the app's.
 - `server`, or no database: the daemon's own.
 - `app`: the app's.
-- No identity (made before this release): the daemon's own only if no app has
-  run there (no `.burrata-profile.lock`) and it is empty or has
-  `tls/status.json`, which every daemon start writes and the app never does.
-  Otherwise refused. `--server-library` claims such a directory; it does not
-  override an `app` identity or the default directory.
+- A database that says nothing (made before this release) is refused; starting
+  once with `--server-library` claims it and writes `server` into it. The flag
+  overrides neither an `app` identity nor the default directory.
+- While a restore or factory reset is unfinished, the database it moved aside is
+  asked; a restore keeps this profile's identity whatever the backup was.
 - The Android app's daemon is the library's app and takes it as its own.
 
 The daemon opens the app's library only when:
@@ -88,9 +93,6 @@ profile is byte for byte as before (with a write-ahead log left over from a
 crash, SQLite may create its `-shm` index). So after an upgrade from
 0.1.67/0.1.68 the new app has to open the library once before a daemon can.
 
-Known gap: a copy of an old app library, without its hidden files, placed into
-the directory of a daemon of before this release, passes as that daemon's.
-
 On the desktop library the daemon behaves as the app where they differ:
 
 - keyring: same entries (`burrata`, and `org.burrata.discovery.subsonic` /
@@ -101,8 +103,7 @@ On the desktop library the daemon behaves as the app where they differ:
   music folder;
 - no automatic backups: a daemon's backup lacks the window's preferences, and
   the retention rule would in time delete every complete one;
-- the discovery files stay after it stops, so the automation token stays, with
-  the address taken out.
+- nothing else: its discovery files come and go like any daemon's.
 
 **Not the same yet (step 2):** the app's Spotify and YouTube sign-ins use
 their own keyring format, which the daemon cannot read. The daemon shows them
@@ -124,17 +125,17 @@ A daemon binds all its addresses before it starts any work.
 
 The app cannot yet use a running daemon as its player; that is step 3.
 
-## Whose listener is it
+## The local credential
 
-A stopped program's port can be taken by another, which would then be handed the
-token. A daemon writes `.burrata-listener.json` (address and a secret new at
-each start, owner-readable only) and answers `GET /automation/hello?nonce=`
-with HMAC-SHA256(secret, port and nonce). Before the CLI sends a token to a
-recorded address it asks; no credential goes with the question. The record is
-removed on a clean stop and by whoever takes the lock next.
-
-Not covered: the app's own discovery files have no record, so a stale app
-address is trusted as before; the MCP server does not ask yet.
+Local programs never send a lasting token. Once its listener is bound, a daemon
+(and the app's automation listener) writes `automation.json` into the library
+folder: address, process id, library identity (`app` or `server`) and a random
+token good for that process only, written atomically, owner-readable. A left-over
+file therefore gives away nothing. A clean stop removes it, and whoever takes a
+free profile removes what an ended process left. `automation-read.json` is the
+same for read-only access. The CLI, `start`/`stop`, the MCP server and
+`burrata-daemon token|pair|guest` read these files; `--url` with a token of the
+user's stays as it was.
 
 ## CLI
 

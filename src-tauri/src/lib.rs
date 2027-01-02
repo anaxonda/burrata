@@ -11062,6 +11062,7 @@ pub fn run() {
             if matches!(event, tauri::RunEvent::Exit) {
                 // Absent when another program had the library.
                 let Some(state) = app.try_state::<AppState>() else { return };
+                state.automation.remove_discovery_files();
                 if let Some(share) = network_share::global() { share.shutdown_for_exit(); }
                 // Stop download workers so unfinished jobs are left resumable, not half-written.
                 let workers = state.automation.service_ctx();

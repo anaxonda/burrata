@@ -4813,8 +4813,9 @@ impl AutomationService {
             analysis,
             history,
             data_dir,
-            token: Mutex::new(Uuid::new_v4().to_string()),
-            read_only_token: Mutex::new(Uuid::new_v4().to_string()),
+            // Good for this process only; `set_base_url` writes them down.
+            token: Mutex::new(burrata_service::discovery::new_credential()),
+            read_only_token: Mutex::new(burrata_service::discovery::new_credential()),
             playback_state: Mutex::new(WebViewPlaybackState::default()),
             playback_publisher: Mutex::new(PlaybackPublisherProtocol::default()),
             playback_updates: tokio::sync::watch::channel(json!({"status":"idle","queueTotal":0}))
@@ -4851,7 +4852,6 @@ impl AutomationService {
             ),
             device_sync: OnceLock::new(),
         });
-        let _ = service.load_or_create_token();
         burrata_service::download_ops::spawn_finished_cleanup(&service.store);
         service
     }
@@ -4931,17 +4931,16 @@ impl AutomationService {
         )
     }
 
-    fn load_or_create_token(&self) -> Result<(), String> {
-        let mut full = self.token.lock().map_err(|_| "token lock unavailable")?;
-        if let Some(token) = burrata_service::discovery::read_token(
-            &self.data_dir,
-            burrata_service::discovery::FULL_FILE,
-        ) {
-            *full = token;
+    /// A clean exit leaves no address behind.
+    pub fn remove_discovery_files(&self) {
+        for (name, token) in [
+            ("automation.json", &self.token),
+            ("automation-read.json", &self.read_only_token),
+        ] {
+            if let Ok(token) = token.lock() {
+                burrata_service::discovery::remove_own(&self.data_dir, name, &token);
+            }
         }
-        // Read-only credentials are rotated at process startup, including
-        // after a factory reset. A stale discovery file cannot regrant access.
-        Ok(())
     }
 
     pub(crate) fn credential_scope(
@@ -7390,7 +7389,7 @@ fn write_automation_discovery(
     url: &url::Url,
     token: String,
 ) -> Result<(), String> {
-    burrata_service::discovery::write_file(data_dir, name, url.as_str(), &token)
+    burrata_service::discovery::write_file(data_dir, name, url.as_str(), &token, "app")
 }
 
 async fn list_tools(

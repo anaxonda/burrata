@@ -429,10 +429,6 @@ fn parse_discovery(bytes: &[u8]) -> Result<(Endpoint, String), String> {
     if !valid_token(&d.token) {
         return Err("automation discovery file has no token".into());
     }
-    // A daemon that stopped on the app's library leaves the token without an address.
-    if d.url.is_empty() {
-        return Err(NOT_RUNNING.to_owned());
-    }
     Ok((parse_endpoint(&d.url)?, d.token))
 }
 
@@ -493,10 +489,6 @@ fn resolve_endpoint(data_dir: &Path, read_only: bool) -> Result<(Endpoint, Strin
     })?;
     let (mut endpoint, token) = parse_discovery(&bytes)?;
     endpoint.read_only = read_only;
-    // Nothing is sent to an address a daemon wrote unless it proves to be that daemon.
-    if background::listener(data_dir, &endpoint) == background::Listener::Foreign {
-        return Err(NOT_RUNNING.to_owned());
-    }
     Ok((endpoint, token))
 }
 

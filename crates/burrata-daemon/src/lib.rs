@@ -28,7 +28,6 @@ pub mod hooks;
 pub mod hosts;
 pub mod http;
 mod lan;
-mod listener;
 pub mod net_policy;
 mod own_networks;
 pub mod party;
@@ -394,7 +393,6 @@ pub struct RunningDaemon {
     _announce: Option<burrata_remote::discover::Responder>,
     /// Set by `POST /automation/quit` (see [`DaemonConfig::quit_on_request`]).
     pub quit: Arc<tokio::sync::Notify>,
-    desktop_library: bool,
     _lock: Arc<ProfileLock>,
 }
 
@@ -460,12 +458,7 @@ impl RunningDaemon {
         }
         self.devices.flush();
         // The app keeps its discovery files, and with them the automation token.
-        if self.desktop_library {
-            discovery::forget_address(&self.data_dir, &self.tokens);
-        } else {
-            discovery::remove(&self.data_dir, &self.tokens);
-        }
-        let _ = std::fs::remove_file(self.data_dir.join(profile_lock::LISTENER_FILE));
+        discovery::remove(&self.data_dir, &self.tokens);
         if drained {
             self._lock.retire();
         }
@@ -1148,7 +1141,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         ));
     }
     slice_host.bind(&service);
-    let tokens = discovery::load_or_create_tokens(&data_dir);
+    let tokens = discovery::new_tokens();
     let devices = Arc::new(tokens::TokenStore::open(&data_dir)?);
     device_sync.set_token_minter(Arc::new(sync_peers::OwnerMinter(devices.clone())));
     let ui_dir = config
@@ -1237,11 +1230,6 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let addr = listener.local_addr().map_err(|error| error.to_string())?;
     subsonic.set_base_url(format!("http://{addr}"));
     jellyfin.set_base_url(format!("http://{addr}"));
-    let app = app.merge(listener::publish(
-        &data_dir,
-        &discovery::url(addr),
-        addr.port(),
-    )?);
     let app = web::guard_host(app, addr, None);
     let (shutdown, mut stop) = watch::channel(false);
 
@@ -1462,7 +1450,8 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         let _ = service.visibility.set(running);
         let _ = service.restart_signal.set(restart.clone());
     }
-    discovery::write(&data_dir, addr, &tokens)?;
+    let identity = if desktop { "app" } else { "server" };
+    discovery::write(&data_dir, addr, &tokens, identity)?;
 
     // Restore only after every fallible startup step, under the host lease.
     let mut settings = service.ctx.store.settings()?;
@@ -1623,7 +1612,6 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         share_manager,
         _announce: announce,
         quit,
-        desktop_library: desktop,
         _lock: lock,
     })
 }

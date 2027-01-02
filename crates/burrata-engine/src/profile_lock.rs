@@ -21,8 +21,6 @@ pub const APP_LOCK_FILE: &str = ".burrata-profile.lock";
 pub const SERVER_LOCK_FILE: &str = "daemon.lock";
 /// Who holds the locks: chooses a message and a wait, never exclusion. Lock
 /// files themselves cannot be read by another process on Windows.
-/// How a client proves a daemon's address is still that daemon: `{url, secret}` of the running one.
-pub const LISTENER_FILE: &str = ".burrata-listener.json";
 const OWNER_FILE: &str = ".burrata-owner.json";
 const LIBRARY_FILE: &str = "burrata.sqlite";
 
@@ -192,8 +190,10 @@ pub fn acquire_within(
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    // Nobody listens for a profile that was free.
-    let _ = fs::remove_file(dir.join(LISTENER_FILE));
+    // Nobody listens for a profile that was free: what an ended process left is stale.
+    for name in ["automation.json", "automation-read.json"] {
+        let _ = fs::remove_file(dir.join(name));
+    }
     let _ = fs::write(
         dir.join(OWNER_FILE),
         format!("{{\"owner\":\"{}\"}}", owner.name()),

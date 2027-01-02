@@ -430,9 +430,7 @@ fn the_desktop_library_is_opened_only_after_an_app_as_new_has_opened_it() {
     let store = burrata_engine::storage_open::open_store(&dir.join("burrata.sqlite")).unwrap();
     assert_eq!(store.settings().unwrap().music_directory, "");
     drop(store);
-    let token = fs::read(dir.join("automation.json")).unwrap();
     drop(running);
-    assert!(!token.is_empty());
 }
 
 /// An automatic backup made without the app lacks the window's preferences, and keeping only the
@@ -519,4 +517,29 @@ async fn a_server_stops_after_a_factory_reset_and_finishes_it_at_the_next_start(
         .unwrap()
         .is_none());
     assert!(next.shutdown().await);
+}
+
+/// What a program learns from a left-over file must be of no use to it.
+#[tokio::test]
+async fn the_token_is_new_at_every_start_and_the_file_goes_with_a_clean_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("server");
+    let file = data.join("automation.json");
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        let mut config = burrata_daemon::DaemonConfig::new(data.clone());
+        config.listen = "127.0.0.1:0".parse().unwrap();
+        config.start_playback = false;
+        config.secrets_file = Some(dir.path().join("secrets.enc"));
+        let running = burrata_daemon::start(config).await.unwrap();
+        let written: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(written["identity"], "server");
+        assert_eq!(written["pid"], std::process::id());
+        let token = written["token"].as_str().unwrap().to_owned();
+        assert!(token.len() >= 64);
+        seen.push(token);
+        running.shutdown().await;
+        assert!(!file.exists());
+    }
+    assert_ne!(seen[0], seen[1]);
 }
