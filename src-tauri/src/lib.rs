@@ -29,6 +29,7 @@ mod artwork_display;
 mod artwork_protocol_trace;
 mod artwork_resource_probe;
 pub mod automation;
+mod background_window;
 pub use burrata_engine::autotag;
 mod background_work_policy;
 pub use burrata_engine::backup;
@@ -10074,15 +10075,55 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
         return builder;
     }
     builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.unminimize();
-            let _ = window.show();
-            let _ = window.set_focus();
+        let gone = app.get_webview_window("main").is_none();
+        let link = launch_spotify_link(argv.into_iter().skip(1));
+        // A page that is only being made takes the link when it asks, like a first start.
+        if let (true, Some(link)) = (gone, &link) {
+            if let Ok(mut pending) = LAUNCH_SPOTIFY_LINK.lock() {
+                *pending = Some(link.clone());
+            }
         }
-        if let Some(link) = launch_spotify_link(argv.into_iter().skip(1)) {
+        // Before the app state exists there is no window to remake.
+        if app.try_state::<AppState>().is_some() {
+            background_window::reopen(app);
+        }
+        if let (false, Some(link)) = (gone, link) {
             let _ = app.emit_to("main", "open-spotify-link", link);
         }
     }))
+}
+
+/// What every main window needs, also one made again after it was closed.
+fn attach_main_window(window: &tauri::WebviewWindow) {
+    let registry = window
+        .state::<Arc<import_drop::ImportDropRegistry>>()
+        .inner()
+        .clone();
+    let event_window = window.clone();
+    window.on_window_event(move |event| match event {
+        tauri::WindowEvent::CloseRequested { api, .. } => {
+            background_window::close_requested(&event_window, api)
+        }
+        tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop {
+            paths, position, ..
+        }) => {
+            let token = registry.register(paths);
+            let payload = import_drop::ImportFileDropEvent {
+                token: token.clone(),
+                kind: import_drop::event_kind_hint(paths),
+                coordinate_space: import_drop::native_drop_coordinate_space(),
+                position: import_drop::DropPoint {
+                    // The event declares whether native units are logical or physical.
+                    x: position.x,
+                    y: position.y,
+                },
+            };
+            if event_window.emit("import-file-drop", payload).is_err() {
+                registry.discard(&token);
+            }
+        }
+        _ => {}
+    });
 }
 
 /// Mark entry into the desktop executable before CLI mode selection.
@@ -10127,33 +10168,10 @@ pub fn run() {
             };
             startup_mark("setup.begin");
             let import_drops = Arc::new(import_drop::ImportDropRegistry::default());
+            app.manage(import_drops.clone());
             if let Some(main_window) = app.get_webview_window("main") {
                 startup_phases::mark(startup_phases::Phase::WindowCreated);
-                let registry = import_drops.clone();
-                let event_window = main_window.clone();
-                main_window.on_window_event(move |event| {
-                    if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop {
-                        paths,
-                        position,
-                        ..
-                    }) = event
-                    {
-                        let token = registry.register(paths);
-                        let payload = import_drop::ImportFileDropEvent {
-                            token: token.clone(),
-                            kind: import_drop::event_kind_hint(paths),
-                            coordinate_space: import_drop::native_drop_coordinate_space(),
-                            position: import_drop::DropPoint {
-                                // The event declares whether native units are logical or physical.
-                                x: position.x,
-                                y: position.y,
-                            },
-                        };
-                        if event_window.emit("import-file-drop", payload).is_err() {
-                            registry.discard(&token);
-                        }
-                    }
-                });
+                attach_main_window(&main_window);
             }
             app.manage(shutdown_signal::install(app.handle().clone())?);
             let resources=release_resource_root(app.handle()).map_err(std::io::Error::other)?;
@@ -10391,6 +10409,7 @@ pub fn run() {
                 );
                 device_sync.set_event_sink(app_context::shared_events(app.handle().clone()));
                 { let sync = device_sync.clone(); tauri::async_runtime::block_on(async move { let _ = sync.spawn(); }); }
+                app.manage(device_sync.clone());
                 automation.set_device_sync(device_sync);
             }
             let webview_audio_transport = webview_audio_transport::WebviewAudioTransport::new();
@@ -10802,6 +10821,7 @@ pub fn run() {
             export_backup_settings,
             preview_backup_restore,
             submit_backup_checkpoint,
+            background_window::closed_window_report,
             inspect_backup_settings,
             apply_backup_settings,
             list_track_files,list_track_info_files,monochrome_check::get_monochrome_verification,monochrome_check::open_monochrome_verification,monochrome_check::submit_monochrome_verification,locate_missing_track_file,remove_missing_track_file_record,set_preferred_track_file,set_remote_playlist_write_sync_enabled,remote_playlist_connection_status,connect_remote_playlist_provider,disconnect_remote_playlist_provider,list_remote_playlists,browse_remote_playlist,browse_youtube_channel_videos,browse_remote_artist,browse_remote_artist_tracks,browse_remote_album_tracks,browse_spotify_track,prepare_spotify_recording_crosswalk,search_remote_playlists,cancel_remote_read,repair_spotify_durations_public,cancel_public_spotify_duration_repair,public_spotify_duration_repair_running,list_remote_playlist_bindings,import_remote_playlists,get_remote_playlist_import_job,cancel_remote_playlist_import,refresh_remote_playlist_binding,get_remote_playlist_sync_preview,search_remote_playlist_writeback_candidates,apply_remote_playlist_sync_preview,get_managed_provider_session_status,start_managed_provider_login,start_managed_provider_background,stop_managed_provider_session,confirm_managed_provider_account,create_verification_playlist,create_youtube_handoff_pairing_code,
@@ -10989,6 +11009,17 @@ pub fn run() {
         .build(context)
         .expect("Cannot start Burrata")
         .run(|app, event| {
+            // Dropping the closed window must not end the app; a real quit has a code.
+            if let tauri::RunEvent::ExitRequested { code: None, api, .. } = &event {
+                if background_window::closed() {
+                    api.prevent_exit();
+                }
+            }
+            // macOS: a click on the Dock icon of a running app.
+            #[cfg(target_os = "macos")]
+            if matches!(event, tauri::RunEvent::Reopen { .. }) && background_window::closed() {
+                background_window::reopen(app);
+            }
             if matches!(event, tauri::RunEvent::Exit) {
                 let state = app.state::<AppState>();
                 if let Some(share) = network_share::global() { share.shutdown_for_exit(); }

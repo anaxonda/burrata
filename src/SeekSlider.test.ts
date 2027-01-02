@@ -4,6 +4,7 @@ import { mount, unmount, tick } from "../node_modules/svelte/src/index-client.js
 import { afterEach, expect, it, vi } from "vitest";
 import { createClassComponent } from "svelte/legacy";
 import SeekSlider from "./SeekSlider.svelte";
+import { windowIdle } from "./lib/window-idle.svelte";
 // @ts-expect-error Node types are outside the app tsconfig.
 import { readFileSync } from "node:fs";
 import * as phone from "./lib/phone.svelte";
@@ -284,4 +285,17 @@ it.each(["disable", "replace"])("recovers keyboard seeking after %s with a lost 
     vi.advanceTimersByTime(150);
     expect(onSeek).toHaveBeenCalledExactlyOnceWith(5);
   } finally { slider.$destroy(); }
+});
+
+it("shows whole seconds while the window is idle", async () => {
+  instance = mount(SeekSlider, { target: document.body, props: { position: 12.25, duration: 100, disabled: false, onSeek: vi.fn() } });
+  const input = document.querySelector("input")!;
+  await tick();
+  expect(input.value).toBe("12.25");
+  try {
+    windowIdle.idle = true; await tick();
+    expect(input.value).toBe("12");
+  } finally { windowIdle.idle = false; }
+  await tick();
+  expect(input.value).toBe("12.25");
 });

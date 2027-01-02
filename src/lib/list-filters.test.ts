@@ -63,3 +63,9 @@ describe("list-filters", () => {
     expect(sanitize(spec, "junk" as never)).toEqual(defaultState(spec));
   });
 });
+
+it("saves nothing for a list whose choices last only while it is open", () => {
+  const spec = { id: "unsaved-list", unsaved: true, sorts: [{ id: "title" as const }] };
+  saveState(spec, { ...defaultState(spec), dir: "desc" });
+  expect(loadState(spec).dir).toBe("asc");
+});

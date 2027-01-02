@@ -1,3 +1,4 @@
+import type { PopularState } from "./popular-albums";
 import type { ArtistRef } from "./artist-types";
 import type { RegionalChartState } from "./regional-song-chart-types";
 
@@ -73,7 +74,8 @@ export interface PlaceBrowse {
   membershipFailed: boolean;
 }
 export interface ArtistPlacesState {
-  mode?: "artists" | "charts";
+  mode?: "artists" | "charts" | "popular";
+  popular?: PopularState;
   chart?: RegionalChartState;
   draft: string;
   query: string;
@@ -120,6 +122,7 @@ export function stripArtistPlaces(state: ArtistPlacesState): ArtistPlacesState {
   return {
     ...state, choices: emptyPlacePage(), places: state.places.map(place => emptyPlaceBrowse(place.area)),
     popularity: {}, popularityFailed: false, evicted: Boolean(state.query || state.places.length),
+    popular: state.popular ? { filters: state.popular.filters } : undefined,
     chart: state.chart ? { ...state.chart, result: null, failed: false, evicted: Boolean(state.chart.result || state.chart.evicted) } : undefined,
   };
 }
@@ -129,7 +132,7 @@ export function loadedArtistPlaceRows(state: ArtistPlacesState): number {
 }
 
 export function artistPlacesSnapshotRows(state: ArtistPlacesState): number {
-  return state.choices.items.length + loadedArtistPlaceRows(state) + (state.chart?.result?.entries.length ?? 0);
+  return state.choices.items.length + loadedArtistPlaceRows(state) + (state.chart?.result?.entries.length ?? 0) + (state.popular?.result?.items.length ?? 0);
 }
 
 export function placePage<T>(previous: LoadedPlaces<T>, page: PlacePage<T>, id: (item: T) => string, offset: number): LoadedPlaces<T> {
