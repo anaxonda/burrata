@@ -34,10 +34,11 @@
   import InfoPopover from './InfoPopover.svelte';
   import LibrarySourcePicker from './LibrarySourcePicker.svelte';
   import ListStatusLine from './ListStatusLine.svelte';
-  import { defaultState, type ListFilterSpec, type ListFilterState, lengthState, lengthValues, durationRange } from './lib/list-filters';
+  import { defaultState, type ListFilterSpec, type ExtraFilter, chosenValues, type ListFilterState, lengthState, lengthValues, durationRange } from './lib/list-filters';
   import { restoreSavedOnce, trackListSpec } from './lib/list-filter-bridge';
   import { isListeningSort, LISTENING_SORTS } from './lib/listening-sort';
   import ListHeader from './ListHeader.svelte';
+  import { countryCodes, countryFilter, type CountryCount } from './lib/country-filter';
   import ListCount from './ListCount.svelte';
   import AlbumDetailView from './AlbumDetailView.svelte';
   import LibraryComposers from './LibraryComposers.svelte';
@@ -97,6 +98,8 @@
   const actionTrackLimit = 10000;
   let showLocalMatch=$state(false);
   const entityGroups = $derived(groupLibraryEntities(items));
+  /** Artists per stored country, as the last first page told it. */
+  let countryCounts = $state.raw<CountryCount[]>([]);
   let albumChoices = $state<Record<string, string>>({});
   let listedSavedCounts = $state<Partial<Record<string, number>>>({});
   let expandedAlbum = $state<{ groupKey: string; editionId: string; tracks: Track[]; savedOnly: boolean; loading: boolean; error: string } | null>(null);
@@ -379,7 +382,7 @@
           kind, artistId: snapshot.entity?.id ?? null, query: snapshot.query,
           source: filteredEntitySource(snapshot.entitySource), ...(showCatalogProviderFilter && snapshot.entityAddedFrom ? { addedFrom: snapshot.entityAddedFrom } : {}), year: snapshot.entityYear || null,
           sort: snapshot.entitySort, descending: snapshot.entityDescending, limit, offset: start,
-          ...(kind === 'artist' ? { artistGrouping: snapshot.artistGrouping } : {}),
+          ...(kind === 'artist' ? { artistGrouping: snapshot.artistGrouping, countries: countryCodes(snapshot.entityCountries ?? []) } : {}),
         });
       };
       const take = (result: { items?: LibraryEntity[]; tracks?: Track[]; total: number }) => {
@@ -388,8 +391,10 @@
       };
       // The first page tells the total; when a longer list is being restored, the pages after it are
       // requested side by side (each sequential page is a full round trip on a slow link).
-      take(await readPage(offset));
+      const first = await readPage(offset);
+      take(first);
       if (!isCurrent()) return;
+      if (!append) countryCounts = (first as Partial<LibraryEntityPage>).countries ?? [];
       const starts: number[] = [];
       for (let start = offset + limit; start < wanted && start < nextTotal; start += limit) starts.push(start);
       for (let i = 0; i < starts.length; i += 6) {
@@ -569,25 +574,25 @@
     id: artistListView ? 'library-artists' : 'library-albums',
     sorts: [...(artistListView ? ['name', 'source', 'tracks'] : ['name', 'artist', 'year', 'source', 'tracks']), 'dateAdded', ...playSorts.map(sort => sort.id)].filter(id => page?.entitySorts?.includes(id) ?? true).map(id => ({ id, label: ENTITY_SORT_LABELS[id] })),
     defaultSort: 'name', defaultDir: 'asc', views: phone ? ['grid', 'list'] as const : undefined, defaultView: 'grid', gridCards: true,
-    extras: !host ? [] : [
+    extras: [...(artistListView && (countryCounts.length || browserState.entityCountries?.length) ? [countryFilter(countryCounts, browserState.entityCountries ?? [])] : []), ...(!host ? [] : [
       ...(artistListView ? [] : [{ id: 'year', label: 'Year', section: 'show' as const, input: 'number' as const, maxLength: 4, placeholder: 'YYYY', ariaLabel: 'Filter albums by year', transient: true, choices: [] }]),
       ...(artistListView ? [{ id: 'grouping', label: 'Artists', section: 'type' as const, none: 'individual', choices: [{ id: 'individual', label: 'Individual artists' }, { id: 'credited', label: 'Credited combinations' }] }] : []),
       ...(showCatalogProviderFilter ? [{ id: 'addedFrom', label: 'Added from', section: 'source' as const, none: '', choices: [{ id: '', label: 'All origins' }, ...LIBRARY_ORIGIN_OPTIONS.map(origin => ({ id: origin.id, label: origin.label }))] }] : []),
-    ],
+    ] as ExtraFilter[])],
   });
   const panelSpec = $derived(trackView ? trackSpec : entitySpec);
   const AVAIL_TO_SHOW: Record<string, 'downloaded' | 'not-downloaded' | undefined> = { local: 'downloaded', 'not-local': 'not-downloaded' };
   const panelView: ListFilterState = $derived(trackView
     ? { ...defaultState(trackSpec), sort: browserState.sort, dir: browserState.descending ? 'desc' : 'asc', show: AVAIL_TO_SHOW[browserState.availability] ? [AVAIL_TO_SHOW[browserState.availability]!] : [], ...lengthState(browserState.minDuration, browserState.maxDuration), ...releaseArguments(browserState) }
     : { ...defaultState(entitySpec), sort: browserState.entitySort, dir: browserState.entityDescending ? 'desc' : 'asc', view: entityLayout,
-        extras: { ...(artistListView ? { grouping: browserState.artistGrouping } : { year: browserState.entityYear }), ...(showCatalogProviderFilter ? { addedFrom: browserState.entityAddedFrom ?? '' } : {}) } });
+        extras: { ...(artistListView ? { country: (browserState.entityCountries ?? []).join(','), grouping: browserState.artistGrouping } : { year: browserState.entityYear }), ...(showCatalogProviderFilter ? { addedFrom: browserState.entityAddedFrom ?? '' } : {}) } });
   function setPanelView(next: ListFilterState) {
     if (trackView) {
       const bounds = lengthValues(next);
       change({ sort: next.sort, descending: next.dir === 'desc', availability: next.show.includes('downloaded') ? 'local' : next.show.includes('not-downloaded') ? 'not-local' : 'all', minDuration: bounds.min, maxDuration: bounds.max, releaseFrom: next.releaseFrom ?? "", releaseTo: next.releaseTo ?? "" });
       return;
     }
-    change({ entitySort: next.sort as LibraryBrowserState['entitySort'], entityDescending: next.dir === 'desc', ...('year' in next.extras ? { entityYear: next.extras.year } : {}), ...(showCatalogProviderFilter ? { entityAddedFrom: next.extras.addedFrom ?? '' } : {}) });
+    change({ ...(artistListView && 'country' in next.extras ? { entityCountries: chosenValues(next, 'country') } : {}), entitySort: next.sort as LibraryBrowserState['entitySort'], entityDescending: next.dir === 'desc', ...('year' in next.extras ? { entityYear: next.extras.year } : {}), ...(showCatalogProviderFilter ? { entityAddedFrom: next.extras.addedFrom ?? '' } : {}) });
     if (artistListView && next.extras.grouping && next.extras.grouping !== browserState.artistGrouping) setArtistGrouping(next.extras.grouping === 'credited' ? 'credited' : 'individual');
     if (next.view && next.view !== entityLayout) setEntityLayout(next.view === 'list' ? 'list' : 'grid');
   }
@@ -601,6 +606,7 @@
     filteredEntitySource(browserState.entitySource), showCatalogProviderFilter ? browserState.entityAddedFrom : null,
     browserState.entityYear, browserState.entitySort, browserState.entityDescending,
     artistListView ? browserState.artistGrouping : null,
+    artistListView ? browserState.entityCountries ?? [] : null,
   ]));
   // A text-only change is applied after a short pause so typing does not run one backend scan per keystroke.
   let lastLoadedQuery: string | null = null;
@@ -692,7 +698,7 @@
       <ListHeader dock bind:value={() => browserState.query, value => change({ query: value })} listName={headerListName} ariaLabel={trackView ? 'Filter saved tracks' : browserState.entity ? 'Filter saved albums' : browserState.tab === 'artists' ? 'Filter saved artists' : 'Filter saved albums'}
         spec={panelSpec} bind:filter={() => panelView, setPanelView} sourceControls={host && !trackView ? entitySourceControls : undefined} trailing={rowTrailing}
         resultCount={error && !total ? undefined : total} noun={trackView ? 'track' : artistListView ? 'artist' : 'album'}
-        activeCount={Number(!trackView && Boolean(browserState.entitySource))} onClear={() => change({ entitySource: '', entityYear: '' })} />
+        activeCount={Number(!trackView && Boolean(browserState.entitySource))} onClear={() => change({ entitySource: '', entityYear: '', entityCountries: [] })} />
     </div>
     <ListStatusLine spec={panelSpec} filter={panelView} shown={trackView ? tracks.length : entityGroups.length} onReset={setPanelView} hideCount />
     {#if browserState.entity?.kind === 'artist'}

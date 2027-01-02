@@ -18,6 +18,10 @@
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import PageError from "./PageError.svelte";
   import ListStatusLine from "./ListStatusLine.svelte";
+  import ArtistRow from "./ArtistRow.svelte";
+  import ActionMenu from "./ActionMenu.svelte";
+  import MenuIcon from "./MenuIcon.svelte";
+  import { artistPictures, linkedArtistPicture } from "./lib/artist-pictures.svelte";
   import ListHeader from "./ListHeader.svelte";
   import FilterPanel from "./FilterPanel.svelte";
   import { matchesListFilter } from "./lib/list-filter";
@@ -33,7 +37,7 @@
   import { initialRegionalChart, type RegionalChartEntry } from "./lib/regional-song-chart-types";
   import { getScrollTop, setScrollTop } from "./lib/page-scroll";
   import {
-    areaQualifier, artistPlaceRows, beginPlaceLabel, confirmsArtistPlace, emptyPlaceBrowse, emptyPlacePage,
+    areaQualifier, artistPlaceRows, confirmsArtistPlace, emptyPlaceBrowse, emptyPlacePage,
     initialArtistPlaces, isCountry, loadedArtistPlaceRows, placePage,
     MAX_COUNTRIES, PLACE_GENRE_LIMIT, PLACE_PAGE, PLACE_QUERY_LIMIT, PLACE_ROWS,
     type ArtistPlace, type ArtistPlacesEntry, type ArtistPlacesState,
@@ -98,12 +102,8 @@
   const popularDefault = $derived(periodId(popularFilters) === "2020");
   // One country for all three choices: the places chosen for artists, else the one chosen for albums.
   const sharedCountries = $derived(countryCodes.length ? countryCodes : popularFilters.countryCode ? [popularFilters.countryCode] : []);
-  // A phone has no row for the choice: its type button reads it.
-  const phoneTypeLabel = $derived.by(() => {
-    const country = activeMode === "popular" ? popularFilters.countryCode && popularCountry : countryCodes.length === 1 ? browser.places[0]!.area.name : "";
-    const short = activeMode === "popular" ? "Albums" : activeMode === "charts" ? "Top songs" : "Artists";
-    return country ? `${country} · ${short}` : activeMode === "artists" ? "By place" : short;
-  });
+  // A phone has no row for the choice: its type button reads it. The chips already say the country.
+  const phoneTypeLabel = $derived(activeMode === "popular" ? "Popular albums" : activeMode === "charts" ? "Top songs" : "Artists");
   const popularActive = $derived([!popularDefault, popularFilters.countryCode, popularFilters.genre, popularFilters.type !== "album", popularFilters.compilations].filter(Boolean).length);
   let genreDraft = $state(""), fromDraft = $state(""), toDraft = $state("");
   $effect(() => {
@@ -388,9 +388,15 @@
     }
   }
 
-  function relationshipLabel(item: ArtistPlace) {
-    const label = beginPlaceLabel(item.artistType);
-    return label === "Born in" ? "Birth" : label === "Formed in" ? "Formation" : "Begin area";
+  let artistMenu = $state.raw<{ item: ArtistPlace; anchor: { x: number; y: number } }>();
+  const regionNames = new Intl.DisplayNames(["en"], { type: "region" });
+  /** "Group · Santiago · 1998–2015 · folk, cueca"; a namesake's note comes first. */
+  function artistFacts(item: ArtistPlace, genres: readonly string[], namesake: boolean): string {
+    const begin = item.beginDate?.slice(0, 4), end = item.endDate?.slice(0, 4);
+    const place = item.beginArea?.name ?? item.associatedArea?.name
+      ?? (item.associatedCountryCode ? regionNames.of(item.associatedCountryCode) : "");
+    return [namesake ? item.disambiguation : "", item.artistType, place, begin ? `${begin}–${end ?? ""}` : "", genres.slice(0, 2).join(", ")]
+      .filter(Boolean).join(" · ");
   }
 </script>
 
@@ -540,6 +546,7 @@
     </label>
     {@render genreChoice()}
     {@render artistSource()}
+    <fieldset class="view-choice"><legend>View</legend><label class="check"><input type="checkbox" checked={artistPictures.show} onchange={event => artistPictures.show = event.currentTarget.checked} /> Show pictures</label></fieldset>
   </div>
 {/snippet}
 
@@ -580,7 +587,7 @@
   <div class="content">
     {#if phoneNav}
       <PhoneSearchHeader {...phoneNav} field={phoneField} bind:filtersOpen onReset={activeMode === "artists" && activeFilters || activeMode === "popular" && popularActive ? resetFilters : undefined}
-        typeLabel={phoneTypeLabel}
+        typeLabel={phoneTypeLabel} typeName={`${phoneTypeLabel} by place`}
         filters={modes.length > 1 || activeMode === "popular" || filterable ? phoneFilters : undefined}
         badge={activeMode === "artists" ? activeFilters : activeMode === "popular" ? popularActive : 0} />
     {/if}
@@ -696,36 +703,12 @@
         <ul class="artists" aria-label="Artists matching the selected place">
           {#each shownRows as row (row.item.artist.id)}
             {@const item = row.item}
-            {@const byCountry = browser.places.length > 1}
-            {@const groupedOrigin = byCountry && row.matches.some(m => m.evidence.exactBegin && m.area.mbid === item.beginArea?.mbid)}
-            {@const groupedAssociation = byCountry && row.matches.some(m => m.evidence.exactAssociation && m.area.mbid === item.associatedArea?.mbid)}
-            <li><button type="button" class="result" onclick={() => onOpenArtist(item)}>
-              <strong>{item.name}</strong>
-              <span class="facts">
-                {#if item.disambiguation}<small>{item.disambiguation}</small>{/if}
-                {#if item.beginArea && !groupedOrigin}<small>{beginPlaceLabel(item.artistType)} {item.beginArea.name}</small>{/if}
-                {#if item.associatedArea && !groupedAssociation}<small>Main association · {item.associatedArea.name}</small>{/if}
-                {#each row.matches as match (match.area.mbid)}
-                  {@const { evidence, area } = match}
-                  {#if byCountry && (evidence.exactBegin || evidence.exactAssociation)}
-                    <small>{area.name} · {[
-                      evidence.exactBegin && relationshipLabel(item), evidence.exactAssociation && "Main association",
-                    ].filter(Boolean).join(" · ")}</small>
-                  {/if}
-                  {#if evidence.countryAssociation && !evidence.exactAssociation}
-                    <small>Recorded country association · {area.name}</small>
-                  {/if}
-                {/each}
-                {#if item.associatedCountryCode && !item.associatedArea && !row.matches.some(match => match.evidence.countryAssociation)}
-                  <small>Recorded country association · {item.associatedCountryCode}</small>
-                {/if}
-                {#if row.genres.length}<small>Genres · {(browser.genre ? row.genres : row.genres.slice(0, 5)).join(", ")}</small>{/if}
-                {#if row.member}<small>In my library{row.plays != null ? ` · ${row.plays} plays` : ""}</small>{/if}
-              </span>
-              {#if browser.sort === "popular" && browser.popularity[item.artist.id] != null}
-                <small class="audience">{browser.popularity[item.artist.id]?.toLocaleString()} worldwide listeners</small>
-              {/if}
-            </button></li>
+            {@const namesake = shownRows.some(other => other.item !== item && other.item.name === item.name)}
+            <ArtistRow name={item.name} facts={artistFacts(item, row.genres, namesake)}
+              factsEnd={row.member ? `In my library${row.plays != null ? ` · ${row.plays} plays` : ""}` : ""}
+              meta={browser.sort === "popular" && browser.popularity[item.artist.id] != null ? `${browser.popularity[item.artist.id]?.toLocaleString()} listeners` : ""}
+              pictures={artistPictures.show} artworkLookup={artistPictures.show ? linkedArtistPicture(call, item.artist) : undefined}
+              onclick={() => onOpenArtist(item)} onmenu={anchor => artistMenu = { item, anchor }} />
           {/each}
         </ul>
       {/if}
@@ -742,7 +725,18 @@
     {/if}
   </div>
 </section>
+{#if artistMenu}
+  {@const chosen = artistMenu.item}
+  <ActionMenu label={`Actions for ${chosen.name}`} title={chosen.name} role="menu" anchor={artistMenu.anchor} onClose={() => artistMenu = undefined}>
+    <button type="button" role="menuitem" onclick={() => { artistMenu = undefined; onOpenArtist(chosen); }}><MenuIcon name="user" />Open artist</button>
+    <a role="menuitem" href={`https://musicbrainz.org/artist/${chosen.artist.id}`} target="_blank" rel="noreferrer" onclick={() => artistMenu = undefined}><MenuIcon name="external" />Open on MusicBrainz</a>
+  </ActionMenu>
+{/if}
+
 <style>
+  .view-choice { border: 0; margin: 0; padding: 0; min-width: 0; }
+  .view-choice legend { padding: 0; font-size: 12px; color: var(--muted); }
+  .artists { list-style: none; margin: 0; padding: 0; }
   .mode-choice { display: grid; grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr)); gap: 6px; }
   .mode-choice button { min-width: 0; min-height: 44px; margin: 0; padding-inline: 4px; white-space: normal; }
   .mode-choice button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
@@ -812,14 +806,6 @@
   ul { margin: .6rem 0; padding: 0; list-style: none; }
   li + li { margin-top: .25rem; }
   .result { display: grid; width: 100%; gap: .18rem; padding: .5rem .65rem; white-space: normal; text-align: start; }
-  .artists li { border-top: 1px solid var(--line); margin: 0; }
-  .artists .result { padding: .65rem .35rem; font-size: .92rem; gap: .25rem .75rem; }
-  .artists .result:not(:hover, :active, :focus-visible) { background: transparent; border-color: transparent; }
-  .facts { display: flex; flex-wrap: wrap; gap: .22rem .85rem; font-weight: 400; }
-  .audience { color: var(--text); font-variant-numeric: tabular-nums; }
-  @container (min-width: 34rem) {
-    .audience { grid-column: 2; grid-row: 1 / 3; justify-self: end; align-self: center; white-space: nowrap; }
-  }
   @container (max-width: 22rem) {
     .place-query { flex-basis: 55%; }
     .selection, .controls, .genre { column-gap: .35rem; }

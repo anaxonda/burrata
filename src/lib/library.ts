@@ -19,7 +19,7 @@ export interface LibraryEntity {
   albumCount: number;
   aliases?: string[];
 }
-export interface LibraryEntityPage { items: LibraryEntity[]; total: number }
+export interface LibraryEntityPage { items: LibraryEntity[]; total: number; /** Artists per ISO country ("" unknown). */ countries?: { code: string; count: number }[] }
 export interface LibraryAlbumTarget { entity: LibraryEntity; familyListingId: string | null }
 export interface LibraryEntityGroup { key: string; entries: LibraryEntity[] }
 export type LibraryEntityLayout = 'grid' | 'list';
@@ -98,6 +98,8 @@ export interface LibraryBrowserState {
   entitySource: string;
   entityAddedFrom?: string;
   entityYear: string;
+  /** Artists tab: chosen countries (ids of lib/country-filter). */
+  entityCountries?: string[];
   entitySort: 'name' | 'artist' | 'year' | 'source' | 'tracks' | 'dateAdded' | 'lastPlayed' | 'myPlays';
   entityDescending: boolean;
   artistGrouping: LibraryArtistGrouping;

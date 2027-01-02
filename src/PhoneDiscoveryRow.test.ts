@@ -24,7 +24,7 @@ const call = vi.fn(async () => ({ items: [], artists: [], truncated: false, next
 it.each([
   ["concerts", LiveConcerts, { allowed: true, entry: {}, request: call }, "Concerts"],
   ["works", WorksDiscovery, { call, onNavigate: () => {}, onBack: () => {} }, "Works"],
-  ["places", ArtistPlaces, { call, entry: {}, initialState: initialArtistPlaces({}), onBack: () => {}, onNavigate: () => {}, onOpenArtist: () => {} }, "By place"],
+  ["places", ArtistPlaces, { call, entry: {}, initialState: initialArtistPlaces({}), onBack: () => {}, onNavigate: () => {}, onOpenArtist: () => {} }, "Artists by place"],
 ])("gives the phone %s page one row with its field and type button", async (type, component, props, label) => {
   vi.spyOn(phone, "isPhone").mockReturnValue(true);
   const chosen = vi.fn();

@@ -104,7 +104,16 @@
             <button type="button" class="fp-chip" aria-pressed={chosen.some(value => value.toLowerCase() === choice.id.toLowerCase())} onclick={() => choose(extra, choice.id)}>{choice.label}</button>
           {/each}
         </div>
-        {#if !short}
+        {#if !short && extra.multi.search}
+          {@const wanted = (typedValues[extra.id] ?? "").trim().toLocaleLowerCase()}
+          <input type="search" class="fp-input" autocomplete="off" placeholder={extra.placeholder ?? "Find…"} aria-label={`Find ${(extra.ariaLabel ?? extra.label).toLocaleLowerCase()}`} value={typedValues[extra.id] ?? ""}
+            oninput={event => { typedValues = { ...typedValues, [extra.id]: event.currentTarget.value }; }} />
+          <div class="fp-chips">
+            {#each extra.choices.filter(choice => !chosen.includes(choice.id) && choice.label.toLocaleLowerCase().includes(wanted)).slice(0, 12) as choice (choice.id)}
+              <button type="button" class="fp-chip" aria-pressed="false" onclick={() => { choose(extra, choice.id); typedValues = { ...typedValues, [extra.id]: "" }; }}>{choice.label}</button>
+            {/each}
+          </div>
+        {:else if !short}
           <select class="fp-input" aria-label={extra.ariaLabel ?? extra.label} value="" onchange={event => { const value = event.currentTarget.value; event.currentTarget.value = ""; if (!chosen.includes(value)) choose(extra, value); }}>
             <option value="">{extra.placeholder ?? "Add…"}</option>
             {#each extra.choices as choice (choice.id)}<option value={choice.id} disabled={chosen.includes(choice.id)}>{choice.label}</option>{/each}

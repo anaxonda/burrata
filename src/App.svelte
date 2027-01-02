@@ -9550,6 +9550,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
      void nativeCommand({action:"queue",tracks:items,mode,loudnessAlbumResource:albumResource,origin:"userQueued"}); return;
 
   }
+  /** "Play the rest of the results": added to the end as part of the list being played, not to "Next up". */
+  function continueSearchQueue(items: Track[]) { void nativeCommand({action:"queue",tracks:items,mode:"append",origin:"context"}); }
   function sortUpcoming(field:TrackSortField,direction:SortDirection) {
 
     void nativeCommand({action:"sort_upcoming",field,direction});
@@ -14105,7 +14107,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     onOpenBandcampPlaylist: (url: string) => void openBandcampPlaylist(url),
     onOpenSpotifyLink: (link: SpotifyLink) => void openSpotifyLink(link),
     onOpenYoutubePlaylist: (url: string) => void openRemotePlaylist("youtube", url),
-    onPlaylistTracks: addTracksToPlaylist, onQueueTracks: remoteParty ? undefined : queueArtistTracks,
+    onPlaylistTracks: addTracksToPlaylist, onQueueTracks: remoteParty ? undefined : queueArtistTracks, onContinueQueue: remoteParty ? undefined : continueSearchQueue,
     onFavorite: (track: Track) => void favorite(track), availableSources, query,
     searchPreset: catalogSearchRequest ? { sourceId: catalogSearchSource, kind: catalogSearchKind, requestId: catalogSearchRequest } : undefined,
     // A guest cannot read the host's connection settings; the server's source list is already cut to what it may search.
