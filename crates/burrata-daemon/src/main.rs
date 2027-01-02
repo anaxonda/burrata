@@ -26,6 +26,8 @@ OPTIONS:
                         listener still serves the local discovery files.
     --tls-san NAME      extra certificate name (host or IP), repeatable;
                         only used when the certificate is first created
+    --loopback-only     listen on this computer only, whatever daemon.json says
+                        (what `burrata-cli start` uses)
     --server-library    take a library that does not say whose it is as this
                         server's own (never for the Burrata app's library)
     --remote-manage     let manage/admin device tokens call manage tools for this
@@ -97,6 +99,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     let mut shutdown_on_stdin_eof = false;
     let mut quit_when_idle = None;
     let mut server_library = false;
+    let mut loopback_only = false;
     let mut args = args;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -129,6 +132,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
             "--shutdown-on-stdin-eof" => shutdown_on_stdin_eof = true,
             "--remote-manage" => remote_manage = true,
             "--server-library" => server_library = true,
+            "--loopback-only" => loopback_only = true,
             "--quit-when-idle" => {
                 let seconds: u64 = args
                     .next()
@@ -264,11 +268,27 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     config.web_ui = web_ui.or_else(|| file.web_ui.map(PathBuf::from));
     config.quit_on_request = quit_when_idle.is_some();
     config.server_library_claimed = server_library;
+    if loopback_only {
+        keep_to_this_computer(&mut config, listen);
+    }
     Ok(Parsed::Run {
         config,
         shutdown_on_stdin_eof,
         quit_when_idle,
     })
+}
+
+/// `--loopback-only`: one listener on this computer, whatever daemon.json says. No HTTPS,
+/// guest or plain-HTTP listener and no pairing over the tailnet.
+fn keep_to_this_computer(config: &mut DaemonConfig, listen: Option<SocketAddr>) {
+    config.listen = listen
+        .filter(|address| address.ip().is_loopback())
+        .unwrap_or_else(|| DEFAULT_LISTEN.parse().expect("default listen"));
+    config.allow_network = false;
+    config.extra_listen.clear();
+    config.guest_http = None;
+    config.allow_ordinary_lan_guests = false;
+    config.tailnet_identity = None;
 }
 
 async fn termination() {
@@ -473,5 +493,33 @@ async fn run_with_runtime() -> ExitCode {
         ExitCode::from(burrata_daemon::backups::RESTART_EXIT_CODE)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod loopback_tests {
+    use super::*;
+
+    #[test]
+    fn a_background_start_never_opens_to_the_network() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("daemon.json"),
+            br#"{"listen":"0.0.0.0:8787","visibleOn":{"localNetwork":true},"guestHttp":{"enabled":true,"allowOrdinaryGuests":true}}"#,
+        )
+        .unwrap();
+        let data_dir = dir.path().to_string_lossy().into_owned();
+        let args = ["--data-dir", data_dir.as_str(), "--listen", "127.0.0.1:0"];
+        let args = args
+            .into_iter()
+            .chain(["--loopback-only"])
+            .map(String::from);
+        let Ok(Parsed::Run { config, .. }) = parse(args) else {
+            panic!("did not parse");
+        };
+        assert_eq!(config.listen, "127.0.0.1:0".parse().unwrap());
+        assert!(!config.allow_network && !config.allow_ordinary_lan_guests);
+        assert!(config.extra_listen.is_empty());
+        assert!(config.guest_http.is_none() && config.tailnet_identity.is_none());
     }
 }

@@ -192,7 +192,7 @@ pub(super) fn start(options: &Start, g: &Globals) -> Result<(), CliError> {
         .env_remove("BURRATA_DATA_DIR")
         .arg("--data-dir")
         .arg(&dir)
-        .args(["--listen", "127.0.0.1:0"])
+        .args(["--listen", "127.0.0.1:0", "--loopback-only"])
         .args(["--quit-when-idle", QUIT_WHEN_IDLE_SECONDS])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
