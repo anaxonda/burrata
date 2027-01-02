@@ -1,0 +1,330 @@
+//! The daemon's line to the desktop window: requests to the page (the UI bridge the app had) and
+//! to the window's own process. Both travel on the window's event stream alone, never on the
+//! shared bus that other clients read.
+use burrata_core::event_sink::{try_emit, EventSink};
+use burrata_engine::playback::PlaybackService;
+use burrata_service::{
+    handlers::WindowBridgeHost,
+    page_requests::{self, PageBridge, ToolError},
+    BoxFuture, CommandError, ErrorCode, ReleaseDownloadHost, UiBridge,
+};
+use burrata_store::storage::Store;
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::{mpsc, oneshot};
+
+const NO_WINDOW: &str = "No Burrata window is open";
+const TWO_WINDOWS: &str = "More than one Burrata window is connected; close the others";
+
+type Answer = Result<Value, String>;
+
+pub struct DaemonWindow {
+    /// One entry per connected event stream.
+    windows: Mutex<Vec<(u64, mpsc::UnboundedSender<Value>)>>,
+    next: AtomicU64,
+    page: PageBridge,
+    /// Requests to the window's process that wait for their answer.
+    asked: Mutex<HashMap<String, oneshot::Sender<Answer>>>,
+    timings: Mutex<Option<Value>>,
+    created_epoch_ms: f64,
+    store: Arc<Store>,
+    playback: Option<Arc<PlaybackService>>,
+    data_dir: PathBuf,
+}
+
+/// One window's stream. Dropping it means that window is gone.
+pub struct Attached {
+    window: Arc<DaemonWindow>,
+    id: u64,
+    pub requests: mpsc::UnboundedReceiver<Value>,
+}
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        let Ok(mut windows) = self.window.windows.lock() else {
+            return;
+        };
+        windows.retain(|(id, _)| *id != self.id);
+        if windows.is_empty() {
+            self.window.page.abandon();
+            if let Ok(mut asked) = self.window.asked.lock() {
+                asked.clear();
+            }
+        }
+    }
+}
+
+impl DaemonWindow {
+    pub fn new(
+        store: Arc<Store>,
+        playback: Option<Arc<PlaybackService>>,
+        data_dir: PathBuf,
+    ) -> Self {
+        Self {
+            windows: Mutex::new(Vec::new()),
+            next: AtomicU64::new(1),
+            page: PageBridge::default(),
+            asked: Mutex::new(HashMap::new()),
+            timings: Mutex::new(None),
+            created_epoch_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_secs_f64() * 1000.0)
+                .unwrap_or(0.0),
+            store,
+            playback,
+            data_dir,
+        }
+    }
+
+    pub fn attach(self: &Arc<Self>) -> Attached {
+        let (sender, requests) = mpsc::unbounded_channel();
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut windows) = self.windows.lock() {
+            windows.push((id, sender));
+        }
+        Attached {
+            window: self.clone(),
+            id,
+            requests,
+        }
+    }
+
+    /// The one window, or the reason there is none to ask.
+    fn only_window(&self) -> Result<mpsc::UnboundedSender<Value>, CommandError> {
+        let unavailable = |why: &str| CommandError::new(ErrorCode::Unsupported, why);
+        let windows = self.windows.lock().map_err(|_| unavailable(NO_WINDOW))?;
+        match windows.as_slice() {
+            [(_, sender)] => Ok(sender.clone()),
+            [] => Err(unavailable(NO_WINDOW)),
+            _ => Err(unavailable(TWO_WINDOWS)),
+        }
+    }
+
+    /// Runs one request against the page, if exactly one window can be asked.
+    async fn asking<T>(
+        &self,
+        work: impl std::future::Future<Output = Result<T, ToolError>>,
+    ) -> Result<T, CommandError> {
+        self.only_window()?;
+        work.await.map_err(Into::into)
+    }
+}
+
+/// The page's events go to the one window.
+impl EventSink for DaemonWindow {
+    fn emit_json(&self, event: &str, payload: Value) {
+        let _ = self.try_emit_json(event, payload);
+    }
+
+    fn try_emit_json(&self, event: &str, payload: Value) -> Result<(), String> {
+        let window = self.only_window().map_err(|error| error.message)?;
+        window
+            .send(json!({"seq":0,"name":event,"payload":payload}))
+            .map_err(|_| NO_WINDOW.into())
+    }
+}
+
+/// Forgets a request whose caller stopped waiting, and tells the window.
+struct Asked<'a> {
+    window: &'a DaemonWindow,
+    id: String,
+}
+
+impl Drop for Asked<'_> {
+    fn drop(&mut self) {
+        let unanswered = self
+            .window
+            .asked
+            .lock()
+            .ok()
+            .and_then(|mut asked| asked.remove(&self.id))
+            .is_some();
+        if unanswered {
+            let _ = try_emit(
+                self.window,
+                "window-app-request-cancelled",
+                json!({"requestId":self.id}),
+            );
+        }
+    }
+}
+
+impl WindowBridgeHost for DaemonWindow {
+    fn page(&self) -> &PageBridge {
+        &self.page
+    }
+
+    fn notify_page(&self, event: &str, payload: Value) {
+        self.emit_json(event, payload);
+    }
+
+    fn page_ready(&self, a: &Value) {
+        let ready = a["ready"].as_bool().unwrap_or(false);
+        self.page.frontend_ready.store(ready, Ordering::Release);
+        if ready {
+            page_requests::record_startup_timings(
+                &self.timings,
+                self.created_epoch_ms,
+                a.get("startupTimings"),
+                a["timeOriginMs"].as_f64(),
+            );
+            if a["startupLibraryComplete"].as_bool().unwrap_or(true) {
+                page_requests::record_startup_library_page(
+                    &self.timings,
+                    a["startupLibraryPageMs"].as_f64(),
+                );
+            }
+        }
+    }
+
+    fn startup_timings(&self) -> Option<Value> {
+        self.timings.lock().ok().and_then(|timings| timings.clone())
+    }
+
+    fn ask_app<'a>(
+        &'a self,
+        kind: &'a str,
+        payload: Value,
+        timeout: Duration,
+    ) -> BoxFuture<'a, Result<Value, CommandError>> {
+        Box::pin(async move {
+            let window = self.only_window()?;
+            let id = uuid::Uuid::new_v4().to_string();
+            let (answer, answered) = oneshot::channel();
+            self.asked
+                .lock()
+                .map_err(|_| CommandError::failed("The window cannot be asked"))?
+                .insert(id.clone(), answer);
+            let _asked = Asked {
+                window: self,
+                id: id.clone(),
+            };
+            window
+                .send(json!({"seq":0,"name":"window-app-request",
+                    "payload":{"requestId":id,"kind":kind,"payload":payload}}))
+                .map_err(|_| CommandError::new(ErrorCode::Unsupported, NO_WINDOW))?;
+            match tokio::time::timeout(timeout, answered).await {
+                Ok(Ok(answer)) => answer.map_err(CommandError::failed),
+                Ok(Err(_)) => Err(CommandError::failed("The Burrata window closed")),
+                Err(_) => Err(CommandError::new(
+                    ErrorCode::Timeout,
+                    "The Burrata window did not answer in time",
+                )),
+            }
+        })
+    }
+
+    fn app_replied(&self, request_id: &str, answer: Answer) {
+        let waiting = self
+            .asked
+            .lock()
+            .ok()
+            .and_then(|mut asked| asked.remove(request_id));
+        if let Some(waiting) = waiting {
+            let _ = waiting.send(answer);
+        }
+    }
+}
+
+impl UiBridge for DaemonWindow {
+    // Pictures and the size of the window are the window process's to take and set; it does not
+    // answer those requests yet.
+    fn capture_main_ui<'a>(&'a self, _: &'a Value) -> BoxFuture<'a, Result<Value, CommandError>> {
+        Box::pin(async { Err(unavailable("Taking a picture of the window")) })
+    }
+    fn resize_app_window<'a>(&'a self, _: &'a Value) -> BoxFuture<'a, Result<Value, CommandError>> {
+        Box::pin(async { Err(unavailable("Resizing the window")) })
+    }
+    fn inspect_playback_layout(&self) -> BoxFuture<'_, Result<Value, CommandError>> {
+        Box::pin(self.asking(self.page.inspect_playback_layout(self)))
+    }
+    fn interact_queue_ui<'a>(&'a self, a: &'a Value) -> BoxFuture<'a, Result<Value, CommandError>> {
+        Box::pin(self.asking(self.page.interact_queue_ui(
+            self,
+            Some(&self.data_dir),
+            self.playback.as_ref(),
+            a,
+        )))
+    }
+    fn set_player_panel<'a>(&'a self, a: &'a Value) -> BoxFuture<'a, Result<Value, CommandError>> {
+        Box::pin(async move {
+            let panel = page_requests::parse_player_panel_request(a)?;
+            self.asking(self.page.set_player_panel(self, panel)).await
+        })
+    }
+    fn search_ui<'a>(&'a self, a: &'a Value) -> BoxFuture<'a, Result<Value, CommandError>> {
+        Box::pin(async move {
+            let request = page_requests::parse_search_ui_request(a)?;
+            self.asking(self.page.search_ui(self, request)).await
+        })
+    }
+    fn search_control<'a>(
+        &'a self,
+        kind: &'a str,
+        a: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, CommandError>> {
+        Box::pin(self.asking(self.page.search_control(self, kind, a)))
+    }
+    fn navigate_ui<'a>(&'a self, a: &'a Value) -> BoxFuture<'a, Result<Value, CommandError>> {
+        Box::pin(async move {
+            let target = page_requests::parse_ui_navigation_request(a)?;
+            self.asking(self.page.navigate_ui(self, &self.store, target))
+                .await
+        })
+    }
+    // Native playback answers these in the handler.
+    fn identify_playing_track<'a>(
+        &'a self,
+        _: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, CommandError>> {
+        Box::pin(async { Err(unavailable("Identification")) })
+    }
+    fn cancel_playing_track_identification<'a>(
+        &'a self,
+        _: &'a Value,
+    ) -> BoxFuture<'a, Result<Value, CommandError>> {
+        Box::pin(async { Err(unavailable("Identification")) })
+    }
+}
+
+impl ReleaseDownloadHost for DaemonWindow {
+    fn start_release_download(&self, a: &Value) -> Result<Value, CommandError> {
+        self.only_window()?;
+        self.page
+            .start_release_download(self, a)
+            .map_err(Into::into)
+    }
+    fn start_local_playlist_download(&self, a: &Value) -> Result<Value, CommandError> {
+        self.only_window()?;
+        self.page
+            .start_local_playlist_download(self, a)
+            .map_err(Into::into)
+    }
+    fn download_status(&self, a: &Value) -> Result<Value, CommandError> {
+        let id = page_requests::parse_release_download_operation_id(a)?;
+        let operations = self
+            .page
+            .release_download_operations
+            .lock()
+            .map_err(|_| CommandError::failed("Download operation registry unavailable"))?;
+        operations
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| CommandError::invalid_argument("Download operation was not found"))
+    }
+}
+
+fn unavailable(what: &str) -> CommandError {
+    CommandError::new(
+        ErrorCode::Unsupported,
+        format!("{what} is not available from the player yet"),
+    )
+}

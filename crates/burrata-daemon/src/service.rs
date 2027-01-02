@@ -25,6 +25,12 @@ const LOGIN_WINDOW_TOOL: &str = "start_managed_provider_login";
 
 const GUIDANCE: &str = "Headless Burrata daemon: data tools and playback control (audio plays on the daemon machine's default output device; unless started with --no-playback). Commands that need the desktop window (UI tools) answer UNSUPPORTED. From a shell, use burrata-cli with --data-dir pointing at the daemon's data directory.";
 
+tokio::task_local! {
+    /// Set while a call or a listing arrives with an assistant credential of this computer. Never
+    /// for paired devices, guests, browser sessions or network clients.
+    pub(crate) static LOCAL_ASSISTANT: ();
+}
+
 pub struct DaemonService {
     pub ctx: ServiceCtx,
     pub(crate) writers: tokio::sync::watch::Sender<bool>,
@@ -124,14 +130,17 @@ impl DaemonService {
             .list()
             .iter()
             // A network client's copy is narrowed again (`narrow_capabilities`).
-            .filter(|spec| self.lists(spec, true))
+            .filter(|spec| self.offers(spec, true))
             .map(|spec| json!({"name":spec.name,"scope":spec.scope.as_str()}))
             .collect();
         Ok(json!({
             "contractVersion":burrata_core::api_version::CONTRACT_VERSION,"schemaVersion":1,
             "server":crate::version::server_json(),
             "tools":tools,"guidance":GUIDANCE,
-            "features":{"headless":true,"uiControl":false,"playbackEngine":self.ctx.playback.is_some()}
+            "features":{"headless":true,
+                "uiControl":LOCAL_ASSISTANT.try_with(|_| ()).is_ok()
+                    && self.ctx.window_bridge.is_some()
+                    && self.ui_control(),"playbackEngine":self.ctx.playback.is_some()}
         }))
     }
 
@@ -146,6 +155,24 @@ impl DaemonService {
         }
         !spec.drives_ui()
             || (own_credential && spec.name == LOGIN_WINDOW_TOOL && self.opens_login_window())
+            || self.asks_page(spec)
+    }
+
+    /// Whether this call is an assistant of this computer asking the window's page.
+    fn asks_page(&self, spec: &CommandSpec) -> bool {
+        LOCAL_ASSISTANT.try_with(|_| ()).is_ok()
+            && self.ctx.window_bridge.is_some()
+            && handlers::PAGE_TOOLS.contains(&spec.name.as_str())
+    }
+
+    /// What a listing shows: `lists`, and page tools only while the user allows them.
+    pub(crate) fn offers(&self, spec: &CommandSpec, own_credential: bool) -> bool {
+        self.lists(spec, own_credential) && (!self.asks_page(spec) || self.ui_control())
+    }
+
+    /// The user's "Allow agents to drive the UI" switch.
+    fn ui_control(&self) -> bool {
+        crate::off_worker(|| burrata_service::policy::ui_control_enabled(&self.ctx.store))
     }
 
     fn opens_login_window(&self) -> bool {
@@ -286,7 +313,11 @@ impl Handler for DaemonService {
     }
 
     fn check_permission(&self, spec: &CommandSpec) -> Result<(), CommandError> {
-        Self::check_tool_permission(spec, self.permissions()?)
+        let permissions = self.permissions()?;
+        if self.asks_page(spec) {
+            return permissions.check_assistant(spec, || self.ui_control());
+        }
+        Self::check_tool_permission(spec, permissions)
     }
 
     fn check_sync_wait_permission<'a>(
@@ -322,6 +353,12 @@ impl Handler for DaemonService {
                 }
                 if let Some(object) = arguments.as_object_mut() {
                     object.insert("dryRun".into(), json!(true));
+                }
+            }
+            // The window shows a brief notice while an assistant acts on it.
+            if self.asks_page(spec) {
+                if let Some(bridge) = &self.ctx.window_bridge {
+                    bridge.notify_page("automation-ui-control", json!({"tool":spec.name}));
                 }
             }
             // The queue belongs to the party while one runs: a device takes control of it as it is.

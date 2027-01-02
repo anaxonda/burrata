@@ -50,6 +50,7 @@ pub mod version;
 pub mod visibility;
 pub mod web;
 pub mod window_access;
+mod window_host;
 
 use burrata_core::event_sink::EventSink;
 use burrata_engine::profile_lock::{self, ProfileLock};
@@ -1089,6 +1090,14 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     // A daemon that stands in for the desktop app does its background library work: the
     // playlist folder watcher and the playlist enrichment. A server or a phone does not.
     let as_desktop = (config.window_access || desktop) && config.own_device_label.is_none();
+    // Only a player started for a window can ask one.
+    let window = config.window_access.then(|| {
+        Arc::new(window_host::DaemonWindow::new(
+            store.clone(),
+            playback.clone(),
+            data_dir.clone(),
+        ))
+    });
     let ctx = ServiceCtx {
         caller: Default::default(),
         store,
@@ -1099,10 +1108,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         history,
         events,
         mutations: Arc::new(tokio::sync::Mutex::new(())),
-        // Remote playlists run over the shared keeper (no browser companion). Browser import,
-        // collection import, playlist enrichment, artist links, mixxx export,
-        // release downloads, YouTube support and the UI bridge are app-side
-        // hosts. Queued-playback receipts are not implemented (see
+        // Remote playlists run over the shared keeper (no browser companion). Browser import and
+        // artist links are app-side hosts. The UI bridge, release downloads and mixxx export
+        // are offered only with a window. Queued-playback receipts are not implemented (see
         // `playback.rs`).
         remote_playlists,
         provider_reads: Some(Arc::new(Default::default())),
@@ -1116,10 +1124,16 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         collection_imports: Some(Arc::new(burrata_service::collection_imports::ServiceHost)),
         artist_links: None,
         playlist_edit: Some(Arc::new(burrata_service::PlaylistEdit)),
-        playlist_export: None,
-        release_downloads: None,
+        playlist_export: config.window_access.then(|| {
+            Arc::new(burrata_service::MixxxExport) as Arc<dyn burrata_service::PlaylistExportHost>
+        }),
+        release_downloads: window
+            .clone()
+            .map(|host| host as Arc<dyn burrata_service::ReleaseDownloadHost>),
         downloads,
-        ui_bridge: None,
+        ui_bridge: window
+            .clone()
+            .map(|host| host as Arc<dyn burrata_service::UiBridge>),
         discovery: Some(discovery),
         youtube_support: Some(match config.youtube_support_host.clone() {
             Some(host) => host,
@@ -1143,7 +1157,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         local_files: Some(local_files.clone()),
         restored: None,
         companion: None,
-        window_bridge: None,
+        window_bridge: window
+            .clone()
+            .map(|host| host as Arc<dyn burrata_service::handlers::WindowBridgeHost>),
     };
     // Remote management enabled on the server (daemon.json `remoteManage` or
     // --remote-manage) also turns the manage permission switch on; without it
@@ -1265,6 +1281,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             raw_playback,
             shutdown.subscribe(),
             credential,
+            window.clone(),
             addr,
         )?)
     } else {

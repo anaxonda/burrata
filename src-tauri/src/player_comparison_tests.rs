@@ -336,6 +336,37 @@ async fn the_window_gets_the_answers_the_app_gets() {
     }
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 
+    // The assistant switches: the app's own answer and the player's, before and after a change.
+    for change in [None, Some((false, true, true))] {
+        let (tool, arguments) = match change {
+            None => ("get_automation_status", json!({})),
+            Some((control, manage, ui_control)) => {
+                app.set_permission_values(control, manage, Some(ui_control))
+                    .unwrap();
+                (
+                    "set_automation_permissions",
+                    json!({"control":control,"manage":manage,"uiControl":ui_control}),
+                )
+            }
+        };
+        let reply: Value = http
+            .post(format!("{url}/v1/window/call"))
+            .bearer_auth(&token)
+            .json(&json!({"name": tool, "arguments": arguments}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reply["isError"], false, "{tool}: {reply}");
+        assert_eq!(
+            reply["structuredContent"]["result"]["permissions"],
+            app.status()["permissions"],
+            "{tool}"
+        );
+    }
+
     // Events of the writes: the same names on both sides.
     let mut app_names = BTreeSet::new();
     while let Ok(Some(message)) =

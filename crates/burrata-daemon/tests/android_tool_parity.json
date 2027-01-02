@@ -2183,6 +2183,50 @@
     "save_current_track_lyrics_to_file": {
       "reason": "",
       "status": "supported"
+    },
+    "get_automation_status": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_automation_permissions": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_automation_frontend_ready": {
+      "reason": "",
+      "status": "supported"
+    },
+    "automation_playback_complete": {
+      "reason": "",
+      "status": "supported"
+    },
+    "automation_queued_playback_update": {
+      "reason": "",
+      "status": "supported"
+    },
+    "automation_layout_complete": {
+      "reason": "",
+      "status": "supported"
+    },
+    "automation_search_ui_complete": {
+      "reason": "",
+      "status": "supported"
+    },
+    "automation_search_controls_complete": {
+      "reason": "",
+      "status": "supported"
+    },
+    "automation_player_panel_complete": {
+      "reason": "",
+      "status": "supported"
+    },
+    "automation_ui_navigation_complete": {
+      "reason": "",
+      "status": "supported"
+    },
+    "window_reply": {
+      "reason": "",
+      "status": "supported"
     }
   }
 }

@@ -410,7 +410,7 @@ const GROUPS: &[(&[&str], Call)] = &[
 pub use companion::CompanionHost;
 pub use local_files::LocalFilesHost;
 pub use restored::RestoredHost;
-pub use window::WindowBridgeHost;
+pub use window::{WindowBridgeHost, PAGE_TOOLS};
 
 /// Tools of the desktop window alone: never listed for, or run for, assistants, paired devices
 /// or guests.

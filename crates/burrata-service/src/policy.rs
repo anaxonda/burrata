@@ -9,6 +9,58 @@ use serde_json::Value;
 use std::{collections::VecDeque, sync::Mutex};
 
 /// Store preference holding [`Permissions`].
+/// Setting: let agents drive the visible UI. Off by default.
+pub const UI_CONTROL_KEY: &str = "automationUiControl";
+/// Isolated qualification and smoke launches (fresh profiles) opt in through the process
+/// environment; nothing reachable over the automation API can set this.
+const UI_CONTROL_ENV: &str = "BURRATA_AUTOMATION_UI_CONTROL";
+
+/// Whether the user allows agents to drive the visible UI.
+pub fn ui_control_enabled(store: &burrata_store::storage::Store) -> bool {
+    std::env::var(UI_CONTROL_ENV).as_deref() == Ok("1")
+        || matches!(
+            store.get_json_preference(UI_CONTROL_KEY),
+            Ok(Some(serde_json::Value::Bool(true)))
+        )
+}
+
+/// The user's assistant switches as saved.
+pub fn permissions(store: &burrata_store::storage::Store) -> Result<Permissions, String> {
+    store
+        .get_json_preference(PERMISSIONS_KEY)
+        .map_err(|e| e.to_string())?
+        .map(serde_json::from_value)
+        .transpose()
+        .map(Option::unwrap_or_default)
+        .map_err(|e| e.to_string())
+}
+
+/// Saves the switches the window shows. Reading stays on; `ui_control` is left alone when absent.
+pub fn set_permission_values(
+    store: &burrata_store::storage::Store,
+    control: bool,
+    manage: bool,
+    ui_control: Option<bool>,
+) -> Result<(), String> {
+    let permissions = Permissions {
+        read: true,
+        control,
+        manage,
+    };
+    store
+        .set_json_preference(
+            PERMISSIONS_KEY,
+            &serde_json::to_value(permissions).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+    if let Some(enabled) = ui_control {
+        store
+            .set_json_preference(UI_CONTROL_KEY, &serde_json::json!(enabled))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 pub const PERMISSIONS_KEY: &str = "automation.permissions.v1";
 pub const AUDIT_CAPACITY: usize = 1_000;
 

@@ -46,6 +46,7 @@ pub mod lyrics_file;
 pub mod media_server;
 pub mod notes;
 pub mod ownership;
+pub mod page_requests;
 pub mod play_view;
 pub mod playback_report;
 pub mod playlist_enrichment;
@@ -79,9 +80,9 @@ pub use events::{
 pub use frontend::{PauseAfterTarget, PlaybackFrontend, SpeakerInfo};
 pub use hosts::{
     ArtistLinkHost, AutoTagHost, BrowserHost, CollectionImportHost, LibraryBackfillHost,
-    LocalPlaybackGuard, PlaylistEdit, PlaylistEditHost, PlaylistEnrichmentHost, PlaylistExportHost,
-    ProviderSessionHost, ReleaseDownloadHost, ServerLibraryHost, SourceSliceHost,
-    StoreSortBackfill, UiBridge, YouTubeSupportHost,
+    LocalPlaybackGuard, MixxxExport, PlaylistEdit, PlaylistEditHost, PlaylistEnrichmentHost,
+    PlaylistExportHost, ProviderSessionHost, ReleaseDownloadHost, ServerLibraryHost,
+    SourceSliceHost, StoreSortBackfill, UiBridge, YouTubeSupportHost,
 };
 pub use registry::{Registry, RegistryError};
 pub use spec::{CommandSpec, Scope, Surfaces, DEFAULT_TIMEOUT_MS, UI_CONTROL_PREFIX};

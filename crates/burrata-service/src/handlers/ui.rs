@@ -28,7 +28,7 @@ pub(super) fn call<'a>(
     Box::pin(async move {
         // Identifying what is playing taps the engine's own decoded audio, so a host that plays through the
         // engine (the Android app and the headless daemon) needs no window for it.
-        if ctx.ui_bridge.is_none() {
+        if ctx.ui_bridge.is_none() || ctx.window_bridge.is_some() {
             if let Some(playback) = ctx.playback.clone().filter(|p| p.native_enabled()) {
                 match name {
                     "identify_playing_track" => {

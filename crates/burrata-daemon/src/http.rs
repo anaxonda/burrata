@@ -2,6 +2,7 @@
 //! `/v1/tools`, `/v1/commands`, `/v1/call`, `/v1/events`, `/v1/events/ws` and
 //! the `/automation/*` aliases. Same bearer rules (full and read-only token,
 //! loopback `Origin` only) and the same response envelope.
+use crate::service::LOCAL_ASSISTANT;
 use crate::{
     remote_http::{self, RemoteState},
     service::DaemonService,
@@ -165,7 +166,8 @@ async fn list_tools(State(state): State<HttpState>, headers: HeaderMap) -> impl 
         .list()
         .iter()
         .filter(|spec| {
-            principal.lists_tool(&spec.name, Some(spec.scope)) && state.service.lists(spec, true)
+            principal.lists_tool(&spec.name, Some(spec.scope))
+                && LOCAL_ASSISTANT.sync_scope((), || state.service.offers(spec, true))
         })
         .map(burrata_service::CommandSpec::tool_definition)
         .collect();
@@ -187,7 +189,7 @@ async fn list_commands(State(state): State<HttpState>, headers: HeaderMap) -> im
     catalog_http::detailed_listing(&headers, |spec| {
         principal.lists_tool(&spec.name, Some(spec.scope))
             && permissions.is_none_or(|permissions| permissions.allows(spec.scope))
-            && state.service.lists(spec, true)
+            && LOCAL_ASSISTANT.sync_scope((), || state.service.offers(spec, true))
     })
 }
 
@@ -232,10 +234,18 @@ async fn call_tool(
         dry_run,
         idempotency_key,
     };
-    let response = match catalog::registry()
-        .dispatch(state.service.as_ref(), &state.service.idempotency, request)
-        .await
-    {
+    // Only this path, reached with this computer's own assistant credentials, may ask the page.
+    let dispatched = LOCAL_ASSISTANT
+        .scope(
+            (),
+            catalog::registry().dispatch(
+                state.service.as_ref(),
+                &state.service.idempotency,
+                request,
+            ),
+        )
+        .await;
+    let response = match dispatched {
         Ok(mut result) => {
             if name == "get_capabilities" {
                 envelope::narrow_capabilities(&mut result, principal);

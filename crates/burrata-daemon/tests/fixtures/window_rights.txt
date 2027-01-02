@@ -30,6 +30,13 @@ x.....xxxxx.. apply_portable_playlist_import
 x.....xxxxx.. apply_selected_analysis
 x.....xxxxx.. apply_verification_playlist_intent
 xxxxxxxxxxxx. assess_download_source
+............. automation_layout_complete
+............. automation_playback_complete
+............. automation_player_panel_complete
+............. automation_queued_playback_update
+............. automation_search_controls_complete
+............. automation_search_ui_complete
+............. automation_ui_navigation_complete
 xxxxxxxxxxx.. browse_directory
 xxxxxxxxxxx.. browse_jellyfin
 xxxxxxxxxxxx. browse_remote_artist_tracks
@@ -144,6 +151,7 @@ xxxxxxxxxxxxx get_artist_top_tracks
 xxxxxxxxxxxxx get_artist_tracks
 xxxxxxxxxxxx. get_asset_by_id
 xxxxxxxxxxx.. get_automation_audit
+............. get_automation_status
 xxxxxxxxxxx.. get_autotag_settings
 xxxxxxxxxxx.. get_autotag_status
 xxxxxxxxxxx.. get_backup_job
@@ -482,6 +490,8 @@ x...xxxxxxx.. session_get
 x...xxxxxxx.. session_save
 x.....xxxxx.. set_album_source
 x.....xxxxx.. set_artist_override
+............. set_automation_frontend_ready
+............. set_automation_permissions
 x.....xxxxx.. set_backup_schedule
 x.....xxxxx.. set_beat_correction
 x...xxxxxxx.. set_device_name
@@ -556,6 +566,7 @@ x.....xxxxx.. update_track_bookmark
 x.....xxxxx.. update_youtube_support
 xxxxxxxxxxx.. verify_spotify_album_membership
 xxxxxxxxxxxx. wait_for
+............. window_reply
 x...xxxxxxx.. write_analysis_cache_record
 xxxxxxxxxxxx. youtube_upload_dates
 # preview of the tools no remote client may run: caller tool answer
