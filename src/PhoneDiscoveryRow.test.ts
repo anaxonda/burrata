@@ -7,6 +7,7 @@ vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-cli
 import ArtistPlaces from "./ArtistPlaces.svelte";
 import LiveConcerts from "./LiveConcerts.svelte";
 import WorksDiscovery from "./WorksDiscovery.svelte";
+import StationSearch from "./StationSearch.svelte";
 import { initialArtistPlaces } from "./lib/artist-places";
 import * as phone from "./lib/phone.svelte";
 
@@ -41,4 +42,19 @@ it.each([
   other.click();
   await tick(); await tick();
   expect(chosen).toHaveBeenCalledTimes(1);
+});
+
+it("gives Radio on a phone one row with the station field, the type button and the filter button", async () => {
+  vi.spyOn(phone, "isPhone").mockReturnValue(true);
+  const target = document.body.appendChild(document.createElement("div"));
+  instance = mount(StationSearch as never, { target, props: { results: () => {}, map: { onOpen: () => {} },
+    phoneNav: { types, type: "radio", onType: () => {} } } as never });
+  await tick();
+  const row = target.querySelector(".phone-search-row")!;
+  expect(row.querySelector('input[aria-label="Search internet radio"]')).not.toBeNull();
+  expect(row.querySelector(".phone-search-type")).not.toBeNull();
+  expect(row.querySelector(".list-header-options")).not.toBeNull();
+  expect(target.querySelector(".station-toolbar")).toBeNull();
+  // The view choice is with the station count, not in a row of its own.
+  expect(target.querySelector('.station-results-heading [aria-label="Station directory view"]')).not.toBeNull();
 });

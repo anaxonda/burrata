@@ -15327,7 +15327,7 @@ describe("native playback frontend", () => {
     document.querySelector<HTMLButtonElement>(".search-panel .intent button")!.click();
     const place = () => document.querySelector<HTMLInputElement>('section.places .place-query input');
     await waitFor(() => expect(place()?.value).toBe("Chile"));
-    const genre = () => document.querySelector<HTMLButtonElement>('section.places [aria-label="Remove genre folk"]');
+    const genre = () => [...document.querySelectorAll<HTMLButtonElement>('section.places [aria-label="Genre tag"] button[aria-pressed="true"]')].find(chip => chip.textContent?.trim().toLowerCase() === "folk") ?? null;
     genre()!.click();
     await settle();
     expect(genre()).toBeNull();

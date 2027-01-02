@@ -763,6 +763,9 @@
       if (activeStationId && activeStationId === playingStationId) void fetchMetadata(activeStationId);
     }
   }
+  // The station search draws the phone's one row itself, with its field and filter button in it.
+  const searchRow = $derived(Boolean(phoneNav && !selectedStation
+    && (directory ? !directory.favorites?.show && directory.canSearch !== false : ownerDiscovery?.show)));
   const stationPlace = $derived(onExploreStationPlace ? stationPlaceLink(selectedStation) : undefined);
   onMount(() => {
     mounted = true;
@@ -773,7 +776,9 @@
 
 {#snippet discoverButton()}<button type="button" class="discover-stations" aria-label="Discover stations" title="Discover stations" onclick={() => ownerDiscovery?.onShow(true)}>{mobileBack ? "Discover" : "Discover stations"}</button>{/snippet}
 <section bind:this={pageElement} class="radio-page" class:directory={browsingDirectory} aria-label="Radio">
-  {#if phoneNav && !selectedStation}
+  {#if searchRow}
+    <h1 class="sr-only">{ownerDiscovery?.show ? "Discover stations" : "Radio"}</h1>
+  {:else if phoneNav && !selectedStation}
     {#snippet radioTitle()}<h1 class="radio-row-title">{ownerDiscovery?.show ? "Discover stations" : "Radio"}</h1>{/snippet}
     <PhoneSearchHeader {...phoneNav} field={radioTitle} />
   {:else}
@@ -858,12 +863,15 @@
     {#if !selectedStation}
       {@const shared = stations.filter(s => s.id.startsWith("shared:"))}
       {@const sharedPending = directory.shared && directory.shared.status !== "ready"}
-      {#if directory.favorites}
-        <div class="radio-directory-options" role="group" aria-label="Radio station views">
-          <button type="button" aria-pressed={!directory.favorites.show} onclick={() => directory?.favorites?.onShow(false)}>Browse stations</button>
-          <button type="button" aria-pressed={directory.favorites.show} onclick={() => directory?.favorites?.onShow(true)}>Saved stations</button>
-        </div>
-      {/if}
+      {#snippet stationViews()}
+        {#if directory?.favorites}
+          <div class="radio-directory-options" role="group" aria-label="Radio station views">
+            <button type="button" aria-pressed={!directory.favorites.show} onclick={() => directory?.favorites?.onShow(false)}>Browse stations</button>
+            <button type="button" aria-pressed={directory.favorites.show} onclick={() => directory?.favorites?.onShow(true)}>Saved stations</button>
+          </div>
+        {/if}
+      {/snippet}
+      {#if !searchRow}{@render stationViews()}{/if}
       {#if directory.favorites?.show}
         {#if directory.favorites.stations.length}
           {@render stationCards(directory.favorites.stations)}
@@ -875,7 +883,7 @@
             {#key searchRestoreRevision}
               <StationSearch initial={directory.search} onFound={directory.onSearch} onDraft={directory.onDraft}
                 browseWorldwide={directory.browseAllowed === true} browseSession={directory.session}
-                maxLookups={3} emptyHint={shared.length ? "" : undefined} map={{ onOpen: chooseStation, onPlay: playFromCard }}>
+                maxLookups={3} phoneNav={searchRow ? phoneNav : undefined} phoneBelow={stationViews} emptyHint={shared.length ? "" : undefined} map={{ onOpen: chooseStation, onPlay: playFromCard }}>
                 {#snippet results(found, selection)}{@render directoryRows(found, selection, false)}{/snippet}
               </StationSearch>
             {/key}
@@ -897,7 +905,7 @@
     {#if !selectedStation}
       {#key searchRestoreRevision}
       <StationSearch initial={ownerDiscovery.search} onFound={ownerDiscovery.onSearch} onDraft={ownerDiscovery.onDraft}
-        browseWorldwide={ownerDiscovery.browseAllowed === true}
+        browseWorldwide={ownerDiscovery.browseAllowed === true} phoneNav={searchRow ? phoneNav : undefined}
         map={{ onOpen: openOwnerResult, onPlay: ownerDiscovery.onPlay ? playOwnerResult : undefined }}>
         {#snippet results(found, selection)}{@render directoryRows(found, selection, true)}{/snippet}
       </StationSearch>

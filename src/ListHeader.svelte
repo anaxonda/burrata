@@ -12,7 +12,11 @@
   import { dismissable } from "./lib/dismiss";
   import { sortLabel } from "./lib/list-filters";
   import { activeCount as specActiveCount, countLabel as formatCount, saveState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
-  let { spec, filter = $bindable(), resultCount, noun = "track", onFilterChange, value = $bindable(""), listName, options, sourceControls, trailing, activeCount = 0, ariaLabel, oninput, onOptionsOpen, onClear, dock = false, totalCount, compact = false, sortName, actions, lead, sortText = false, fieldInPanel = false }: {
+  let { spec, filter = $bindable(), resultCount, noun = "track", onFilterChange, value = $bindable(""), listName, options, sourceControls, trailing, activeCount = 0, ariaLabel, oninput, onOptionsOpen, onClear, dock = false, totalCount, compact = false, sortName, actions, lead, sortText = false, fieldInPanel = false, panelExtra, badgeCount }: {
+    /** For a page that counts its own filters: the badge, instead of counting the spec again. */
+    badgeCount?: number;
+    /** With `spec`: what the page adds at the end of the panel, above Reset. */
+    panelExtra?: Snippet;
     /** Phone: this takes the place of the text field, which then opens with the filter options. */
     lead?: Snippet;
     /** Write the current order beside the sort icon. */
@@ -62,7 +66,7 @@
   const hasOptions = $derived(Boolean(panelField || options || (spec && filter && (!hasSort || panelHasMore))));
   // With sort in its own control the panel only filters; page-supplied `options` may still hold both.
   const panelName = $derived(spec && filter ? "Filter" : "Sort and filter");
-  const badge = $derived((panelField && value.trim() ? 1 : 0) + activeCount + (spec && filter ? specActiveCount(spec, filter) : 0));
+  const badge = $derived(badgeCount ?? (panelField && value.trim() ? 1 : 0) + activeCount + (spec && filter ? specActiveCount(spec, filter) : 0));
   function filterChanged(next: ListFilterState) { if (spec) saveState(spec, next); onFilterChange?.(next); }
   let open = $state(false);
   // With an apply step the panel edits this copy, taken each time it opens.
@@ -275,7 +279,7 @@
 {#snippet filterControls()}
   {#if panelField}<div class="list-header-sheet-field">{@render field()}</div>{/if}
   {#if spec && filter}
-    <div class="list-option-controls"><FilterPanel noDefaults={compact} {spec} {sourceControls} hideSort={hasSort} bind:filter={() => spec.apply ? draft ?? filter! : filter!, next => { if (spec.apply) draft = next; else filter = next; }} count={shownCount} {noun} onchange={spec.apply ? undefined : filterChanged} onApply={spec.apply ? applyDraft : undefined} externalActive={activeCount > 0} onExternalReset={onClear} /></div>
+    <div class="list-option-controls"><FilterPanel noDefaults={compact} {spec} {sourceControls} hideSort={hasSort} bind:filter={() => spec.apply ? draft ?? filter! : filter!, next => { if (spec.apply) draft = next; else filter = next; }} count={shownCount} {noun} onchange={spec.apply ? undefined : filterChanged} onApply={spec.apply ? applyDraft : undefined} externalActive={activeCount > 0} onExternalReset={onClear} children={panelExtra} /></div>
   {:else if options}
     <div class="list-option-controls">{@render options()}</div>
   {/if}

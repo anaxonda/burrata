@@ -41,12 +41,13 @@
   import SortMenu from "./SortMenu.svelte";
   import { modalDialog } from "./lib/modal-dialog";
   import ListHeader from "./ListHeader.svelte";
+  import PhoneSearchHeader, { type PhoneSearchNav } from "./PhoneSearchHeader.svelte";
   import { defaultState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
   import { freshWorldwideStations, locatedWorldwideStations, preferredStationBrowseView, rememberStationBrowseView, sortStationResults,
     stationGenreSuggestions, worldwideGlobeView, worldwideStationLimit, type StationBrowseView } from "./lib/radio-browser-view";
   import { fitRadioMap, limitMapView, stationPoint, worldView } from "./lib/radio-map";
 
-  let { initial, onFound, onDraft, results, map, browseWorldwide = false, browseSession, maxLookups = 8, emptyHint = "Search for a station to start listening." }: {
+  let { initial, onFound, onDraft, results, map, browseWorldwide = false, browseSession, maxLookups = 8, emptyHint = "Search for a station to start listening.", phoneNav, phoneBelow }: {
     initial?: StationSearchState;
     onFound?: (state: StationSearchState) => void;
     onDraft?: (draft: StationSearchDraft) => void;
@@ -57,6 +58,10 @@
     /** Countries times "any" genres one search may combine; guests get fewer. */
     maxLookups?: number;
     map?: { onOpen: (station: RadioStation) => void; onPlay?: (station: RadioStation) => void };
+    /** Phone: the field and the filter button join Back and the type button in the page's one row. */
+    phoneNav?: PhoneSearchNav;
+    /** Phone: what the page keeps above the results, under that row. */
+    phoneBelow?: Snippet;
   } = $props();
 
   const kept = untrack(() => initial);
@@ -348,18 +353,30 @@
 </script>
 
 <div class="station-directory-search" class:has-map={Boolean(map)}>
-  {#if map}
+  {#snippet stationField()}
+    <form class="station-search" onsubmit={(event) => { event.preventDefault(); void searchStations(); }}>
+      <input id={queryId} type="search" enterkeyhint="search" aria-label="Search internet radio" value={searchQuery} oninput={event => { searchQuery = event.currentTarget.value; changeFilters(); }} placeholder="Search stations" maxlength="100" />
+      <button class="primary station-submit" disabled={searching || !canSearch}>{searching ? "Searching…" : "Search"}</button>
+    </form>
+  {/snippet}
+  {#snippet stationFilter()}
+    <ListHeader compact spec={filterSpec} bind:filter={() => filterState, applyFilters} listName="stations" ariaLabel="Country and genre" />
+  {/snippet}
+  {#snippet viewChoice()}
+    <div class="directory-views" role="group" aria-label="Station directory view">
+      {#each views as view}
+        <button type="button" aria-pressed={display === view} title={viewNames[view]} onclick={() => changeDisplay(view)}><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d={viewIcons[view]} /></svg><span class="sr-only">{viewNames[view]}</span></button>
+      {/each}
+    </div>
+  {/snippet}
+  {#if map && phoneNav}
+    <PhoneSearchHeader {...phoneNav} field={stationField} filterControl={stationFilter} />
+    {@render phoneBelow?.()}
+  {:else if map}
     <div class="station-toolbar">
-      <form class="station-search" onsubmit={(event) => { event.preventDefault(); void searchStations(); }}>
-        <input id={queryId} type="search" enterkeyhint="search" aria-label="Search internet radio" value={searchQuery} oninput={event => { searchQuery = event.currentTarget.value; changeFilters(); }} placeholder="Search stations" maxlength="100" />
-        <button class="primary station-submit" disabled={searching || !canSearch}>{searching ? "Searching…" : "Search"}</button>
-      </form>
-      <ListHeader compact spec={filterSpec} bind:filter={() => filterState, applyFilters} listName="stations" ariaLabel="Country and genre" />
-      <div class="directory-views" role="group" aria-label="Station directory view">
-        {#each views as view}
-          <button type="button" aria-pressed={display === view} title={viewNames[view]} onclick={() => changeDisplay(view)}><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d={viewIcons[view]} /></svg><span class="sr-only">{viewNames[view]}</span></button>
-        {/each}
-      </div>
+      {@render stationField()}
+      {@render stationFilter()}
+      {@render viewChoice()}
     </div>
   {:else}
     <form class="station-search" onsubmit={(event) => { event.preventDefault(); void searchStations(); }}>
@@ -437,10 +454,12 @@
     {/if}
     <div class="station-search-results" aria-busy={searching && !loadingWorldwide}>
       {#if !mapOpen && worldStatus}{@render worldwideStatus()}{/if}
-      {#if map && (currentResults.length || regionFilter)}
+      <!-- Phone: the view choice sits with the count, so the top row stays one row. -->
+      {#if map && (phoneNav || currentResults.length || regionFilter)}
         <div class="station-results-heading">
-          <h2>{shown.length} {shown.length === 1 ? "station" : "stations"}</h2>
+          <h2>{#if currentResults.length || regionFilter}{shown.length} {shown.length === 1 ? "station" : "stations"}{/if}</h2>
           <div class="station-result-filters">
+          {#if currentResults.length || regionFilter}
           {@render worldButton()}
           <SortMenu label="Sort loaded stations" showOrder field={resultSort} dir="asc" defaultField="match"
             options={[
@@ -453,6 +472,8 @@
               resultSort = order;
               announceDraft();
             }} />
+          {/if}
+          {#if phoneNav}{@render viewChoice()}{/if}
           </div>
         </div>
       {/if}
@@ -488,6 +509,7 @@
   .station-toolbar .station-search { display: flex; flex: 1; gap: 6px; min-width: 0; }
   .station-toolbar input { flex: 1; width: 0; }
   .station-submit { flex: none; }
+  .station-search-results .directory-views button { width: 34px; }
   .directory-views { display: inline-flex; flex: none; gap: 2px; border: 1px solid var(--line); border-radius: var(--preset-corner, var(--button-radius, 8px)); padding: 1px; background: var(--surface); }
   .directory-views button { display: grid; place-items: center; width: var(--station-control-width, 44px); min-width: 0; padding: 0; border: 1px solid transparent; background: transparent; }
   .directory-views button[aria-pressed="true"] { border-color: var(--accent); background: var(--raised); color: var(--text); }

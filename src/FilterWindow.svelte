@@ -4,12 +4,18 @@
   import type { Snippet } from "svelte";
   import PhoneSheet from "./PhoneSheet.svelte";
 
-  let { onClose, onReset, children }: { onClose: () => void; /** Given only while something is set. */ onReset?: () => void; children: Snippet } = $props();
+  let { onClose, onReset, panel = false, children }: { onClose: () => void; /** Given only while something is set. */ onReset?: () => void;
+    /** The content is the shared filter panel: the window looks like a list's, and Reset is the panel's. */
+    panel?: boolean; children: Snippet } = $props();
 </script>
 
-<PhoneSheet label="Filters" title="Filters" closeX closeLabel="Done" onClear={onReset} clearLabel="Reset" {onClose}>
-  <div class="filter-window">{@render children()}</div>
-</PhoneSheet>
+{#if panel}
+  <PhoneSheet label="Filter" title="Filter" closeX closeLabel="Done" footer={false} fit {onClose}>{@render children()}</PhoneSheet>
+{:else}
+  <PhoneSheet label="Filters" title="Filters" closeX closeLabel="Done" onClear={onReset} clearLabel="Reset" {onClose}>
+    <div class="filter-window">{@render children()}</div>
+  </PhoneSheet>
+{/if}
 
 <style>
   .filter-window { display: grid; gap: 12px; min-width: 0; padding-block-start: 4px; }
