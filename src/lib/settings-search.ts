@@ -57,6 +57,7 @@ const settings: Setting[] = [
   { category: "playback", label: "Crossfade songs", target: "crossfade-settings", keywords: "transitions fade length duration blend gapless" },
   { category: "playback", label: "Fade when skipping", target: "soft-next-setting", keywords: "transitions soft next skip track" },
   { category: "playback", label: "Fade when picking a song", target: "soft-track-selection-setting", keywords: "transitions soft track selection crossfade" },
+  { category: "playback", label: "Fade when pausing", target: "fade-on-pause-setting", keywords: "pause fade out length seconds gentle stop" },
   { category: "playback", label: "Even out volume", target: "loudness-title", keywords: "loudness normalization normalize gain volume level ReplayGain album" },
   { category: "playback", label: "Measure online songs", target: "loudness-online-setting", keywords: "album loudness volume ahead Wi-Fi data" },
   { category: "playback", label: "Output delay", target: "output-delay", keywords: "airplay bluetooth lyrics sync delay latency measure microphone visual beat waveform speaker offset timing fine adjustment test sound music tapping clicks tap to the beat this song's beat remove correction detect again measure exactly measure with the music fix a late speaker slider" },

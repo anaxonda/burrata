@@ -280,6 +280,9 @@ footer.player .player-volume-control .volume {
 footer.player .player-right > .queue-toggle { display:flex; gap:6px; width:auto; min-width:36px; padding:6px; font-size:12px; }
 footer.player .queue-toggle[aria-pressed="true"] { color:var(--accent); background:var(--raised); }
 footer.player .player-transport .play-button.buffering { position:relative; isolation:isolate; overflow:hidden; }
+footer.player .player-transport .play-button.fading .play-button-icon { animation:play-button-fading 1s ease-in-out infinite alternate; }
+@keyframes play-button-fading { to { opacity:.25; } }
+@media(prefers-reduced-motion:reduce) { footer.player .player-transport .play-button.fading .play-button-icon { animation:none; opacity:.55; } }
 footer.player .play-button.has-pause-marker { position: relative; }
 footer.player .play-pause-marker {
   position: absolute; z-index: 2; inset: 2px 2px auto auto;
