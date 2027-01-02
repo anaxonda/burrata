@@ -3828,10 +3828,8 @@ impl SortAvailabilityBackfill {
 
             let store = self.store.clone();
             let result =
-                tokio::task::spawn_blocking(move || {
-                    store.backfill_sort_availability_within(250, burrata_store::storage::SORT_BACKFILL_LOCK_BUDGET)
-                })
-                .await;
+                tokio::task::spawn_blocking(move || store.backfill_sort_availability_batch(250))
+                    .await;
             let updated = match result {
                 Ok(Ok(updated)) => updated,
                 // A failed batch is left pending. A later explicit first-page
@@ -3877,7 +3875,7 @@ impl SortAvailabilityBackfill {
 
             // Each transaction releases the Store lock before yielding, so
             // interactive reads and playback setup get a chance between batches.
-            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
     }
 }
