@@ -15276,7 +15276,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {/if}
       </div>
       {/if}
-      {#if phone && view === "downloads" && !phoneHomeShown && !showQueue}<button type="button" class="phone-downloads-saved" onclick={() => void openPlaylist(DOWNLOADS_PLAYLIST_ID)}>Downloaded tracks <span aria-hidden="true">›</span></button>{/if}
       {#if phone && hasPageOptions && !showQueue && !phoneHomeShown && view !== "directory-browser" && view !== "artist"}
         <button type="button" aria-label="Page options" aria-haspopup="dialog" onclick={openPageOptions}><MenuIcon name="more" /></button>
       {/if}
@@ -16051,7 +16050,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       <LinkedDownloads play={(track) => void playArtistTrack(track)} />
       <DownloadWatches onCount={(count)=>activeDownloadWatchCount=count} onReview={(track)=>openDownloadChooser(track,undefined,undefined,undefined,"slskd")} />
       {#if webDevice.active && !webDevice.active.guest}<ServerDownloads refreshKey={jobs} />{/if}
-      <DownloadsList refreshKey={jobs} playlistTracks={webDownloads || phone ? collections.find(item => item.id === DOWNLOADS_PLAYLIST_ID)?.trackCount : undefined} onSavedSearches={soulseekConfigured ? () => showSavedSoulseekSearches = true : undefined} canShowFile={supports("open_in_file_manager")} onFindSource={(job) => void openDownloadChooser(job.track)} onShowFile={(id) => { const job = jobs.find(item => item.id === id); if (job?.outputPath) void run(() => call("open_in_file_manager", { path: job.outputPath })); }} />
+      <DownloadsList refreshKey={jobs} onDownloadedTracks={phone ? () => void openPlaylist(DOWNLOADS_PLAYLIST_ID) : undefined} playlistTracks={webDownloads || phone ? collections.find(item => item.id === DOWNLOADS_PLAYLIST_ID)?.trackCount : undefined} onSavedSearches={soulseekConfigured ? () => showSavedSoulseekSearches = true : undefined} canShowFile={supports("open_in_file_manager")} onFindSource={(job) => void openDownloadChooser(job.track)} onShowFile={(id) => { const job = jobs.find(item => item.id === id); if (job?.outputPath) void run(() => call("open_in_file_manager", { path: job.outputPath })); }} />
     {:else if view === "library" && mediaServerScope}
       {@const server = mediaServerScope}
       {@const serverStatus = mediaServerStatus(server)}

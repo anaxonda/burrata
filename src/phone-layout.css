@@ -1297,11 +1297,6 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .album-filter-bar .mobile-list-options,
 .app-shell.phone .remote-detail-tools .mobile-list-options { display: none; }
 
-/* Phone Downloads opens the same download list (statuses, filters) as desktop "Download activity"; the saved-tracks playlist stays one tap away. */
-.app-shell.phone .phone-downloads-saved { position: relative; flex: none; margin-inline-start: auto; min-height: 36px !important; /* !important: beats the 44px button rule; ::after keeps the touch area */ padding: 0 12px; white-space: nowrap; }
-.app-shell.phone.phone-small > main > header:has(> .phone-downloads-saved) h1 { font-size: 19px; }
-.app-shell.phone .phone-downloads-saved::after { content: ""; position: absolute; inset: -4px 0; }
-.app-shell.phone.phone-small .phone-downloads-saved { padding: 0 8px; font-size: 12px; }
 /* The requests' heading, info and filter share one row. */
 .app-shell.phone .download-watches { padding: 0 14px 8px; }
 .app-shell.phone .download-watches > article:first-of-type { margin-top: 2px; }
