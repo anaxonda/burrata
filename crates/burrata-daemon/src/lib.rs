@@ -46,6 +46,7 @@ pub mod tokens;
 pub mod version;
 pub mod visibility;
 pub mod web;
+pub mod window_access;
 
 use burrata_core::event_sink::EventSink;
 use burrata_engine::{
@@ -129,6 +130,9 @@ pub struct DaemonConfig {
     /// Let the owner switch the LAN listener on and off at runtime (`set_network_share`),
     /// as the Android app does. Off by default; `listen`/`allow_network` stay the static route.
     pub share_toggle: bool,
+    /// Mount the owner window's routes (`window_access`). Off unless a window will use
+    /// this player: a headless server has none.
+    pub window_access: bool,
     /// Connected Subsonic/Jellyfin sessions, when the host owns them (the desktop app does).
     pub server_library: Option<Arc<dyn burrata_service::ServerLibraryHost>>,
     /// Offer this machine's speakers to clients as an output target
@@ -204,6 +208,7 @@ impl DaemonConfig {
             source_slice_host: None,
             storage_exporter: None,
             share_toggle: false,
+            window_access: false,
             server_library: None,
             speakers: true,
             web_ui: None,
@@ -653,6 +658,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     // no tool path (play_tracks, resume, speakers_take, native output
     // inspection, ...) can reach the machine's audio device.
     let local_output = config.start_playback && config.speakers;
+    let raw_playback = window_access::raw_playback();
     let playback = if local_output {
         // The daemon has no webview session to migrate: it owns the queue
         // natively from the start (an existing queue in this store is kept).
@@ -667,6 +673,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             }),
             Arc::new(playback::PlaybackEvents {
                 downstream: events.clone(),
+                window: raw_playback.clone(),
             }),
             store.clone(),
             acquisition.clone(),
@@ -1044,6 +1051,13 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         let _ = service.share_manager.set(manager.clone());
         manager
     });
+    // The one local credential, new at every start: the automation routes give it their usual
+    // rights, the window's routes the owner's.
+    let credential = burrata_service::local_credential::LocalCredential::generate()?;
+    let tokens = http::Tokens {
+        full: credential.expose().to_owned(),
+        ..tokens
+    };
     let loopback_tokens = Arc::new(tokens.clone());
     let app = http::router(
         service.clone(),
@@ -1080,6 +1094,18 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     jellyfin.set_base_url(format!("http://{addr}"));
     let app = web::guard_host(app, addr, None);
     let (shutdown, mut stop) = watch::channel(false);
+    let app = if config.window_access {
+        app.merge(window_access::router(
+            service.clone(),
+            bus.clone(),
+            raw_playback,
+            shutdown.subscribe(),
+            credential,
+            addr,
+        )?)
+    } else {
+        app
+    };
 
     let mut network_addr = None;
     let mut advertised_sans = Vec::new();

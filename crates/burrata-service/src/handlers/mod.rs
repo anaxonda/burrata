@@ -455,8 +455,11 @@ pub async fn run_off_workers(
         .iter()
         .filter_map(|c| (c.capture)().map(|v| (*c, v)))
         .collect();
+    let scope = ctx.caller;
     tokio::task::spawn_blocking(move || {
         let mut work: BoxFuture<'_, Result<Value, CommandError>> = call(&ctx, &name, arguments);
+        // Result cleaning below the handler asks for the scope, not the context.
+        work = Box::pin(scope.run(work));
         if let Some(principal) = principal {
             work = Box::pin(crate::dispatch::CALLER.scope(principal, work));
         }

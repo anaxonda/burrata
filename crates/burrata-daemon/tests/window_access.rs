@@ -1,0 +1,205 @@
+//! The local credential over the real wire: owner rights only on the window's loopback routes,
+//! automation rights on the automation routes, nothing anywhere else.
+use burrata_daemon::{
+    chain::ChainConfig,
+    embedded::{start_embedded, EmbeddedConfig},
+    start, DaemonConfig, RunningDaemon,
+};
+use burrata_service::local_credential::LocalCredential;
+use reqwest::Client;
+use serde_json::{json, Value};
+use std::{path::Path, time::Duration};
+
+async fn daemon(dir: &Path, window_access: bool) -> RunningDaemon {
+    let mut config = DaemonConfig::new(dir.to_path_buf());
+    config.use_memory_credentials();
+    config.start_playback = false;
+    config.window_access = window_access;
+    start(config).await.unwrap()
+}
+
+/// What the window reads from the player's file.
+struct Window {
+    url: String,
+    token: String,
+}
+
+fn window_of(daemon: &RunningDaemon) -> Window {
+    Window {
+        url: format!("http://{}", daemon.addr),
+        token: daemon.tokens.full.clone(),
+    }
+}
+
+async fn status(http: &Client, url: String, token: &str) -> u16 {
+    http.post(url)
+        .bearer_auth(token)
+        .json(&json!({"name": "get_settings", "arguments": {}}))
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+async fn window_call(http: &Client, window: &Window, name: &str, arguments: Value) -> Value {
+    http.post(format!("{}/v1/window/call", window.url))
+        .bearer_auth(&window.token)
+        .json(&json!({"name": name, "arguments": arguments}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_route_decides_what_the_one_local_value_may_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let daemon = daemon(&data, true).await;
+    let window = window_of(&daemon);
+    let http = Client::new();
+    assert_eq!(window.token.len(), 64);
+
+    let share_dir = dir.path().join("share");
+    std::fs::create_dir_all(&share_dir).unwrap();
+    let mut config = EmbeddedConfig::new(share_dir.clone(), 0);
+    config.bind_ip = "127.0.0.1".parse().unwrap();
+    config.lan_only = false;
+    config.chain = ChainConfig {
+        disable_tailscale: true,
+        ..Default::default()
+    };
+    let shared = start_embedded(daemon.service.ctx.clone(), daemon.bus.clone(), config)
+        .await
+        .unwrap();
+    let pem = std::fs::read(share_dir.join("tls/cert.pem")).unwrap();
+    let tls = Client::builder()
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap())
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap();
+    let network = format!("https://127.0.0.1:{}", shared.addr().port());
+    let local = window.url.clone();
+
+    // The right value, on the network listener.
+    assert_eq!(
+        status(&tls, format!("{network}/v1/call"), &window.token).await,
+        401
+    );
+    let route = status(&tls, format!("{network}/v1/window/call"), &window.token).await;
+    assert!(matches!(route, 401 | 404 | 405), "{route}");
+    // Every other value, on the window's routes.
+    let (_, paired) = daemon
+        .devices
+        .create("paired", burrata_daemon::tokens::Tier::Admin)
+        .unwrap();
+    for token in [
+        daemon.tokens.read_only.as_str(),
+        paired.as_str(),
+        "",
+        &window.token[..63],
+    ] {
+        assert_eq!(
+            status(&http, format!("{}/v1/window/call", window.url), token).await,
+            401
+        );
+    }
+    // The right value, from a web page or through something that passes requests on.
+    for (name, value) in [
+        ("origin", window.url.as_str()),
+        ("host", "rebound.example"),
+        ("x-forwarded-for", "192.0.2.1"),
+    ] {
+        let reply = http
+            .post(format!("{}/v1/window/call", window.url))
+            .bearer_auth(&window.token)
+            .header(name, value)
+            .json(&json!({"name": "get_settings", "arguments": {}}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), 403, "{name}");
+    }
+
+    let nonce = "abcdefghijklmnopqrstuvwxyz";
+    let hello: Value = http
+        .post(format!("{}/v1/window/hello", window.url))
+        .json(&json!({"nonce": nonce}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let credential = LocalCredential::from_value(window.token.clone()).unwrap();
+    assert_eq!(hello["proof"], credential.proof(nonce));
+    assert!(!hello.to_string().contains(&window.token));
+
+    // The window sees this computer's paths; the same value on an automation route does not.
+    let seen = window_call(&http, &window, "get_settings", json!({})).await;
+    assert_eq!(seen["isError"], false, "{seen}");
+    assert!(
+        seen["structuredContent"]["result"]
+            .get("playlistDirectories")
+            .is_some(),
+        "{seen}"
+    );
+    let other: Value = http
+        .post(format!("{local}/v1/call"))
+        .bearer_auth(&daemon.tokens.full)
+        .json(&json!({"name": "get_settings", "arguments": {}}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        other["structuredContent"]["result"]
+            .get("playlistDirectories")
+            .is_none(),
+        "{other}"
+    );
+    // Destructive tools still want their own preview and confirmation.
+    let unconfirmed = window_call(&http, &window, "clear_playback_history", json!({})).await;
+    assert_eq!(
+        unconfirmed["structuredContent"]["error"]["code"], "CONFIRMATION_REQUIRED",
+        "{unconfirmed}"
+    );
+
+    shared.stop().await;
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_start_has_a_new_value_and_no_window_routes_unless_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = daemon(dir.path(), true).await;
+    let old = window_of(&first);
+    first.shutdown().await;
+    let second = daemon(dir.path(), true).await;
+    let new = window_of(&second);
+    assert_ne!(old.token, new.token);
+    let http = Client::new();
+    for path in ["v1/window/call", "v1/call"] {
+        assert_eq!(
+            status(&http, format!("{}/{path}", new.url), &old.token).await,
+            401
+        );
+    }
+    second.shutdown().await;
+    let headless = daemon(dir.path(), false).await;
+    let window = window_of(&headless);
+    let route = status(
+        &http,
+        format!("{}/v1/window/call", window.url),
+        &window.token,
+    )
+    .await;
+    assert!(matches!(route, 404 | 405), "{route}");
+    headless.shutdown().await;
+}

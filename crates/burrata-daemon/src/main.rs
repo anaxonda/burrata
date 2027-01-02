@@ -26,6 +26,7 @@ OPTIONS:
                         listener still serves the local discovery files.
     --tls-san NAME      extra certificate name (host or IP), repeatable;
                         only used when the certificate is first created
+    --window-access     add the owner window's routes on the loopback listener (the desktop app sets this)
     --remote-manage     let manage/admin device tokens call manage tools for this
                         run (like remoteManage in daemon.json) and turn the
                         manage permission switch on; `manage enable` persists it
@@ -85,6 +86,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     let mut start_playback = true;
     let mut speakers = true;
     let mut remote_manage = false;
+    let mut window_access = false;
     let mut web_ui: Option<PathBuf> = None;
     let mut secrets_file: Option<PathBuf> = None;
     let mut shutdown_on_stdin_eof = false;
@@ -119,6 +121,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
             "--no-speakers" => speakers = false,
             "--shutdown-on-stdin-eof" => shutdown_on_stdin_eof = true,
             "--remote-manage" => remote_manage = true,
+            "--window-access" => window_access = true,
             "--secrets-file" => {
                 secrets_file = Some(PathBuf::from(
                     args.next().ok_or("--secrets-file needs a value")?,
@@ -182,6 +185,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     // Owner devices manage by default; `onlyLocalChanges` is the lock. The old
     // `remoteManage` key and `--remote-manage` are still accepted.
     config.remote_manage = file.owners_may_manage() || remote_manage;
+    config.window_access = window_access;
     // Where the server is visible from (Tailscale, local network) decides the addresses it
     // listens on, whatever `--listen` or `listen` named; the port is theirs.
     {

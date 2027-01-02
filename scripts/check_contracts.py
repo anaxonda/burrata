@@ -26,6 +26,14 @@ def registered_command_names(handler):
     return names
 
 class Contracts(unittest.TestCase):
+    def test_window_rights_table_covers_the_command_registry(self):
+        """The Rust test compares who may call what; this says early that it needs renewing."""
+        table = (ROOT / "crates/burrata-daemon/tests/fixtures/window_rights.txt").read_text(encoding="utf-8")
+        listed = [line.split(" ", 1)[1] for line in table.split("# preview", 1)[0].splitlines() if not line.startswith("#")]
+        commands = json.loads((ROOT / "crates/burrata-service/data/commands.json").read_text(encoding="utf-8"))
+        self.assertEqual(listed, sorted(command["name"] for command in commands),
+                         "renew: UPDATE_WINDOW_RIGHTS=1 cargo test -p burrata-daemon --test window_rights")
+
     def test_published_tool_list_follows_the_command_registry(self):
         """The Rust golden tests compare byte for byte, but take half an hour to get there in CI."""
         golden = json.loads((ROOT / "src-tauri/tests/fixtures/automation_tools.golden.json").read_text(encoding="utf-8"))

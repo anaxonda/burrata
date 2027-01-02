@@ -46,7 +46,12 @@ pub fn write_file(data_dir: &Path, name: &str, url: &str, token: &str) -> Result
             file.sync_all()?;
         }
         #[cfg(not(unix))]
-        std::fs::write(&temp, &payload)?;
+        {
+            use std::io::Write;
+            let mut file = crate::local_credential::create_private_file(&temp)?;
+            file.write_all(&payload)?;
+            file.sync_all()?;
+        }
         #[cfg(windows)]
         if target.exists() {
             std::fs::remove_file(&target)?;

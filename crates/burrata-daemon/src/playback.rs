@@ -19,8 +19,8 @@
 use burrata_core::event_sink::EventSink;
 use burrata_engine::playback::PlaybackService;
 use burrata_service::{
-    tracks::strip_native_playback_fields, BoxFuture, CommandError, ErrorCode, PlaybackFrontend,
-    SpeakerInfo,
+    tracks::{strip_native_playback_fields, CallerScope},
+    BoxFuture, CommandError, ErrorCode, PlaybackFrontend, SpeakerInfo,
 };
 use burrata_store::storage::Store;
 use serde_json::{json, Value};
@@ -31,13 +31,27 @@ use std::sync::Arc;
 /// before any API client can read them.
 pub struct PlaybackEvents {
     pub downstream: Arc<dyn EventSink>,
+    /// The window's copy, uncleaned. Nothing is copied while no window listens.
+    pub window: crate::window_access::RawPlayback,
+}
+
+impl PlaybackEvents {
+    fn tell_window(&self, event: &str, payload: &Value) {
+        if self.window.receiver_count() > 0 && event.starts_with("native-playback-") {
+            let _ = self
+                .window
+                .send(Arc::new((event.to_owned(), payload.clone())));
+        }
+    }
 }
 
 impl EventSink for PlaybackEvents {
     fn emit_json(&self, event: &str, payload: Value) {
+        self.tell_window(event, &payload);
         self.downstream.emit_json(event, clean(event, payload));
     }
     fn try_emit_json(&self, event: &str, payload: Value) -> Result<(), String> {
+        self.tell_window(event, &payload);
         self.downstream.try_emit_json(event, clean(event, payload))
     }
 }
@@ -232,7 +246,9 @@ fn unsupported(what: &str) -> CommandError {
 
 fn clean_result(result: Result<Value, String>) -> Result<Value, CommandError> {
     let mut value = result.map_err(CommandError::failed)?;
-    strip_native_playback_fields(&mut value);
+    if !CallerScope::current().shows_host_paths() {
+        strip_native_playback_fields(&mut value);
+    }
     Ok(value)
 }
 

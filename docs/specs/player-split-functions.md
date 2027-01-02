@@ -42,6 +42,24 @@ It is not usable as a coverage figure: "matched" included commands that do not w
 - `get_autotag_jobs` and `get_analysis_status` would silently return only the first 100 rows.
 - Tools that exist but answer "unsupported" on the desktop daemon: playlist enrichment, browser import request, sign-in window.
 
+## Threat model: the local credential
+
+There is one credential for programs on this computer (window, CLI, MCP, daemon admin). The player draws 32 random bytes at each start; the value is valid for that process only and reaches those programs through one file in the library folder that only the same user can read (0600, on Windows a protected access list naming the user; written atomically, removed on a clean stop). **The route decides the rights, not the value**: the automation routes give it what the automation token had (no file paths, assistant switches apply); the routes under `/v1/window/` give it the owner's. Those routes exist only on the loopback listener, and only when the player is started for a window.
+
+| Who | What stops them |
+|---|---|
+| Web pages in a browser (cross-site, DNS rebinding) | Any `Origin` header is refused on the window routes, `Host` must be exactly the listener's address, forwarded headers are refused, no CORS |
+| Network clients, paired devices, guests, party guests | The network listeners have no window routes and do not know the value |
+| Read-only and paired-device tokens on this computer | Not accepted on the window routes; their rights are unchanged (`tests/fixtures/window_rights.txt`) |
+| Another user of the same computer | File permissions; 256 random bits; constant-time comparison |
+| A program that takes over the port after a crash | A caller can ask for a proof (`/v1/window/hello`, HMAC of a fresh number) before sending the value; the old value dies with the restart |
+| The web view, URLs, storage, logs, backups | Only the window's native side holds the value; it is never in a URL, argument, environment or error text; backups take named databases and files |
+| Replayed answers | The window routes have their own idempotency cache |
+
+**Not separated: programs that hold the file.** An assistant with a shell, and the MCP bridge or CLI themselves, hold the same value the window uses. Through Burrata's own tool surfaces they call the automation routes and gain nothing. A program that chose to call the window routes would get what those add over the automation routes: file paths, uncleaned playback rows and no assistant switches (the reset tools, with their confirmation, are already reachable with the full token, and the same user can read the library database). Two values in the one file would close the accidental case, a leaked CLI or MCP value, at little cost; not done, because the decision is one credential.
+
+Destructive tools keep their preview and one-time confirmation. Reset, restore and history clearing stay refused to every network caller.
+
 ## Owner rights: the first thing to build
 
 Today every network caller of the daemon is treated as a stranger to the host's files, even the owner. The window must not be. No current daemon credential gives it that.
@@ -625,8 +643,8 @@ Shared files that every group appends to: `commands.json`, the golden fixture (r
 ## Automatic comparison (same request to app handlers and daemon)
 
 1. **Library**: a Rust helper builds a made-up profile (tracks with tiny generated audio files, playlists, history, notes, bookmarks, stations, a local folder). No network, no keys, null audio output, its own HOME and XDG folders. Copy it twice.
-2. **App side**: the app's own context, `AutomationService::service_ctx_local()` built on `tauri::test::mock_app` (used in T/lib.rs tests; whether the window host types accept the mock runtime is not checked), calling `handlers::call`, which is exactly what `service_tool` does. **Player side**: `burrata_daemon` started on the second copy, `POST /v1/call` with the window credential.
-3. **Cases**: one data file, per command: window arguments, tool, tool arguments, and for writes the read that shows the effect. The existing `src/lib/http-commands-parity.fixtures.ts` is a starting point for arguments.
+2. **App side**: the app's own context, `AutomationService::service_ctx_local()`, calling `handlers::call`, which is exactly what `service_tool` does. Tauri's mock app cannot host `TauriAppContext` and `TauriWindowHost` (they name the real runtime); test doubles for the two traits behind them are enough, with no production change. **Player side**: `burrata_daemon` on the second copy, `POST /v1/window/call` with the local credential.
+3. **Cases** (first ten in `src-tauri/src/player_comparison_tests.rs`; move to one data file when they grow), per command: window arguments, tool, tool arguments, and for writes the read that shows the effect. The existing `src/lib/http-commands-parity.fixtures.ts` is a starting point for arguments.
 4. **Normalise** both answers: replace each profile root with `$LIB`; drop `*At`, `at`, `elapsed*`, `revision`, `queueRevision`, `generation`, `seq`, `version`, `buildId`; number generated ids (`jobId`, `requestId`, UUIDs) by first appearance. Keep array order. Compare the rest exactly, including which keys exist (so a stripped path fails).
 5. **Events**: record the names each side emits per write case and compare the sets.
 6. **Guard**: every SAME and ADAPTED row needs a case or a written reason ("needs network", "needs a sign-in"); the test reads this file and `--check` runs with it. A mock window command test covers the ADAPTED commands whose body does more than one call.

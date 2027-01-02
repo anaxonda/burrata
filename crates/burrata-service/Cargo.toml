@@ -38,6 +38,9 @@ dirs = "7"
 rusqlite = { version = "0.32", features = ["bundled", "collation", "functions", "backup", "hooks"] }
 reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

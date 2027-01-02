@@ -78,7 +78,25 @@ pub enum CallerScope {
     LocalApp,
 }
 
+tokio::task_local! {
+    static SCOPE: CallerScope;
+}
+
 impl CallerScope {
+    /// The scope the host entered for this call with [`CallerScope::run`]; `Remote` otherwise.
+    /// A host decides it in one place; contexts and result cleaning follow it.
+    pub fn current() -> Self {
+        SCOPE.try_with(|scope| *scope).unwrap_or_default()
+    }
+
+    pub async fn run<F: std::future::Future>(self, work: F) -> F::Output {
+        SCOPE.scope(self, work).await
+    }
+
+    pub fn sync<T>(self, work: impl FnOnce() -> T) -> T {
+        SCOPE.sync_scope(self, work)
+    }
+
     pub fn shows_host_paths(self) -> bool {
         self == CallerScope::LocalApp
     }

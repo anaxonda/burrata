@@ -322,11 +322,13 @@ impl Handler for DaemonService {
             if handlers::handles(&spec.name) {
                 use burrata_service::Effect;
                 // The guest mark is task-local and the file worker below is another task.
-                let ctx = if burrata_store::storage::is_guest_call() {
+                let mut ctx = if burrata_store::storage::is_guest_call() {
                     self.ctx.without_host_accounts()
                 } else {
                     self.ctx.clone()
                 };
+                // `Remote` unless the window's own route entered the local scope.
+                ctx.caller = burrata_service::tracks::CallerScope::current();
                 let mut result = if spec.effects.contains(Effect::Filesystem)
                     || spec.effects.contains(Effect::Downloads)
                 {
