@@ -76,10 +76,18 @@ pub fn router(
             ))
         })
     };
-    let auth: events_http::Authenticator = Arc::new(move |headers| {
-        credential_scope(&events_tokens, headers).is_some()
-            || cookie_session(&events_remote, headers).is_some()
-    });
+    let auth: events_http::Authenticator =
+        Arc::new(
+            move |headers| match credential_scope(&events_tokens, headers) {
+                Some(principal) => {
+                    note_owner(&principal);
+                    true
+                }
+                None => cookie_session(&events_remote, headers)
+                    .inspect(crate::remote_http::note_device)
+                    .is_some(),
+            },
+        );
     let album_access: events_http::Authenticator = {
         let tokens = tokens.clone();
         let remote = remote.clone();
@@ -107,16 +115,7 @@ pub fn router(
         .route("/v1/tools", get(list_tools))
         .route("/v1/call", post(call_tool))
         .route("/v1/commands", get(list_commands))
-        // Device-token management: loopback listener, full token only (the
-        // network listener never mounts these).
-        .route("/v1/tokens", get(tokens_list).post(tokens_create))
-        .route("/v1/tokens/{id}", delete(tokens_revoke))
-        .with_state(HttpState {
-            service,
-            tokens,
-            devices,
-            remote,
-        })
+        .with_state(state.clone())
         .layer(DefaultBodyLimit::max(REQUEST_BODY_LIMIT))
         .merge(events_http::router_with_album_source_access(
             bus,
@@ -141,6 +140,13 @@ pub fn router(
             crate::stream::loopback_authorizer(stream_tokens, stream_devices),
             stream_signer,
         ))
+}
+
+/// Only this computer's full credential keeps an idle player awake; the read-only one does not.
+fn note_owner(principal: &Principal) {
+    if *principal == Principal::Full {
+        crate::quit::note_activity();
+    }
 }
 
 fn credential_scope(tokens: &Tokens, headers: &HeaderMap) -> Option<Principal> {
@@ -184,6 +190,7 @@ async fn list_tools(State(state): State<HttpState>, headers: HeaderMap) -> impl 
         }
         return unauthorized_list();
     };
+    note_owner(&principal);
     let tools: Vec<Value> = catalog::registry()
         .list()
         .iter()
@@ -203,6 +210,7 @@ async fn list_commands(State(state): State<HttpState>, headers: HeaderMap) -> im
         }
         return unauthorized_list().into_response();
     };
+    note_owner(&principal);
     let permissions =
         match catalog_http::listing_permissions(&headers, || state.service.permissions()) {
             Ok(permissions) => permissions,
@@ -229,6 +237,7 @@ async fn call_tool(
             Json(envelope::unauthorized_call_body()),
         );
     };
+    note_owner(&principal);
     let call = match call {
         Ok(Json(call)) => call,
         Err(rejection) => {

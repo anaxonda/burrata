@@ -38,7 +38,6 @@ pub fn server_json() -> serde_json::Value {
 }
 
 pub async fn negotiate(request: Request, next: Next) -> Response {
-    crate::quit::note_activity();
     let server = server_info();
     // Exact version and build only go back to a caller that presented a
     // credential and was not refused; everyone else sees the contract range.

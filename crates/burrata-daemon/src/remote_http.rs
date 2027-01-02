@@ -300,6 +300,13 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
         .strip_prefix("Bearer ")
 }
 
+/// A device of the owner keeps an idle player awake by using it; a guest does not.
+pub(crate) fn note_device(device: &Device) {
+    if !device.is_guest() && !device.is_party_guest() {
+        crate::quit::note_activity();
+    }
+}
+
 fn device(state: &RemoteState, headers: &HeaderMap) -> Option<Device> {
     call_device(state, headers).filter(|d| d.tier != crate::tokens::Tier::Downloads)
 }
@@ -1924,6 +1931,7 @@ pub async fn call_response(
             Json(envelope::unauthorized_call_body()),
         );
     };
+    note_device(&device);
     // A cookie is ambient: a cross-site form could send it. The custom header
     // cannot be set by a plain form, and SameSite=Strict covers the rest.
     if bearer(headers).is_none() && !crate::web::same_origin_strict(headers, None) {

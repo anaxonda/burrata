@@ -21,6 +21,12 @@ pub(crate) fn note_activity() {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
 }
 
+pub(crate) fn last_activity() -> Option<Instant> {
+    *LAST_ACTIVITY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 pub(crate) fn active_within(limit: Duration) -> bool {
     LAST_ACTIVITY
         .lock()

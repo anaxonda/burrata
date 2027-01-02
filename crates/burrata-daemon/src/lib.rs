@@ -620,7 +620,8 @@ impl RunningDaemon {
             window.gone_for(),
             window.keeps_playing(),
             self.sounding(),
-            self.busy(),
+            // Somebody else's listening does not keep a player whose window is gone.
+            self.working(false),
             quit::active_within(window_life::Departure::ends_after()),
         );
         match verdict {
@@ -653,6 +654,11 @@ impl RunningDaemon {
 
     /// Sound or running work: what keeps an idle player from quitting besides requests.
     pub(crate) fn busy(&self) -> bool {
+        self.working(true)
+    }
+
+    /// [`Self::busy`], with or without the sound being sent to other devices and guests.
+    fn working(&self, streams: bool) -> bool {
         let ctx = &self.service.ctx;
         let playing = self.sounding();
         let work = || burrata_service::app_status::Work {
@@ -664,7 +670,7 @@ impl RunningDaemon {
                 .device_sync
                 .as_ref()
                 .is_some_and(|sync| sync.exchanging()),
-            transfers: guest_activity::open_streams() > 0
+            transfers: streams && guest_activity::open_streams() > 0
                 || ctx.acquisition.active_transfers() > 0
                 || ctx.downloads.working(),
             writing: self.service.writers.receiver_count() > 0,
@@ -2098,5 +2104,30 @@ mod shutdown_tests {
             .await
             .is_none());
         assert!(profile_lock::acquire(dir.path(), profile_lock::Owner::App).is_err());
+    }
+}
+
+/// When a caller that keeps an idle player awake was last served. For tests.
+#[doc(hidden)]
+pub fn last_activity() -> Option<std::time::Instant> {
+    quit::last_activity()
+}
+
+#[cfg(test)]
+mod departure_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn sound_sent_elsewhere_is_not_work_that_keeps_a_windowless_player() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = DaemonConfig::new(dir.path().to_path_buf());
+        config.use_memory_credentials();
+        config.start_playback = false;
+        let daemon = start(config).await.unwrap();
+        let guest = guest_activity::counted(axum::body::Body::from("sound"));
+        assert!(daemon.busy());
+        assert!(!daemon.working(false));
+        drop(guest);
+        daemon.shutdown().await;
     }
 }
