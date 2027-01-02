@@ -43,7 +43,18 @@ pub(super) fn call<'a>(
                 json!(status)
             }
             "get_playback_diagnostics_report" => {
-                playback_diagnostics_report(&a, burrata_providers::playback_diagnostics::export)?
+                let mut report = playback_diagnostics_report(
+                    &a,
+                    burrata_providers::playback_diagnostics::export,
+                )?;
+                if let Some(frontend) = ctx.playback_frontend.as_deref() {
+                    let snapshot = frontend.playback_snapshot_page(0, 1);
+                    let saved = &snapshot["diagnostics"]["savedQueue"];
+                    if !saved.is_null() {
+                        report["savedQueue"] = saved.clone();
+                    }
+                }
+                report
             }
             "explain_playback_failure" => {
                 let selector = playback_failure_selector(&a)?;

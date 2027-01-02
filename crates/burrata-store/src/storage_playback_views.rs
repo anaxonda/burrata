@@ -91,6 +91,22 @@ fn collect_in(
         }
         keep_manifest_references(&value, &mut keep)?;
     }
+    // A queue kept because it could not be read whole holds on to its views as far as it
+    // can be understood; it never stops a collection.
+    let mut kept = keep.clone();
+    let mut query = conn.prepare("SELECT value FROM settings WHERE key IN ('nativePlaybackQueue.v1.unreadable','nativePlaybackSession.v1.unreadable')").map_err(err)?;
+    let unreadable: Vec<String> = query
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(err)?
+        .filter_map(std::result::Result::ok)
+        .collect();
+    drop(query);
+    for value in unreadable
+        .iter()
+        .filter_map(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+    {
+        let _ = keep_manifest_references(&value, &mut kept);
+    }
     let keep = serde_json::to_string(&keep).map_err(err)?;
     let missing: usize = conn.query_row("SELECT COUNT(*) FROM json_each(?1) j WHERE NOT EXISTS(SELECT 1 FROM playback_view_manifests m WHERE m.id=j.value)", [&keep], |r| r.get(0)).map_err(err)?;
     if missing != 0 {
@@ -98,6 +114,7 @@ fn collect_in(
             "Saved playback references an unavailable view; retaining playback views".into(),
         );
     }
+    let keep = serde_json::to_string(&kept).map_err(err)?;
     let cutoff = chrono::Utc::now()
         .timestamp()
         .saturating_sub(RECENT_GRACE_SECONDS);
@@ -294,6 +311,17 @@ impl Store {
     }
 
     /// No joins against current membership: later library edits must not reorder a running queue.
+    /// Whether the view is still there. An error means it could not be asked.
+    pub fn has_playback_view_manifest(&self, id: &str) -> Result<bool> {
+        self.lock_connection()?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM playback_view_manifests WHERE id=?1)",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(err)
+    }
+
     pub fn playback_view_manifest(&self, id: &str) -> Result<Vec<TrackPrefixEntry>> {
         let conn = self.lock_connection()?;
         let total: usize = conn

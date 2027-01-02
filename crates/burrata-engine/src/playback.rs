@@ -19,6 +19,8 @@ use serde_json::{json, Value};
 mod failed_track_traversal;
 #[path = "playback_album.rs"]
 mod playback_album;
+#[path = "saved_queue.rs"]
+mod saved_queue;
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
@@ -1595,6 +1597,8 @@ struct State {
     queue_revision: u64,
     published_queue_revision: Option<u64>,
     persisted_queue_revision: Option<u64>,
+    /// What happened to a saved queue that could not be read whole, for diagnostics.
+    saved_queue_note: Option<Value>,
     persisted_session: Option<PersistedSessionKey>,
     index: usize,
     position: f64,
@@ -1729,6 +1733,7 @@ impl Default for State {
             queue_revision: 0,
             published_queue_revision: None,
             persisted_queue_revision: None,
+            saved_queue_note: None,
             persisted_session: None,
             index: 0,
             position: 0.,
@@ -2040,6 +2045,9 @@ impl State {
         .flatten()
         .collect::<Vec<_>>();
         let mut value = json!({"engine":if native{"native"}else{"webview"},"revision":self.revision,"queueRevision":self.queue_revision,"queuedOperationId":self.queued_operation_id,"generation":self.generation,"status":self.status,"trackId":self.track().map(|t|&t.id),"track":self.track().map(|row|self.display_track(row)),"entryId":self.entries.get(self.index),"candidate":self.candidate,"currentIndex":if self.queue.is_empty(){-1}else{self.index as i64},"position":self.position,"duration":self.duration,"volume":self.volume,"repeat":self.repeat,"shuffle":self.shuffle,"paused":self.status!="playing","playWhenReady":self.play_when_ready(),"canSeek":self.station.is_none()&&self.duration>0.,"canVolume":true,"playerMessage":self.message,"quality":self.quality,"loudnessNormalization":self.loudness_status,"chapter":self.chapter(),"radioNowPlaying":self.radio_now,"radioHistory":self.radio_history,"radioQueueHistory":self.radio_queue_history,"radioSessionId":if self.station.is_some(){Some(self.session.as_str())}else{None},"radioOccurrenceId":self.radio_occurrence_id,"seekSerial":self.seek_serial,"previewKind":"native","diagnostics":{"firstAudioMs":self.first_audio_ms,"sourceReadyMs":self.source_ready_ms,"seekFirstAudioMs":self.seek_first_audio_ms,"operationId":self.operation_id,"operationKind":self.operation_kind,"operationTrace":operation_trace,"clientStartedAtMs":self.operation_client_started_at_ms,"clickToIpcMs":self.operation_click_to_ipc_ms,"commandSerializedBytes":self.operation_command_bytes,"seekOperationId":self.seek_operation_id,"seekTrace":seek_trace,"seekClientStartedAtMs":self.seek_client_started_at_ms,"seekClickToIpcMs":self.seek_click_to_ipc_ms,"seekCommandSerializedBytes":self.seek_command_bytes,"seekOperationFirstAudioMs":self.seek_operation_first_audio_ms,"recoveryCount":self.recovery,"bufferingCount":self.buffering_count,"decoder":self.decoder_diagnostics,"lastBuffering":self.last_buffering,"lastRecovery":self.last_recovery,"lastLocalStorageFailure":self.last_local_storage_failure,"lastSourceFailure":self.last_source_failure,"lastSkippedTrackFailure":self.last_skipped_track_failure,"output":crate::output_buffer::status()}});
+        if let Some(note) = &self.saved_queue_note {
+            value["diagnostics"]["savedQueue"] = note.clone();
+        }
         if let Some(generation) = self.startup_rescue_generation {
             value["diagnostics"]["startupRescueGeneration"] = json!(generation);
         }
@@ -2982,6 +2990,8 @@ struct Inner {
     persistence_requested: watch::Sender<u64>,
     commands: tokio::sync::Mutex<()>,
     migration_pending: AtomicBool,
+    /// The saved queue has not been read: nothing is saved over it until it has.
+    saved_queue_unread: AtomicBool,
     output: NativeOutput,
     observed_analysis: Arc<crate::observed_analysis::ObservedAnalysis>,
     stream_loudness: Arc<crate::stream_loudness::StreamLoudnessObserver>,
@@ -3590,27 +3600,14 @@ impl PlaybackService {
         let (updates, _) = watch::channel(json!({"engine":"native","status":"idle"}));
         let (audible, _) = watch::channel(false);
         let (radio_events, mut radio_rx) = mpsc::unbounded_channel();
-        let mut state = State::default();
-        if let Some(mut saved) = store
-            .get_json_preference(SESSION_KEY)?
-            .filter(|_| !migration_pending)
-        {
-            let merged = if saved.get("tracks").and_then(Value::as_array).is_none() {
-                match store.get_json_preference(QUEUE_KEY)? {
-                    Some(queue) => merge_persisted_queue(&mut saved, &queue),
-                    None => Err("Saved playback queue is missing".into()),
-                }
-            } else {
-                Ok(())
-            };
-            if merged
-                .and_then(|()| restore_view_state(&mut state, &saved, &store))
-                .is_err()
-            {
-                state = State::default();
-                state.message = "Saved playback state could not be restored".into();
+        let (state, saved_queue_unread) = if migration_pending {
+            (State::default(), false)
+        } else {
+            match saved_queue::load(&store) {
+                Ok(state) => (state, false),
+                Err(saved_queue::Unread) => (saved_queue::unread_state(), true),
             }
-        }
+        };
         let observed_analysis = crate::observed_analysis::ObservedAnalysis::new(store.clone());
         let (persistence_requested, mut persistence_requests) = watch::channel(0u64);
         let analysis_events = event_sink.clone();
@@ -3635,6 +3632,7 @@ impl PlaybackService {
                 persistence_requested,
                 commands: tokio::sync::Mutex::new(()),
                 migration_pending: AtomicBool::new(migration_pending),
+                saved_queue_unread: AtomicBool::new(saved_queue_unread),
                 output,
                 loudness_verification: Arc::new(
                     crate::loudness_manager::LocalVerificationMemo::default(),
@@ -3659,6 +3657,9 @@ impl PlaybackService {
                     service.stream_loudness_measured(generation, info);
                 }
             }));
+        if saved_queue_unread {
+            service.retry_saved_queue();
+        }
         let weak = Arc::downgrade(&service);
         burrata_core::rt::spawn(async move {
             while persistence_requests.changed().await.is_ok() {
@@ -5102,6 +5103,9 @@ impl PlaybackService {
     pub fn checkpoint_for_backup(&self) -> Result<PlaybackBackupCheckpoint, String> {
         if self.inner.migration_pending.load(Ordering::Acquire) {
             return Err("Native playback session migration is pending".into());
+        }
+        if !self.saved_queue_is_read() {
+            return Err("The saved playback queue could not be read yet. Try again".into());
         }
         let _persistence = self
             .inner
@@ -10157,7 +10161,7 @@ impl PlaybackService {
             .send_modify(|revision| *revision = revision.wrapping_add(1));
     }
     fn persist_blocking(&self) {
-        if self.inner.migration_pending.load(Ordering::Acquire) {
+        if self.inner.migration_pending.load(Ordering::Acquire) || !self.saved_queue_is_read() {
             return;
         }
         persist_playback_state(

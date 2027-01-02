@@ -2979,6 +2979,59 @@ impl Store {
         }
         transaction.commit().map_err(err)
     }
+    /// The saved playback session and queue, exactly as stored.
+    pub fn saved_playback_text(&self) -> Result<[Option<Vec<u8>>; 2]> {
+        let connection = self.lock_connection()?;
+        let read = |key: &str| {
+            connection
+                .query_row(
+                    "SELECT CAST(value AS BLOB) FROM settings WHERE key=?1",
+                    [key],
+                    |row| row.get::<_, Option<Vec<u8>>>(0),
+                )
+                .optional()
+                .map(Option::flatten)
+                .map_err(err)
+        };
+        Ok([
+            read("nativePlaybackSession.v1")?,
+            read("nativePlaybackQueue.v1")?,
+        ])
+    }
+
+    /// Copy the saved session and queue, byte for byte, to keys nothing else writes, in
+    /// place of any earlier copy. More than `limit` bytes are not copied.
+    pub fn keep_saved_playback(&self, limit: u64) -> Result<()> {
+        const KEYS: &str = "('nativePlaybackSession.v1','nativePlaybackQueue.v1')";
+        let mut connection = self.lock_connection()?;
+        let transaction = connection.transaction().map_err(err)?;
+        let (rows, bytes): (i64, i64) = transaction
+            .query_row(
+                &format!(
+                    "SELECT COUNT(*), COALESCE(SUM(length(CAST(value AS BLOB))),0)
+                     FROM settings WHERE key IN {KEYS}"
+                ),
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(err)?;
+        if rows == 0 {
+            return Ok(());
+        }
+        if u64::try_from(bytes).map_or(true, |bytes| bytes > limit) {
+            return Err("The saved playback queue is too large to keep a copy of".into());
+        }
+        transaction
+            .execute_batch(&format!(
+                "DELETE FROM settings WHERE key IN ('nativePlaybackSession.v1.unreadable',
+                                                    'nativePlaybackQueue.v1.unreadable');
+                 INSERT INTO settings(key,value)
+                     SELECT key||'.unreadable', value FROM settings WHERE key IN {KEYS};"
+            ))
+            .map_err(err)?;
+        transaction.commit().map_err(err)
+    }
+
     /// Durable state owned by the playlist synchronizer. Keeping this in SQLite means
     /// source bindings and immutable snapshots survive a missing or moved playlist file.
     pub fn playlist_sync_generation(&self) -> Result<(i64, i64)> {
