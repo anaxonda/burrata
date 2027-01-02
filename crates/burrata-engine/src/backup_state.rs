@@ -281,9 +281,9 @@ pub struct RestoreStateSummary {
 }
 
 #[derive(Debug, Clone)]
-struct TableSpec {
-    name: &'static str,
-    columns: &'static [&'static str],
+pub(crate) struct TableSpec {
+    pub(crate) name: &'static str,
+    pub(crate) columns: &'static [&'static str],
 }
 
 // Never take identifiers or executable SQL from the archive. Column lists are
@@ -351,6 +351,35 @@ fn validate_library_schema(version: i64, supported: i64) -> Result<()> {
         "This backup uses unsupported library schema {version}. Update Burrata and try again."
     ))
 }
+
+/// What every Burrata library has had since its first schema. An archive without them is
+/// not reconstructed, and a database without them never replaces or counts as a library.
+pub(crate) const REQUIRED_LIBRARY: &[TableSpec] = &[
+    TableSpec {
+        name: "works",
+        columns: &["id"],
+    },
+    TableSpec {
+        name: "recordings",
+        columns: &["id", "work_id"],
+    },
+    TableSpec {
+        name: "catalog_listings",
+        columns: &["id", "provider", "provider_id", "recording_id", "metadata"],
+    },
+    TableSpec {
+        name: "collections",
+        columns: &["id", "name"],
+    },
+    TableSpec {
+        name: "local_assets",
+        columns: &["id"],
+    },
+    TableSpec {
+        name: "settings",
+        columns: &["key", "value"],
+    },
+];
 
 const LIBRARY_TABLES: &[TableSpec] = &[
     TableSpec {
@@ -539,7 +568,7 @@ const SHARED_ENTRY_IDS: TableSpec = TableSpec {
     columns: &["playlist_id", "occurrence_id", "entry_id"],
 };
 
-const HISTORY_TABLES: &[TableSpec] = &[TableSpec {
+pub(crate) const HISTORY_TABLES: &[TableSpec] = &[TableSpec {
     name: "playback_history",
     columns: &[
         "session_id",
@@ -2791,17 +2820,11 @@ fn merge_library(
             ));
         }
     }
-    for required in [
-        "works",
-        "recordings",
-        "catalog_listings",
-        "collections",
-        "local_assets",
-        "settings",
-    ] {
-        if !table_exists(source, required)? {
+    for required in REQUIRED_LIBRARY {
+        if !table_exists(source, required.name)? {
             return Err(format!(
-                "Backup library is missing required table {required}"
+                "Backup library is missing required table {}",
+                required.name
             ));
         }
     }
@@ -5196,7 +5219,7 @@ fn object_exists(conn: &Connection, name: &str) -> Result<bool> {
     )
     .map_err(err)
 }
-fn is_plain_table(conn: &Connection, table: &str) -> Result<bool> {
+pub(crate) fn is_plain_table(conn: &Connection, table: &str) -> Result<bool> {
     let mut stmt = conn.prepare("PRAGMA table_list").map_err(err)?;
     let rows = stmt
         .query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
@@ -5209,7 +5232,7 @@ fn is_plain_table(conn: &Connection, table: &str) -> Result<bool> {
     }
     Ok(false)
 }
-fn table_columns(conn: &Connection, table: &str) -> Result<HashSet<String>> {
+pub(crate) fn table_columns(conn: &Connection, table: &str) -> Result<HashSet<String>> {
     if !table_exists(conn, table)? {
         return Ok(HashSet::new());
     }

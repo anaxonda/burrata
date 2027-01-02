@@ -83,15 +83,31 @@ fn preference(connection: &Connection, key: &str) -> rusqlite::Result<Option<Val
         .and_then(|text| serde_json::from_str(&text).ok()))
 }
 
-/// Without a write-ahead log the file alone is the database, and `immutable` reads it without
-/// creating anything beside it. With one, SQLite must read the log too.
+/// Without a write-ahead log or a rollback journal the file alone is the database, and
+/// `immutable` reads it without creating anything beside it. With either, SQLite must read
+/// that too, and a journal a crash left has to be applied, which takes a writable handle.
 fn open_read_only(path: &Path) -> Result<Connection, String> {
-    let mut log = path.as_os_str().to_owned();
-    log.push("-wal");
-    let logged = std::fs::metadata(log).is_ok_and(|data| data.len() > 0);
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let holds = |suffix: &str| -> Result<bool, String> {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        match std::fs::metadata(&name) {
+            Ok(data) => Ok(data.len() > 0),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(format!(
+                "cannot check {}: {error}",
+                Path::new(&name).display()
+            )),
+        }
+    };
+    let (logged, journalled) = (holds("-wal")?, holds("-journal")?);
+    let access = if journalled {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    };
+    let flags = access | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let opened = match path.to_str() {
-        Some(text) if !logged => {
+        Some(text) if !logged && !journalled => {
             Connection::open_with_flags(immutable_uri(text), flags | OpenFlags::SQLITE_OPEN_URI)
         }
         _ => Connection::open_with_flags(path, flags),

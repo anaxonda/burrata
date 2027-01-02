@@ -128,9 +128,22 @@ the other database of the pair as the journal says. The recovery copy is a snaps
 made by SQLite, so what is only in the write-ahead log is in it. A journal that is
 refused is kept, and nothing opens.
 
-Not guaranteed on Windows: a folder cannot be flushed there, so after a power cut a
-just created or renamed file may be missing. The restore then stops or repeats from
-what is there; it does not delete copies it could not verify.
+How a restore and a factory reset change files:
+
+- Nothing is touched unless the staging, recovery and profile folders are real folders (no
+  link) and different ones by file identity.
+- A database is handled with its `-wal`, `-shm` and `-journal` files as one set. A link or a
+  second name is refused; a rollback journal is applied by SQLite before anything is copied.
+- Until the first live file changes, any failure gives the restore up: the journal is removed
+  and the library stays. After that, the old pair comes back from the verified recovery
+  copies; the recovery archive is not needed for it.
+- A start takes the lock before it opens a database, so even a refused start leaves the lock
+  files behind.
+
+Not guaranteed on Windows: a rename over a file is written through, but a folder cannot be
+flushed there, so after a power cut a just created or removed file may be missing or back.
+A rename over a file another program holds open fails and is tried again at the next start.
+Access lists are not checked (whoever could change them is the same user).
 
 No trusted state is kept outside the profile: whoever can write there can delete
 the library anyway.

@@ -1,5 +1,5 @@
 //! Cold-start discard of Burrata's own profile, before SQLite is opened.
-use crate::backup_archive::sync_directory;
+use crate::{backup_archive::sync_directory, restore_files};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -162,8 +162,10 @@ pub fn prepare_startup(profile: &Path, restore_pending: bool) -> Result<Startup,
             rollback_entries(profile, &quarantine, entries).map_err(|rollback_error| {
                 format!("Factory reset stopped and could not restore the previous profile: {error}. {rollback_error}. Keep {} and contact support.", quarantine.display())
             })?;
+            // The failure is on record before the folder it belongs to goes.
+            let failed = fail(profile, &mut journal, error)?;
             let _ = fs::remove_dir(&quarantine);
-            return fail(profile, &mut journal, error);
+            return Ok(failed);
         }
         journal.phase = Phase::Applied;
         write_journal(profile, &journal, false)?;
@@ -219,7 +221,7 @@ fn clean_finished_quarantine(
         if actual.len() != expected.len() {
             return Err("The work folder contains unexpected files.".into());
         }
-        fs::remove_dir_all(quarantine).map_err(|error| error.to_string())
+        restore_files::remove_dir_all(quarantine)
     };
     if let Err(error) = cleanup() {
         let Phase::Finished { warning } = &mut journal.phase else {
@@ -278,7 +280,7 @@ pub fn acknowledge(profile: &Path, reset_id: Uuid) -> Result<(), String> {
 }
 
 fn unlink_journal(profile: &Path) -> Result<(), String> {
-    fs::remove_file(profile.join(JOURNAL))
+    restore_files::remove(&profile.join(JOURNAL))
         .map_err(|error| format!("Cannot remove factory reset marker: {error}"))?;
     sync_directory(profile).map_err(|error| format!("Cannot sync factory reset marker: {error}"))
 }
@@ -307,18 +309,22 @@ fn read_journal(profile: &Path) -> Result<Option<Journal>, String> {
 }
 
 fn write_journal(profile: &Path, journal: &Journal, new: bool) -> Result<(), String> {
-    let write = || -> std::io::Result<()> {
-        let mut file = NamedTempFile::new_in(profile)?;
-        serde_json::to_writer(&mut file, journal)?;
-        file.flush()?;
-        file.as_file().sync_all()?;
+    let write = || -> Result<(), String> {
+        let text = |error: std::io::Error| error.to_string();
+        restore_files::step()?;
+        let mut file = NamedTempFile::new_in(profile).map_err(text)?;
+        serde_json::to_writer(&mut file, journal).map_err(|error| error.to_string())?;
+        file.flush().map_err(text)?;
+        file.as_file().sync_all().map_err(text)?;
         let target = profile.join(JOURNAL);
         if new {
-            file.persist_noclobber(target)?;
+            restore_files::step()?;
+            file.persist_noclobber(target)
+                .map_err(|error| error.to_string())?;
         } else {
-            file.persist(target)?;
+            restore_files::rename(&file.into_temp_path(), &target)?;
         }
-        sync_directory(profile)
+        sync_directory(profile).map_err(text)
     };
     write().map_err(|error| format!("Cannot write the factory reset marker: {error}"))
 }
@@ -335,6 +341,7 @@ fn ensure_quarantine(path: &Path) -> Result<(), String> {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
         }
+        restore_files::step()?;
         builder
             .create(path)
             .map_err(|e| format!("Cannot create factory reset work folder: {e}"))?;
@@ -366,6 +373,10 @@ fn inventory(profile: &Path) -> Result<Vec<String>, String> {
             let Some(meta) = metadata(&path)? else {
                 continue;
             };
+            if !directory && meta.is_file() {
+                // Not with a second name.
+                restore_files::present(&path)?;
+            }
             if (directory && !meta.is_dir()) || (!directory && !meta.is_file()) {
                 return Err(format!("Burrata's {name} has an unexpected file type. Restore the regular profile entry and retry."));
             }
@@ -439,8 +450,7 @@ fn rollback_entries(profile: &Path, quarantine: &Path, entries: &[String]) -> Re
 }
 
 fn rename(source: &Path, destination: &Path) -> Result<(), String> {
-    fs::rename(source, destination)
-        .map_err(|error| format!("Could not move {}: {error}", source.display()))
+    restore_files::rename(source, destination)
 }
 
 fn sync_reset_dirs(profile: &Path, quarantine: &Path) -> Result<(), String> {
@@ -452,6 +462,64 @@ fn sync_reset_dirs(profile: &Path, quarantine: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Stop at every change, and again while recovering: the old profile is whole, or the
+    /// reset is done.
+    #[test]
+    fn a_reset_stopped_anywhere_is_done_or_not_at_all() {
+        use crate::restore_files::fault::{arm, disarm, Plan};
+        const OLD: [&str; 4] = [
+            "burrata.sqlite",
+            "burrata.sqlite-wal",
+            "playback-history.sqlite",
+            "automation.json",
+        ];
+        let start = |profile: &Path| -> Result<(), String> {
+            if matches!(
+                prepare_startup(profile, false)?,
+                Startup::ApplyCredentials { .. }
+            ) {
+                finish(profile, Vec::new())?;
+            }
+            Ok(())
+        };
+        for once in [false, true] {
+            let mut after = 0;
+            loop {
+                let mut reached = false;
+                for again in 0..20 {
+                    let root = tempfile::tempdir().unwrap();
+                    let profile = root.path();
+                    for file in OLD {
+                        fs::write(profile.join(file), "old").unwrap();
+                    }
+                    stage(profile, &[]).unwrap();
+                    arm(Plan { after, once });
+                    let _ = start(profile);
+                    reached = disarm();
+                    arm(Plan { after: again, once });
+                    let _ = start(profile);
+                    let reached_again = disarm();
+                    let case = format!("{once}: stopped at {after}, then {again}");
+                    assert_eq!(start(profile), Ok(()), "{case}");
+                    let left = OLD
+                        .iter()
+                        .filter(|name| profile.join(name).exists())
+                        .count();
+                    assert!(left == 0 || left == OLD.len(), "{case}: {left}");
+                    assert!(!pending(profile).unwrap(), "{case}");
+                    if !reached_again {
+                        break;
+                    }
+                }
+                if !reached {
+                    break;
+                }
+                after += 1;
+            }
+            assert!(after > 3, "only {after} changes");
+        }
+    }
 
     #[test]
     fn typed_confirmation_must_be_exact() {

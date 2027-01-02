@@ -71,6 +71,7 @@ pub mod recognition_input;
 pub mod recording_match_aliases;
 pub mod recording_timing_identity;
 pub mod remote_player;
+mod restore_files;
 pub mod restore_work_policy;
 pub mod storage_open;
 pub mod stream_ahead;

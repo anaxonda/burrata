@@ -15,6 +15,7 @@ use crate::{
     media,
     playback::{PlaybackBackupCheckpoint, PlaybackService},
     playback_history::PlaybackHistory,
+    restore_files,
     storage::{RestorePermit, Store, StoreRestoreFreeze},
 };
 use burrata_core::event_sink::EventSink;
@@ -3019,11 +3020,12 @@ struct PendingRestoreWire {
 
 fn atomic_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let parent = path.parent().ok_or("Journal path has no parent")?;
+    restore_files::step()?;
     let mut temp = NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
     serde_json::to_writer(&mut temp, value).map_err(|e| e.to_string())?;
     temp.flush().map_err(|e| e.to_string())?;
     temp.as_file().sync_all().map_err(|e| e.to_string())?;
-    temp.persist(path).map_err(|e| e.error.to_string())?;
+    restore_files::rename(&temp.into_temp_path(), path)?;
     crate::backup_archive::sync_directory(parent).map_err(|e| e.to_string())
 }
 
@@ -3058,22 +3060,13 @@ impl PendingRestoreWire {
     }
 }
 
-/// Whether a plain file is there. Only "not found" means no: an error never does.
-fn present(path: &Path) -> Result<bool, String> {
-    match fs::symlink_metadata(path) {
-        Ok(found) if found.is_file() => Ok(true),
-        Ok(_) => Err(format!("{} is not a plain file", path.display())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(format!("Cannot check {}: {error}", path.display())),
-    }
-}
-
 /// The one test a database passes before it replaces another, and before the copies that
-/// could replace it are deleted: it is there, not empty, sound, and the Burrata database
-/// it stands for. SQLite calls an empty file sound, so that alone proves nothing.
+/// could replace it are deleted: it is there, not empty, sound, and the Burrata database it
+/// stands for, of a version this program knows. SQLite calls an empty file sound, so that
+/// alone proves nothing.
 fn verify_library(path: &Path, database: Database) -> Result<(), String> {
     let refuse = |why: &str| Err(format!("The database {} {why}", path.display()));
-    if !present(path)? {
+    if !restore_files::check_set(path)? {
         return refuse("is missing");
     }
     if fs::metadata(path).map_err(|e| e.to_string())?.len() == 0 {
@@ -3090,29 +3083,27 @@ fn verify_library(path: &Path, database: Database) -> Result<(), String> {
     if sound != "ok" {
         return refuse("failed integrity_check");
     }
-    let tables: &[&str] = match database {
-        Database::Library => &["collections", "settings"],
-        Database::History => &["playback_history"],
+    let (tables, versions) = match database {
+        Database::Library => (
+            crate::backup_state::REQUIRED_LIBRARY,
+            1..=burrata_store::reader_versions::latest_library_schema(),
+        ),
+        // The history has never had a version of its own.
+        Database::History => (crate::backup_state::HISTORY_TABLES, 0..=0),
     };
     for table in tables {
-        let found: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
-                [table],
-                |row| row.get(0),
-            )
-            .map_err(|e| e.to_string())?;
-        if found == 0 {
+        let columns = crate::backup_state::table_columns(&conn, table.name)?;
+        if !crate::backup_state::is_plain_table(&conn, table.name)?
+            || table.columns.iter().any(|name| !columns.contains(*name))
+        {
             return refuse("is not the Burrata database expected here");
         }
     }
-    if matches!(database, Database::Library) {
-        let schema: i64 = conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .map_err(|e| e.to_string())?;
-        if !(1..=burrata_store::reader_versions::latest_library_schema()).contains(&schema) {
-            return refuse("has a schema this version does not know");
-        }
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    if !versions.contains(&version) {
+        return refuse("has a schema this version does not know");
     }
     Ok(())
 }
@@ -3121,6 +3112,7 @@ fn verify_library(path: &Path, database: Database) -> Result<(), String> {
 fn verify_live(data_dir: &Path, pending: &PendingRestoreWire) -> Result<(), String> {
     for (name, database) in PAIR {
         if pending.had(database) {
+            restore_files::settle(&data_dir.join(name))?;
             verify_library(&data_dir.join(name), database)?;
         }
     }
@@ -3130,42 +3122,78 @@ fn verify_live(data_dir: &Path, pending: &PendingRestoreWire) -> Result<(), Stri
 /// A restored profile holds both.
 fn verify_installed(data_dir: &Path) -> Result<(), String> {
     for (name, database) in PAIR {
+        restore_files::settle(&data_dir.join(name))?;
         verify_library(&data_dir.join(name), database)?;
     }
     Ok(())
+}
+
+/// Before anything is touched: the profile, the staged files and the recovery copies are
+/// real folders, and different ones.
+fn check_restore_folders(data_dir: &Path, transaction_id: Uuid) -> Result<(), String> {
+    restore_files::check_folders(
+        data_dir,
+        &[
+            &format!(".backup-restore-stage/{transaction_id}"),
+            &format!(".backup-restore-recovery/{transaction_id}"),
+            "backup-recovery",
+        ],
+    )
 }
 
 /// What is about to be put in place, each ready to be moved as a single file.
 fn check_staged_pair(stage: &Path) -> Result<(), String> {
     for (name, database) in PAIR {
         let staged = stage.join(name);
-        present(&stage.join(format!("{name}-wal")))?;
-        verify_library(&staged, database)
+        restore_files::make_single(&staged)
+            .and_then(|()| verify_library(&staged, database))
             .map_err(|error| format!("Staged restore file refused: {error}"))?;
-        // Only the database file is moved into place.
-        checkpoint_restore_database(&staged)?;
     }
     Ok(())
 }
 
 /// Before a live database is touched: everything the rollback will copy from is there,
-/// as the journal says, and sound.
+/// as the journal says, and sound. The archive is not needed for this.
 fn check_recovery_pair(pending: &PendingRestoreWire) -> Result<(), String> {
     let recovery = PathBuf::from(&pending.recovery_directory);
-    if !present(Path::new(&pending.recovery_archive))? {
-        return Err("Pre-restore recovery archive is missing".into());
-    }
     for (name, database) in PAIR {
         let copy = recovery.join(name);
-        present(&recovery.join(format!("{name}-wal")))?;
-        if present(&copy)? != pending.had(database) {
+        if restore_files::check_set(&copy)? != pending.had(database) {
             return Err(format!("Recovery database {name} does not fit the journal"));
         }
         if pending.had(database) {
+            // An older program's copy may have its log beside it.
+            restore_files::make_single(&copy)?;
             verify_library(&copy, database)?;
         }
     }
     Ok(())
+}
+
+/// Everything that must hold before the first live file changes.
+fn prepare_swap(
+    data_dir: &Path,
+    staging: &BackupStaging,
+    pending: &PendingRestoreWire,
+    archive: &Path,
+) -> Result<(), String> {
+    if !restore_files::present(archive)? {
+        return Err("Pre-restore recovery archive is missing".into());
+    }
+    let recovery_cancel = AtomicBool::new(false);
+    let scratch = staging
+        .create_profile_stage("pending-restore-check")
+        .map_err(|e| e.to_string())?;
+    let verified_recovery =
+        inspect_archive_in(archive, &recovery_cancel, None, Some(scratch.path()))
+            .map_err(|error| format!("Pre-restore recovery archive failed validation: {error}"))?;
+    if verified_recovery.inspection.snapshot_id.is_empty() {
+        return Err("Pre-restore recovery archive identity is invalid".into());
+    }
+    drop(verified_recovery);
+    check_staged_pair(Path::new(&pending.stage_directory))?;
+    prepare_recovery_pair(data_dir, pending)
+        .map_err(|error| format!("Cannot prepare the restore recovery pair: {error}"))
 }
 
 /// Apply a staged, trusted reconstruction before any Store or history
@@ -3206,36 +3234,19 @@ pub fn apply_pending_restore_with_staging(
     }
     match pending.phase.as_str() {
         "prepared" => {
-            if !present(&expected_recovery_archive)? {
-                return Err("Pre-restore recovery archive is missing".into());
-            }
-            let recovery_cancel = AtomicBool::new(false);
-            let scratch = staging
-                .create_profile_stage("pending-restore-check")
-                .map_err(|e| e.to_string())?;
-            let verified_recovery = inspect_archive_in(
-                &expected_recovery_archive,
-                &recovery_cancel,
-                None,
-                Some(scratch.path()),
-            )
-            .map_err(|error| format!("Pre-restore recovery archive failed validation: {error}"))?;
-            if verified_recovery.inspection.snapshot_id.is_empty() {
-                return Err("Pre-restore recovery archive identity is invalid".into());
-            }
-            drop(verified_recovery);
-            if let Err(error) = check_staged_pair(&expected_stage) {
-                // Nothing has been touched: give the restore up, so that the next start
-                // opens the library as it is.
-                pending.phase = "rolled_back".into();
-                atomic_json(&journal_path, &pending)?;
+            let prepared = check_restore_folders(data_dir, transaction_id).and_then(|()| {
+                prepare_swap(data_dir, staging, &pending, &expected_recovery_archive)
+            });
+            if let Err(error) = prepared {
+                // No live file has changed, so the library stays as it is. Taking the
+                // journal away needs no space on a full disk.
+                restore_files::remove(&journal_path)?;
+                sync_directory(data_dir).map_err(|e| e.to_string())?;
                 return Err(format!(
                     "The restore was cancelled and your library is unchanged. {error}. \
                      Start Burrata again."
                 ));
             }
-            prepare_recovery_pair(data_dir, &pending)
-                .map_err(|error| format!("Cannot prepare the restore recovery pair: {error}"))?;
             pending.phase = "swapping".into();
             atomic_json(&journal_path, &pending)
                 .map_err(|error| format!("Cannot record the restore swap phase: {error}"))?;
@@ -3246,6 +3257,7 @@ pub fn apply_pending_restore_with_staging(
             Ok(true)
         }
         "swapping" => {
+            check_restore_folders(data_dir, transaction_id)?;
             check_recovery_pair(&pending)?;
             rollback_pair(data_dir, &pending)?;
             // Keep a durable terminal phase until both databases have opened.
@@ -3290,37 +3302,23 @@ pub fn finalize_pending_restore(data_dir: &Path) -> Result<(), String> {
     let stage_dir = data_dir
         .join(".backup-restore-stage")
         .join(transaction_id.to_string());
+    check_restore_folders(data_dir, transaction_id)?;
+    // A previous cleanup may have stopped after removing either copy.
     for directory in [&stage_dir, &recovery_dir] {
-        match fs::remove_dir_all(directory) {
-            Ok(()) => {}
-            // A previous cleanup may have stopped after removing either copy.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.to_string()),
-        }
+        restore_files::remove_dir_all(directory)?;
     }
-    fs::remove_file(journal_path).map_err(|e| e.to_string())?;
+    restore_files::remove(&journal_path)?;
     sync_directory(data_dir).map_err(|e| e.to_string())
 }
 
 fn install_staged_pair(data_dir: &Path, pending: &PendingRestoreWire) -> Result<(), String> {
     let stage = PathBuf::from(&pending.stage_directory);
-    let names = [
-        "burrata.sqlite",
-        "burrata.sqlite-wal",
-        "burrata.sqlite-shm",
-        "playback-history.sqlite",
-        "playback-history.sqlite-wal",
-        "playback-history.sqlite-shm",
-    ];
-    for name in names {
-        match fs::remove_file(data_dir.join(name)) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("Cannot remove live restore file {name}: {error}")),
-        }
+    for (name, _) in PAIR {
+        restore_files::remove_set(&data_dir.join(name))
+            .map_err(|error| format!("Cannot remove live restore file {name}: {error}"))?;
     }
-    for name in ["burrata.sqlite", "playback-history.sqlite"] {
-        fs::rename(stage.join(name), data_dir.join(name))
+    for (name, _) in PAIR {
+        restore_files::rename(&stage.join(name), &data_dir.join(name))
             .map_err(|error| format!("Cannot install staged restore file {name}: {error}"))?;
     }
     sync_directory(data_dir)
@@ -3334,26 +3332,29 @@ fn install_staged_pair(data_dir: &Path, pending: &PendingRestoreWire) -> Result<
 /// during this step simply retries the copy from the intact live profile.
 fn prepare_recovery_pair(data_dir: &Path, pending: &PendingRestoreWire) -> Result<(), String> {
     let recovery = PathBuf::from(&pending.recovery_directory);
-    fs::create_dir_all(&recovery).map_err(|e| e.to_string())?;
+    // The sources are complete and readable before anything older is touched.
+    for (name, database) in PAIR {
+        let source = data_dir.join(name);
+        if restore_files::check_set(&source)? != pending.had(database) {
+            return Err("Live database set changed before restore could be applied".into());
+        }
+        restore_files::settle(&source)?;
+    }
+    restore_files::create_dir_all(&recovery)?;
     // The new folders themselves must survive a power cut.
     for folder in recovery.parent().into_iter().chain([data_dir]) {
         sync_directory(folder).map_err(|e| e.to_string())?;
     }
     for (name, database) in PAIR {
-        for suffix in ["", "-wal", "-shm"] {
-            remove_if_there(&recovery.join(format!("{name}{suffix}")))?;
+        let copy = recovery.join(name);
+        if !pending.had(database) {
+            restore_files::remove_set(&copy)?;
+            continue;
         }
-        let source = data_dir.join(name);
-        present(&data_dir.join(format!("{name}-wal")))?;
-        if present(&source)? != pending.had(database) {
-            return Err("Live database set changed before restore could be applied".into());
-        }
-        if pending.had(database) {
-            let copy = recovery.join(name);
-            snapshot_database(&source, &copy)
-                .map_err(|error| format!("Cannot copy live recovery file {name}: {error}"))?;
-            verify_library(&copy, database)?;
-        }
+        restore_files::remove_side_files(&copy)?;
+        snapshot_database(&data_dir.join(name), &copy)
+            .map_err(|error| format!("Cannot copy live recovery file {name}: {error}"))?;
+        verify_library(&copy, database)?;
     }
     sync_directory(&recovery).map_err(|e| e.to_string())
 }
@@ -3361,10 +3362,9 @@ fn prepare_recovery_pair(data_dir: &Path, pending: &PendingRestoreWire) -> Resul
 /// One self-contained file holding everything committed, the write-ahead log included,
 /// made by SQLite itself and put in place whole.
 fn snapshot_database(source: &Path, target: &Path) -> Result<(), String> {
-    let mut name = target.file_name().unwrap_or_default().to_owned();
-    name.push(".snapshot");
-    let temp = target.with_file_name(name);
-    remove_if_there(&temp)?;
+    let temp = restore_files::beside(target, ".snapshot");
+    restore_files::remove_set(&temp)?;
+    restore_files::step()?;
     // Writable, so that SQLite can take up a log a crash left; nothing is created.
     let from =
         rusqlite::Connection::open_with_flags(source, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
@@ -3383,61 +3383,37 @@ fn snapshot_database(source: &Path, target: &Path) -> Result<(), String> {
         .open(&temp)
         .and_then(|file| file.sync_all())
         .map_err(|e| e.to_string())?;
-    fs::rename(&temp, target).map_err(|e| e.to_string())
+    restore_files::rename(&temp, target)
 }
 
 fn rollback_pair(data_dir: &Path, pending: &PendingRestoreWire) -> Result<(), String> {
     let recovery = PathBuf::from(&pending.recovery_directory);
-    for (db, existed) in [
-        ("burrata.sqlite", pending.had_library),
-        ("playback-history.sqlite", pending.had_history),
-    ] {
-        // The side files go first: they must never meet the other database.
-        for suffix in ["-wal", "-shm"] {
-            remove_if_there(&data_dir.join(format!("{db}{suffix}")))?;
-        }
-        if !existed {
-            remove_if_there(&data_dir.join(db))?;
+    for (name, database) in PAIR {
+        let live = data_dir.join(name);
+        if !pending.had(database) {
+            restore_files::remove_set(&live)?;
             continue;
         }
-        if !present(&recovery.join(db))? {
-            return Err(format!("Recovery database {db} is missing"));
-        }
-        // A copy made by an older program may have its log beside it; SQLite rebuilds
-        // the index.
-        for suffix in ["", "-wal"] {
-            let name = format!("{db}{suffix}");
-            if present(&recovery.join(&name))? {
-                copy_into_place(&recovery.join(&name), &data_dir.join(&name))?;
-            }
-        }
+        restore_files::remove_side_files(&live)?;
+        copy_into_place(&recovery.join(name), &live)?;
     }
     sync_directory(data_dir).map_err(|e| e.to_string())?;
     verify_live(data_dir, pending)
 }
 
-fn remove_if_there(path: &Path) -> Result<(), String> {
-    match fs::remove_file(path) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
-        _ => Ok(()),
-    }
-}
-
 /// A crash leaves the target as it was or complete, never half written.
 fn copy_into_place(source: &Path, target: &Path) -> Result<(), String> {
-    let mut name = target.file_name().unwrap_or_default().to_owned();
-    name.push(".restoring");
-    let temp = target.with_file_name(name);
-    remove_if_there(&temp)?;
+    let temp = restore_files::beside(target, ".restoring");
+    restore_files::remove(&temp)?;
+    restore_files::step()?;
     fs::copy(source, &temp).map_err(|e| e.to_string())?;
-    // Match prepare_recovery_pair: FlushFileBuffers needs a write-capable handle on
-    // Windows, without truncating data.
+    // FlushFileBuffers needs a write-capable handle on Windows, without truncating data.
     OpenOptions::new()
         .write(true)
         .open(&temp)
         .and_then(|file| file.sync_all())
         .map_err(|e| e.to_string())?;
-    fs::rename(&temp, target).map_err(|e| e.to_string())
+    restore_files::rename(&temp, target)
 }
 
 impl BackupManager {
@@ -3887,8 +3863,8 @@ impl BackupManager {
             recovery_archive: recovery_path.to_string_lossy().into_owned(),
             mode: request.mode,
             phase: "prepared".into(),
-            had_library: present(&self.data_dir.join("burrata.sqlite"))?,
-            had_history: present(&self.data_dir.join("playback-history.sqlite"))?,
+            had_library: restore_files::present(&self.data_dir.join("burrata.sqlite"))?,
+            had_history: restore_files::present(&self.data_dir.join("playback-history.sqlite"))?,
         };
         self.update(
             app,
@@ -4596,10 +4572,13 @@ mod tests {
         // Enough of Burrata's own schema to be taken for it.
         connection
             .execute_batch(if file_name.contains("history") {
-                "CREATE TABLE playback_history(session_id TEXT);"
+                "CREATE TABLE playback_history(
+                    session_id, played_at, provider, track_json, chapter_json);"
             } else {
-                "CREATE TABLE collections(id TEXT); CREATE TABLE settings(key TEXT);
-                 PRAGMA user_version=1;"
+                "CREATE TABLE works(id); CREATE TABLE recordings(id, work_id);
+                 CREATE TABLE catalog_listings(id, provider, provider_id, recording_id, metadata);
+                 CREATE TABLE collections(id, name); CREATE TABLE local_assets(id);
+                 CREATE TABLE settings(key, value); PRAGMA user_version=1;"
             })
             .unwrap();
         connection
@@ -5831,10 +5810,117 @@ mod tests {
                             assert!(recovery.join(each).exists(), "{case}");
                         }
                     }
-                    assert!(data.path().join(PENDING_RESTORE_FILE).exists(), "{case}");
+                    // Before the swap the restore is given up; after it, it stays on record.
+                    let journal = data.path().join(PENDING_RESTORE_FILE).exists();
+                    assert_eq!(journal, phase == "swapping", "{case}");
                 }
             }
         }
+    }
+
+    /// A library whose newest row is only in its write-ahead log, with a restore of another
+    /// one staged.
+    fn profile_with_a_restore_staged() -> (tempfile::TempDir, PendingRestoreWire) {
+        let (data, scratch) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let pending = write_pending(data.path(), Uuid::new_v4(), "prepared");
+        write_db(scratch.path(), "burrata.sqlite", "old");
+        let open = Connection::open(scratch.path().join("burrata.sqlite")).unwrap();
+        open.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+             CREATE TABLE logged(x); INSERT INTO logged VALUES(1);",
+        )
+        .unwrap();
+        for name in ["burrata.sqlite", "burrata.sqlite-wal"] {
+            fs::copy(scratch.path().join(name), data.path().join(name)).unwrap();
+        }
+        drop(open);
+        write_db(data.path(), "playback-history.sqlite", "old");
+        for name in ["burrata.sqlite", "playback-history.sqlite"] {
+            write_db(Path::new(&pending.stage_directory), name, "new");
+        }
+        (data, pending)
+    }
+
+    /// One program start: finish the restore, open both databases, clean up.
+    fn start_once(data: &Path) -> Result<(), String> {
+        apply_pending_restore(data)?;
+        for name in ["burrata.sqlite", "playback-history.sqlite"] {
+            let open = Connection::open(data.join(name)).map_err(|e| e.to_string())?;
+            open.query_row("SELECT value FROM marker", [], |_| Ok(()))
+                .map_err(|e| e.to_string())?;
+        }
+        finalize_pending_restore(data)
+    }
+
+    /// Stop at every change, and again at changes of the start that recovers: there is
+    /// always one complete library, old or new, and the program starts.
+    #[test]
+    fn a_restore_stopped_anywhere_ends_with_one_whole_library() {
+        use crate::restore_files::fault::{arm, disarm, Plan};
+        for (case, once, archive_goes) in [
+            ("crash", false, false),
+            ("archive missing", false, true),
+            ("disk full", true, false),
+        ] {
+            let mut after = 0;
+            loop {
+                let mut reached = false;
+                // Every change of the first start; of the second, two that move along with
+                // it, one early and one later.
+                for again in [after % 5, 6 + after % 17] {
+                    let (data, pending) = profile_with_a_restore_staged();
+                    arm(Plan { after, once });
+                    let _ = start_once(data.path());
+                    reached = disarm();
+                    if archive_goes {
+                        let _ = fs::remove_file(&pending.recovery_archive);
+                    }
+                    arm(Plan { after: again, once });
+                    let _ = start_once(data.path());
+                    let reached_again = disarm();
+                    let case = format!("{case}: stopped at {after}, then {again}");
+                    let started = start_once(data.path()).or_else(|_| start_once(data.path()));
+                    assert_eq!(started, Ok(()), "{case}");
+                    let library = read_marker(data.path(), "burrata.sqlite");
+                    assert_eq!(
+                        read_marker(data.path(), "playback-history.sqlite"),
+                        library,
+                        "{case}"
+                    );
+                    if library == "old" {
+                        let logged: i64 = Connection::open(data.path().join("burrata.sqlite"))
+                            .unwrap()
+                            .query_row("SELECT COUNT(*) FROM logged", [], |row| row.get(0))
+                            .unwrap();
+                        assert_eq!(logged, 1, "{case}");
+                    } else {
+                        assert_eq!(library, "new", "{case}");
+                    }
+                    assert!(!data.path().join(PENDING_RESTORE_FILE).exists(), "{case}");
+                    if !reached_again {
+                        break;
+                    }
+                }
+                if !reached {
+                    break;
+                }
+                after += 1;
+            }
+            assert!(after > 10, "{case}: only {after} changes");
+        }
+    }
+
+    /// A linked recovery folder would turn the removal of old copies on the library itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_folder_never_leads_to_the_library() {
+        let (data, pending) = profile_with_a_restore_staged();
+        fs::remove_dir(&pending.recovery_directory).unwrap();
+        std::os::unix::fs::symlink(data.path(), &pending.recovery_directory).unwrap();
+        assert!(apply_pending_restore(data.path()).is_err());
+        assert_eq!(read_marker(data.path(), "burrata.sqlite"), "old");
+        assert_eq!(read_marker(data.path(), "playback-history.sqlite"), "old");
+        assert!(!data.path().join(PENDING_RESTORE_FILE).exists());
     }
 
     /// A row that is committed but only in the write-ahead log is part of the copy.

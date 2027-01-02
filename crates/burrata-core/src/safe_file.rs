@@ -154,6 +154,56 @@ pub fn sole_name(file: &File) -> bool {
     }
 }
 
+/// What tells one file or folder from another, whatever path names it. The last component
+/// is not followed.
+pub fn file_id(path: &Path) -> io::Result<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(path).map(|data| (data.dev(), data.ino()))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Backup semantics open folders too; a reparse point is not followed.
+        let file = OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(0x0200_0000 | 0x0020_0000)
+            .open(path)?;
+        windows::facts(&file).map(|facts| {
+            (
+                u64::from(facts.dwVolumeSerialNumber),
+                u64::from(facts.nFileIndexHigh) << 32 | u64::from(facts.nFileIndexLow),
+            )
+        })
+    }
+}
+
+/// How many names the file has.
+pub fn names(path: &Path) -> io::Result<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(path).map(|data| data.nlink())
+    }
+    #[cfg(windows)]
+    {
+        windows::links(&open_read(path)?).map(u64::from)
+    }
+}
+
+/// Rename over whatever is there. On Windows the call returns once the move is written.
+pub fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(from, to)
+    }
+    #[cfg(windows)]
+    {
+        windows::rename_through(from, to)
+    }
+}
+
 /// Write a small file through a new one renamed over it, so a link there is replaced, not followed.
 pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_owned();
@@ -227,18 +277,45 @@ mod windows {
             DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
             TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER,
         },
-        Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION},
+        Storage::FileSystem::{
+            GetFileInformationByHandle, MoveFileExW, BY_HANDLE_FILE_INFORMATION,
+            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        },
         System::Threading::{GetCurrentProcess, OpenProcessToken},
     };
 
     pub(super) fn links(file: &File) -> io::Result<u32> {
+        facts(file).map(|facts| facts.nNumberOfLinks)
+    }
+
+    pub(super) fn rename_through(from: &std::path::Path, to: &std::path::Path) -> io::Result<()> {
+        use std::os::windows::ffi::OsStrExt;
+        let wide = |path: &std::path::Path| -> Vec<u16> {
+            path.as_os_str().encode_wide().chain([0]).collect()
+        };
+        let (from, to) = (wide(from), wide(to));
+        // SAFETY: both are NUL-terminated and live through the call.
+        let moved = unsafe {
+            MoveFileExW(
+                from.as_ptr(),
+                to.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if moved == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub(super) fn facts(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
         // SAFETY: the structure is plain data the call fills for this open handle.
         unsafe {
             let mut facts: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
             if GetFileInformationByHandle(file.as_raw_handle(), &mut facts) == 0 {
                 return Err(io::Error::last_os_error());
             }
-            Ok(facts.nNumberOfLinks)
+            Ok(facts)
         }
     }
 
