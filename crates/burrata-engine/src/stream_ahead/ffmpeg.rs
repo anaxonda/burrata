@@ -150,6 +150,9 @@ async fn decode_stream(
     } else {
         crate::native_output::ahead_demuxer(source)?
     };
+    if hls && !source.transport.allows_external_reader() {
+        return None;
+    }
     let mut command = tokio::process::Command::new(&source.ffmpeg);
     burrata_providers::tools::configure_no_console_tokio(&mut command);
     command
@@ -287,6 +290,12 @@ async fn request_media(source: &AudioSource, owner: &Owner) -> Result<http::Resp
     {
         builder = crate::native_output::android_tls_roots(builder);
     }
+    // For a restricted source this follows redirects that stay on its sites.
+    builder = burrata_providers::restrict_client!(
+        stream_download::http::reqwest,
+        source.transport,
+        builder
+    );
     let mut request = builder.build().map_err(|_| ())?.get(&source.input);
     for (name, value) in &source.headers {
         if !name.eq_ignore_ascii_case("range") {
@@ -363,6 +372,7 @@ async fn a_long_pause_keeps_the_look_ahead() {
             decode_policy: AudioSourceDecodePolicy::Automatic,
             decoder_fingerprint: None,
         }),
+        transport: Default::default(),
     };
     let id = "b".repeat(64);
     let slots = Slots::default();
@@ -444,6 +454,7 @@ exec sleep 20
             decode_policy: AudioSourceDecodePolicy::Automatic,
             decoder_fingerprint: None,
         }),
+        transport: Default::default(),
     };
     let slots = Slots::default();
     let resource = AnalysisResource::Stream {
@@ -544,6 +555,7 @@ async fn server_lookahead_uses_one_request_and_rejects_failed_or_incomplete_medi
                 decode_policy: AudioSourceDecodePolicy::Automatic,
                 decoder_fingerprint: None,
             }),
+            transport: Default::default(),
         };
         let slots = Slots::default();
         let id = "b".repeat(64);
@@ -655,6 +667,7 @@ async fn a_finite_hls_song_is_read_once_and_a_lost_segment_is_not_a_result() {
                 decode_policy: AudioSourceDecodePolicy::Automatic,
                 decoder_fingerprint: None,
             }),
+            transport: Default::default(),
         };
         let slots = Slots::default();
         slots.register(

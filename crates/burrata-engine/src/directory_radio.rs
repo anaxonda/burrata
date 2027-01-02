@@ -256,6 +256,8 @@ impl State {
             source: AudioSource {
                 input: station.stream_url.clone(),
                 headers: vec![],
+                // Its public-only rule is PublicDirectoryRadio, set below.
+                transport: Default::default(),
                 ffmpeg: Default::default(),
                 cenc: None,
                 decoder_hint: Some(AudioSourceDecoderHint {

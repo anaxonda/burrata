@@ -28,6 +28,8 @@ pub fn validate_source_url(raw: &str, provider: &str) -> Result<url::Url, String
         "bandcamp" => host_matches(host, "bandcamp.com"),
         "direct" => true,
         "monochrome" => host == "tracks.monochrome.st",
+        // The concert page; the audio's address is looked up and checked when fetched.
+        "relisten" => host == "relisten.net",
         _ => false,
     };
     if !allowed {

@@ -53,6 +53,7 @@ fn preload(generation: u64, active: Arc<AtomicU64>) -> PreloadFixture {
                 decoder_hint: None,
 
                 cenc: None,
+                transport: Default::default(),
             },
             end: None,
             activation_tx,
@@ -412,6 +413,7 @@ fn real_preload_producer_publishes_failure_before_disconnecting_its_pcm_channel(
             decoder_hint: None,
 
             cenc: None,
+            transport: Default::default(),
         },
         0.,
         None,
