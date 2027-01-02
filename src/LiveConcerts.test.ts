@@ -70,8 +70,7 @@ it("browses a selected artist by year, keeps tapes separate and restores the ori
     }
   });
   const instance = await view(request, { artist: { name: artist.name } });
-  expect(request).not.toHaveBeenCalled();
-  await press("Find artists");
+  await settle();
   expect(request).toHaveBeenCalledTimes(1);
   expect(document.querySelectorAll(".listing a")).toHaveLength(1);
   await chooseArtist();
@@ -269,4 +268,36 @@ it("offers YouTube only on a granted show and requests video metadata after expl
   finish({ sourceId: "youtube", results: [] });
   await settle();
   expect(target.querySelector(`a[href="${url}"]`)).toBeNull();
+});
+
+it("searches a named artist at once, and not again when the page is returned to", async () => {
+  const request = vi.fn(async () => payload({ artists: [artist] }));
+  const states: unknown[] = [];
+  const main = document.body.appendChild(document.createElement("main"));
+  const open = (initialState?: unknown) => mount(LiveConcerts, { target: main, props: { allowed: true, entry: { artist: { name: artist.name } }, request: request as never, initialState: initialState as never, onStateChange: (state: unknown) => states.push(state) } });
+  let page = open();
+  await settle();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(document.querySelector("button.result")?.textContent).toContain(artist.name);
+  await unmount(page);
+  page = open(states[states.length - 1]);
+  await settle();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(document.querySelector("button.result")?.textContent).toContain(artist.name);
+  await unmount(page);
+});
+
+it("narrows the loaded concert artists without asking again, and says when more exist", async () => {
+  const other = { ...artist, id: "b", name: "Second Ensemble", slug: "second" };
+  const request = vi.fn(async () => ({ ...payload({ artists: [artist, other] }), truncated: true }));
+  await view(request);
+  await type("Ex");
+  await press("Find artists");
+  const filter = document.querySelector<HTMLInputElement>('[aria-label="Filter loaded artists"]')!;
+  filter.value = "Second";
+  filter.dispatchEvent(new Event("input", { bubbles: true }));
+  await settle();
+  expect([...document.querySelectorAll("button.result strong")].map(item => item.textContent)).toEqual(["Second Ensemble"]);
+  expect(document.body.textContent).toContain("Covers only the 2 loaded; more exist.");
+  expect(request).toHaveBeenCalledTimes(1);
 });

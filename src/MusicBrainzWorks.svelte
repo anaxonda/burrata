@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from "svelte";
   import PageError from "./PageError.svelte";
+  import ListHeader from "./ListHeader.svelte";
+  import { matchesListFilter } from "./lib/list-filter";
   import { webDevice } from "./lib/web-device.svelte";
   import {
     canonicalMusicBrainzId, imslpSearchUrl, musicBrainzPage,
@@ -38,6 +40,8 @@
   let opened = $state(restored?.opened ?? false);
   let works = $state.raw<WorkSummary[]>(restored?.works ?? []);
   let worksOffset = $state<number | null>(restored?.worksOffset === undefined ? 0 : restored.worksOffset);
+  let worksFilter = $state("");
+  const shownWorks = $derived(works.filter(work => matchesListFilter(worksFilter, work.title, work.workType, ...work.catalogueNumbers.map(entry => entry.number))));
   let worksBusy = $state(false);
   let worksError = $state(restored?.worksError ?? false);
   let openedWork = $state.raw<Pick<WorkRef, "mbid" | "title"> | null>(restored?.openedWork ?? null);
@@ -363,12 +367,17 @@
         {/if}
       {:else}
         <h2 bind:this={workListHeading} tabindex="-1">Works</h2>
-        <p>Compositions credited to this artist in MusicBrainz. The list reflects MusicBrainz coverage.</p>
+        <p class="works-coverage" class:behind-filter={works.length > 0}>Compositions credited to this artist in MusicBrainz. The list reflects MusicBrainz coverage.</p>
+        {#if works.length}
+          <ListHeader bind:value={worksFilter} ariaLabel="Filter loaded works" listName="loaded works" resultCount={shownWorks.length} totalCount={works.length} noun="work" />
+          {#if worksOffset !== null && worksFilter.trim()}<p>Covers only the {works.length} loaded; more exist.</p>{/if}
+          {#if !shownWorks.length}<p role="status">No loaded works match.</p>{/if}
+        {/if}
         {#if worksBusy}<p role="status">Loading works…</p>{/if}
         {#if worksError}<PageError message="Could not load MusicBrainz works." />{/if}
         {#if works.length}
           <ul>
-            {#each works as work (work.mbid)}
+            {#each shownWorks as work (work.mbid)}
               <li>
                 <button type="button" class="text-action" onclick={() => void openWork(work)}>{work.title}</button>
                 {#if work.workType || work.catalogueNumbers.length}
@@ -389,6 +398,8 @@
 </section>
 
 <style>
+  /* On a phone the filter field takes this sentence's place; screen readers still hear it. */
+  :global(.app-shell.phone) .works-coverage.behind-filter { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .composed-works { margin: .9rem 0; min-width: 0; }
   .actions { display: flex; gap: .5rem; flex-wrap: wrap; }
   .work-panel { margin-top: .65rem; padding: .8rem; border: 1px solid var(--border); border-radius: var(--preset-corner, 8px); overflow-wrap: anywhere; }

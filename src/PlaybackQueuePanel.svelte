@@ -12,6 +12,7 @@
   import HeartIcon from "./HeartIcon.svelte";
   import { downloadAvailabilityOf, loadState, type ListFilterSpec } from "./lib/list-filters";
   import ListHeader from "./ListHeader.svelte";
+  import ListStatusLine from "./ListStatusLine.svelte";
   import SelectionBar from "./SelectionBar.svelte";
   import type { TrackActionId } from "./lib/track-actions";
   import { webDevice } from "./lib/web-device.svelte";
@@ -577,6 +578,7 @@
   {/if}
   <ListHeader bind:value={queueFilter} ariaLabel={queueTotal > tracks.length ? "Filter this page of the queue" : "Filter queue"} listName="queue" spec={QUEUE_FILTERS} bind:filter={queueFilterState} resultCount={visibleQueueRows.length} trailing={phone && inline ? phoneQueueSummary : undefined} />
   <div class="queue-content">
+    <ListStatusLine spec={QUEUE_FILTERS} bind:filter={queueFilterState} shown={visibleQueueRows.length} />
     {#if queueTotal > tracks.length && onPageChange}
       <nav class="queue-page-controls" aria-label="Queue pages">
         <button type="button" disabled={movingRows || queueOffset <= 0} onclick={() => onPageChange?.(Math.max(0, queueOffset - queueLimit))}>Previous</button>

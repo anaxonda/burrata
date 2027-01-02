@@ -107,7 +107,7 @@
   </details>
 {/if}
 {#if part === "all" || part === "exports"}
-  <SettingRow id="playlist-export-settings" label="Include yt-dlp search links in exports" info="Adds optional search links to exported playlist files by default. Each export can override this.">
+  <SettingRow id="playlist-export-settings" label="Search links in exported playlists" info="Songs without a link get a search that some players use to find them online. Each export can change this.">
     <input type="checkbox" class="setting-switch" role="switch" id="playlist-export-search-links-setting" checked={includeYtdlpSearchDefault}
       onchange={event => onYtdlpSearchDefaultChange(event.currentTarget.checked)} />
   </SettingRow>

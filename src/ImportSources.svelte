@@ -139,12 +139,12 @@
   }
 
   function resolutionLabel(entry: PortableEntryPreview) {
-    if (entry.status === "exactLocal") return "Local asset";
+    if (entry.status === "exactLocal") return "In your files";
     if (entry.status === "exactSource") return "Concert recording";
-    if (entry.status === "providerSuggestion") return entry.provider ? "Provider suggestion · " + entry.provider : "Provider suggestion";
-    if (entry.status === "providerAmbiguous") return "Ambiguous provider matches";
-    if (entry.status === "providerConflict") return "Provider conflict";
-    return "Unresolved metadata";
+    if (entry.status === "providerSuggestion") return entry.provider ? "Suggested from " + entry.provider : "Suggested online";
+    if (entry.status === "providerAmbiguous") return "Several possible songs online";
+    if (entry.status === "providerConflict") return "Online results disagree";
+    return "Not found yet";
   }
 
   function sectionSummary() {
@@ -366,10 +366,10 @@
         });
         await onPortableImported(result.collection);
         message = portableMode === "create"
-          ? "Portable playlist created with its reviewed structure and entry metadata."
+          ? "Playlist created."
           : portableMode === "update"
-            ? "The selected playlist was updated with the reviewed entries."
-            : "The reviewed entries were merged into the selected playlist.";
+            ? "Playlist updated."
+            : "Songs added to the playlist.";
       } catch (error) { message = String(error); }
       finally { busy = false; }
       return;
@@ -388,7 +388,7 @@
 </script>
 
 <section bind:this={sourceSection} class="source-import" aria-labelledby="source-import-title" ondragover={(event) => event.preventDefault()} ondrop={dropFile}>
-  <header><h3 id="source-import-title">{title}</h3><p>Review the detected tracks and destination before applying this import.</p></header>
+  <header><h3 id="source-import-title">{title}</h3><p>Check the songs and where they go before importing.</p></header>
   {#if local}
     {#if desktop}
       <div class="actions">{#if supports("pick_import_audio_sources")}<button type="button" disabled={busy} onclick={() => void chooseAudio("files")}>Choose audio files…</button><button type="button" disabled={busy} onclick={() => void chooseAudio("folder")}>Choose a folder…</button>{/if}</div>
@@ -400,38 +400,38 @@
     <label>Playlist or data file<input type="file" accept=".m3u,.m3u8,.csv,.burrata-backup,text/csv,audio/x-mpegurl,application/vnd.apple.mpegurl,application/octet-stream" onchange={loadFile} /></label>
     {#if portableFileName}<small>Selected file: {portableFileName}</small>{/if}
     {#if text}<p>Detected format: <strong>{detectedFormat === "m3u" ? "M3U / M3U8" : detectedFormat === "csv" ? "CSV" : "Tracklist"}</strong></p>{/if}
-    {#if text}<details><summary>Source text</summary><pre>{text}</pre></details>{/if}
+    {#if text}<details><summary>Original text</summary><pre>{text}</pre></details>{/if}
   {/if}
   {#if !local}<label>Format<select bind:value={format} onchange={() => void previewText()}><option value="auto">Automatic ({detectedFormat})</option><option value="tracklist">Artist and title tracklist</option><option value="csv">CSV / Spotify export</option><option value="m3u">M3U / M3U8</option></select></label>{/if}
   {#if message}<p class="message" role="status">{message}</p>{/if}
   {#if portablePreview}
     <section class="preview portable-preview" aria-label="Portable playlist preview">
-      <div class="preview-heading"><strong>{portablePreview.entryCount} entries ready to review</strong><span>{portablePreview.duplicateOccurrences} repeated occurrences retained</span></div>
+      <div class="preview-heading"><strong>{portablePreview.entryCount} songs ready to review</strong><span>{portablePreview.duplicateOccurrences} repeats kept</span></div>
       <div class="match-summary" aria-label="Matching summary">
-        <span>{portablePreview.exactLocalMatches} local asset matches</span>
-        <span>{portablePreview.providerMatchSuggestions} provider suggestions</span>
-        <span>{portablePreview.ambiguousLocalMatches + portablePreview.providerAmbiguousEntries} ambiguous</span>
-        <span>{portablePreview.unresolvedEntries} unresolved</span>
-        {#if portablePreview.providerConflictEntries}<span>{portablePreview.providerConflictEntries} provider conflicts</span>{/if}
+        <span>{portablePreview.exactLocalMatches} found in your files</span>
+        <span>{portablePreview.providerMatchSuggestions} suggested online</span>
+        <span>{portablePreview.ambiguousLocalMatches + portablePreview.providerAmbiguousEntries} with several matches</span>
+        <span>{portablePreview.unresolvedEntries} not found</span>
+        {#if portablePreview.providerConflictEntries}<span>{portablePreview.providerConflictEntries} where online results disagree</span>{/if}
       </div>
-      <p class="projection">{portablePreview.projectedAddedEntries} entries will be added · {portablePreview.projectedSkippedDuplicates} skipped by the selected merge policy.</p>
-      {#if portablePreview.targetName}<p>Target: <strong>{portablePreview.targetName}</strong> · {portablePreview.targetEntryCount} existing entries</p>{/if}
-      {#if portablePreview.folderAncestry?.length}<p>{portableMode === "create" ? "Source folder path" : "Destination folder path"}: <strong>{portablePreview.folderAncestry.join(" / ")}</strong></p>{/if}
+      <p class="projection">{portablePreview.projectedAddedEntries} songs will be added · {portablePreview.projectedSkippedDuplicates} repeats will be skipped.</p>
+      {#if portablePreview.targetName}<p>Playlist: <strong>{portablePreview.targetName}</strong> · {portablePreview.targetEntryCount} songs already there</p>{/if}
+      {#if portablePreview.folderAncestry?.length}<p>{portableMode === "create" ? "Folder in the file" : "Folder"}: <strong>{portablePreview.folderAncestry.join(" / ")}</strong></p>{/if}
       {#if portablePreview.sections?.length}<p>Sections: {sectionSummary()}</p>{/if}
-      <p>Order, repeated entries, sections, occurrence notes, cues, and playback ranges stay attached to their entries.</p>
+      <p>Order, repeats, sections, notes, cue points and start and end times stay with each song.</p>
       {#if portablePreview.entries?.length}
         <details class="entry-review" open>
-          <summary>Review entries and provider conflicts ({portablePreview.entries.length})</summary>
+          <summary>Check the songs ({portablePreview.entries.length})</summary>
           <ol>
             {#each portablePreview.entries.slice(0, 30) as entry}
               <li>
                 <div class="entry-title"><strong>{entry.order}. {entryDisplay(entry)}</strong><span class="resolution">{resolutionLabel(entry)}</span></div>
                 {#if entry.sectionName}<small>Section: {entry.sectionName}</small>{/if}
-                {#if entry.providerTitle || entry.providerArtist || entry.providerVersion}<p class="provider-evidence">Provider listing: {providerEvidence(entry)}</p>{/if}
-                {#if entry.relationship}<small>Match relationship: {humanizeEvidence(entry.relationship)}</small>{/if}
+                {#if entry.providerTitle || entry.providerArtist || entry.providerVersion}<p class="provider-evidence">Found online: {providerEvidence(entry)}</p>{/if}
+                {#if entry.relationship}<small>How it matches: {humanizeEvidence(entry.relationship)}</small>{/if}
                 {#if entry.status !== "exactLocal" && entry.providerOptions?.some((option) => option.action !== "Reject")}
-                  <label class="provider-selection">Playback source<select value={portableProviderSelections[entry.entryOrder] ?? ""} disabled={busy} onchange={(event) => setPortableProviderSelection(entry, (event.currentTarget as HTMLSelectElement).value)}>
-                    <option value="">Keep metadata only</option>
+                  <label class="provider-selection">Play it from<select value={portableProviderSelections[entry.entryOrder] ?? ""} disabled={busy} onchange={(event) => setPortableProviderSelection(entry, (event.currentTarget as HTMLSelectElement).value)}>
+                    <option value="">Nowhere yet: keep name and artist</option>
                     {#each (entry.providerOptions ?? []).filter((option) => option.action !== "Reject") as option}
                       <option value={providerOptionKey(option)}>{option.provider} · {option.artist || "Unknown artist"} — {option.title}{option.version ? ` (${option.version})` : ""}{option.durationSeconds ? ` · ${Math.round(option.durationSeconds)} sec` : ""}</option>
                     {/each}
@@ -442,22 +442,22 @@
               </li>
             {/each}
           </ol>
-          {#if portablePreview.entries.length > 30}<small>Showing the first 30 entries. The full reviewed playlist is retained.</small>{/if}
+          {#if portablePreview.entries.length > 30}<small>Showing the first 30 songs. All of them are imported.</small>{/if}
         </details>
       {/if}
       {#each portablePreview.warnings as warning}<p class="warning">{warning}</p>{/each}
     </section>
   {/if}
   {#if portableInput}
-    <fieldset><legend>Matching policy</legend>
-      <label>Resolve entries<select bind:value={portableMatchingLevel} disabled={busy} onchange={portableReviewChanged}>
-        <option value="balanced">Strict — only the requested recording; metadata may differ</option>
-        <option value="flexible">Flexible — also allow identified alternatives and missing guest evidence</option>
+    <fieldset><legend>How strict to be</legend>
+      <label>Match songs<select bind:value={portableMatchingLevel} disabled={busy} onchange={portableReviewChanged}>
+        <option value="balanced">Strict — only the exact recording; written details may differ</option>
+        <option value="flexible">Flexible — also allow known other versions and unnamed guest artists</option>
       </select></label>
-      <small>Changing this policy reruns matching against registered local assets and configured providers. Selected provider recordings are rechecked before they are bound as playback sources; no audio is downloaded.</small>
+      <small>Changing this looks for the songs again in your files and online, and checks your choices again. Nothing is downloaded.</small>
     </fieldset>
-    <fieldset><legend>Destination and repeat behavior</legend>
-      <label>Import mode<select value={portableMode} disabled={busy} onchange={(event) => setPortableMode((event.currentTarget as HTMLSelectElement).value as PortableImportMode)}>
+    <fieldset><legend>Where it goes</legend>
+      <label>What to do<select value={portableMode} disabled={busy} onchange={(event) => setPortableMode((event.currentTarget as HTMLSelectElement).value as PortableImportMode)}>
         <option value="create">Create a new playlist</option>
         <option value="update">Update an existing playlist</option>
         <option value="merge">Merge into an existing playlist</option>
@@ -468,37 +468,37 @@
         <label>Playlist to {portableMode === "update" ? "update" : "merge into"}<select bind:value={portableTargetCollectionId} disabled={busy} onchange={portableReviewChanged}>
           <option value="">Choose a playlist</option>
           {#each collections.filter(item => !["favorites", "history", "downloads"].includes(item.id)) as collection}
-            <option value={collection.id}>{collection.name}{collection.trackCount ? " · " + collection.trackCount + " entries" : ""}</option>
+            <option value={collection.id}>{collection.name}{collection.trackCount ? " · " + collection.trackCount + " songs" : ""}</option>
           {/each}
         </select></label>
-        <p>{portableMode === "update" ? "The reviewed playlist contents replace the target entries while keeping its identity." : "Reviewed entries are appended to the target playlist."}</p>
+        <p>{portableMode === "update" ? "The songs in that playlist are replaced; the playlist itself stays." : "The songs are added to the end of that playlist."}</p>
       {/if}
       {#if portableMode === "merge"}
-        <label>Repeated entries in the target<select bind:value={portableDuplicatePolicy} disabled={busy} onchange={portableReviewChanged}>
-          <option value="keep">Keep every source occurrence</option>
-          <option value="skip">Skip entries already in the target</option>
+        <label>Songs already in the playlist<select bind:value={portableDuplicatePolicy} disabled={busy} onchange={portableReviewChanged}>
+          <option value="keep">Add them again</option>
+          <option value="skip">Skip them</option>
         </select></label>
-        <small>Repeated occurrences within the imported file remain in order. Skip applies only to matches already in the target.</small>
+        <small>Repeats inside the imported file are kept. Skipping only affects songs already in the playlist.</small>
       {:else}
-        <p>{portableMode === "create" ? "All source occurrences are retained." : "Updating replaces the target contents and retains all source occurrences."}</p>
+        <p>{portableMode === "create" ? "Repeats are kept." : "Updating replaces what is in the playlist. Repeats are kept."}</p>
       {/if}
-      <label><input type="checkbox" bind:checked={portableHasFolderOverride} disabled={busy} onchange={portableReviewChanged} /> {portableMode === "create" ? "Place under a different folder path" : "Move the target playlist to a different folder path"}</label>
-      {#if portableHasFolderOverride}<label>Destination folder path<input bind:value={portableFolderOverride} disabled={busy} placeholder="Optional, e.g. Road trips/2026" onchange={portableReviewChanged} /></label>{/if}
+      <label><input type="checkbox" bind:checked={portableHasFolderOverride} disabled={busy} onchange={portableReviewChanged} /> {portableMode === "create" ? "Put it in a different folder" : "Move the playlist to a different folder"}</label>
+      {#if portableHasFolderOverride}<label>Folder<input bind:value={portableFolderOverride} disabled={busy} placeholder="Optional, e.g. Road trips/2026" onchange={portableReviewChanged} /></label>{/if}
       {#if portableMode === "create" && !portableHasFolderOverride && portablePreview?.folderAncestry?.length}
-        <small>Will use source folder path: {portablePreview.folderAncestry.join(" / ")}</small>
+        <small>Will use the folder from the file: {portablePreview.folderAncestry.join(" / ")}</small>
       {/if}
     </fieldset>
-    <div class="actions"><button type="button" disabled={busy || !portableReviewReady || (portableMode !== "create" && !portableTargetCollectionId)} onclick={() => void apply()}>{busy ? "Refreshing review…" : portableMode === "create" ? "Create reviewed playlist" : portableMode === "update" ? "Update reviewed playlist" : "Merge reviewed playlist"}</button><button type="button" disabled={busy} onclick={closeImport}>Cancel</button></div>
+    <div class="actions"><button type="button" disabled={busy || !portableReviewReady || (portableMode !== "create" && !portableTargetCollectionId)} onclick={() => void apply()}>{busy ? "Checking again…" : portableMode === "create" ? "Create playlist" : portableMode === "update" ? "Update playlist" : "Merge into playlist"}</button><button type="button" disabled={busy} onclick={closeImport}>Cancel</button></div>
   {:else if tracks.length}
-    <section class="preview" aria-label="Import preview"><strong>{tracks.length} tracks ready to review</strong>{#if repeatedCount}<p>{repeatedCount} repeated entries in this import.</p>{/if}<ol>{#each tracks.slice(0, 12) as track}<li>{track.artist || "Unknown artist"} — {track.title}{track.version ? ` (${track.version})` : ""}</li>{/each}</ol>{#if tracks.length > 12}<small>Showing the first 12 tracks.</small>{/if}</section>
+    <section class="preview" aria-label="Import preview"><strong>{tracks.length} tracks ready to review</strong>{#if repeatedCount}<p>{repeatedCount} repeated songs in this import.</p>{/if}<ol>{#each tracks.slice(0, 12) as track}<li>{track.artist || "Unknown artist"} — {track.title}{track.version ? ` (${track.version})` : ""}</li>{/each}</ol>{#if tracks.length > 12}<small>Showing the first 12 tracks.</small>{/if}</section>
     <fieldset><legend>Destination</legend>
       {#if currentCollectionId}<p>Current playlist: <strong>{collections.find(item => item.id === currentCollectionId)?.name ?? "Selected playlist"}</strong></p>
       {:else}<label>Existing playlist<select bind:value={destinationId}><option value="">Choose later / create new</option>{#each collections.filter(item => !["favorites", "history", "downloads"].includes(item.id)) as collection}<option value={collection.id}>{collection.name}</option>{/each}</select></label>
         <label>Or create a playlist<input bind:value={newPlaylistName} placeholder="New playlist name" /></label>{/if}
       <label>Playlist folder path <input bind:value={folderPath} placeholder="Optional, e.g. Road trips/2026" /></label>
       <label>Section name <input bind:value={sectionName} placeholder="Optional section for these tracks" /></label>
-      <label>Duplicate handling<select bind:value={duplicatePolicy}><option value="skip-repeated">Skip repeats and destination duplicates</option><option value="keep">Keep every occurrence</option></select></label>
-      {#if duplicatePolicy === "skip-repeated"}<small>Existing destination duplicates are skipped when applied. The count above covers repeats within this source.</small>{/if}
+      <label>Repeated songs<select bind:value={duplicatePolicy}><option value="skip-repeated">Skip repeats and songs already there</option><option value="keep">Keep every repeat</option></select></label>
+      {#if duplicatePolicy === "skip-repeated"}<small>Songs already in the playlist are skipped too. The number above counts repeats within this import.</small>{/if}
     </fieldset>
     <div class="actions"><button type="button" class="primary" disabled={busy} onclick={() => void apply()}>Apply import</button><button type="button" disabled={busy} onclick={closeImport}>Cancel</button></div>
   {/if}

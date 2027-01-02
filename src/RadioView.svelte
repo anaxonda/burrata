@@ -4,6 +4,7 @@
   import Notice from "./Notice.svelte";
   import CollectionActions from "./CollectionActions.svelte";
   import ListHeader from "./ListHeader.svelte";
+  import ListStatusLine from "./ListStatusLine.svelte";
   import { defaultState, downloadAvailabilityOf, type ListFilterSpec, type ListFilterState, lengthState, lengthValues, durationRange } from "./lib/list-filters";
   import { restoreSavedOnce, trackListSpec, trackSortChoices } from "./lib/list-filter-bridge";
   import { searchFold } from "./lib/search-fold";
@@ -22,6 +23,7 @@
   import EntityCard from "./EntityCard.svelte";
   import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
   import StationLogo from "./StationLogo.svelte";
+  import PhoneSearchHeader, { type PhoneSearchNav } from "./PhoneSearchHeader.svelte";
   import StationSearch, { type StationDirectorySelection, type StationSearchDraft, type StationSearchState } from "./StationSearch.svelte";
   import { directStationLogo, resolveStationLogo, type StationLogoLookup } from "./lib/radio-station-art";
   import { isPhone } from "./lib/phone.svelte";
@@ -58,7 +60,7 @@
   };
 
   let {
-      directory, ownerDiscovery, discoveryTabs, mobileBack, mobileOptions, onExploreStationPlace, onPlayStation, onPausePlayback, onArtist, playingStationId = "", playOnStationClick = false, onNowPlaying, selectedStationId: requestedStationId = "", onStationsChanged, stationNames={}, savedStations,
+      directory, ownerDiscovery, discoveryTabs, phoneNav, mobileBack, mobileOptions, onExploreStationPlace, onPlayStation, onPausePlayback, onArtist, playingStationId = "", playOnStationClick = false, onNowPlaying, selectedStationId: requestedStationId = "", onStationsChanged, stationNames={}, savedStations,
     onPlayTrack, onDownloadTrack, onFavoriteTrack, onQueueTracks, onAddTrackToPlaylist, onAddSelectedToPlaylist, onTrackContext, onInfoTrack, onTrackAlbum, stationActions, editStationUrlId = "", onStationUrlEditOpened, onOpenHistory, onIdentifyPlayingStation, identifyingPlayingStation = false, currentStationMetadata, playingTrack, bufferingTrack, playingTrackId = "", bufferingTrackId = "", paused = false, favoriteTrackIds = [],
   }:
     { onPlayStation: (station: RadioStation) => void; onPausePlayback?: () => void; onArtist: (track: Track) => void; playingStationId?: string; playOnStationClick?: boolean; onNowPlaying?: (station: RadioStation, track: RadioTrackMetadata | null) => void; selectedStationId?: string; onStationsChanged?: (stations: RadioStation[]) => void;stationNames?:Record<string,string>; savedStations?:RadioStation[];
@@ -90,7 +92,7 @@
         onSave: (station: RadioStation) => Promise<void>;
       };
       /** Phone: Back and page options share the station heading; there is no bar above it. */
-      mobileBack?: Snippet; mobileOptions?: Snippet; discoveryTabs?: Snippet;
+      mobileBack?: Snippet; mobileOptions?: Snippet; discoveryTabs?: Snippet; /** Phone: the directory's one top row. */ phoneNav?: PhoneSearchNav;
       onExploreStationPlace?: (entry: ArtistPlacesEntry) => void;
     } = $props();
   const favoriteMembership = getContext<FavoriteMembership | undefined>(FAVORITE_MEMBERSHIP);
@@ -763,6 +765,10 @@
 
 {#snippet discoverButton()}<button type="button" class="discover-stations" aria-label="Discover stations" title="Discover stations" onclick={() => ownerDiscovery?.onShow(true)}>{mobileBack ? "Discover" : "Discover stations"}</button>{/snippet}
 <section bind:this={pageElement} class="radio-page" class:directory={browsingDirectory} aria-label="Radio">
+  {#if phoneNav && !selectedStation}
+    {#snippet radioTitle()}<h1 class="radio-row-title">{ownerDiscovery?.show ? "Discover stations" : "Radio"}</h1>{/snippet}
+    <PhoneSearchHeader {...phoneNav} field={radioTitle} />
+  {:else}
   <header class="page-heading" class:station-hero={Boolean(mobileBack && selectedStation)}>
     {#if mobileBack && selectedStation}<div class="hero-back">{@render mobileBack()}</div>{/if}
     <div class="station-identity">
@@ -788,6 +794,7 @@
       </div>
     {/if}
   </header>
+  {/if}
   {@render discoveryTabs?.()}
   {#if !directory && loadingStations && !stations.length}<p role="status">Loading stations…</p>{/if}
   {#snippet stationCards(shown: RadioStation[])}<nav class="stations" aria-label="Radio stations" style:--grid-card-min={`${gridCardPrefs.minWidth}px`}>
@@ -954,6 +961,7 @@
       <div class="station-history-toolbar sticky-toolbar">
         <ListHeader dock={Boolean(requestedStationId)} bind:value={historyQuery} ariaLabel="Search station history" listName="station history" spec={historySpec} bind:filter={() => historyView, setHistoryView} resultCount={historyTotal} noun="track" />
       </div>
+      <ListStatusLine spec={historySpec} filter={historyView} onReset={setHistoryView} shown={historyTotal} />
       {#if displayedHistoryTracks.length}<TrackList hideNeedsSource presentation="playlist" selectionContext={`${selectedStationId}:${historyPage}:${historyQuery}`} onAddSelectedToPlaylist={onAddSelectedToPlaylist ? playlistSelectedHistoryTracks : undefined} onQueueSelected={onQueueTracks ? queueSelectedHistoryTracks : undefined} position={(_track, index) => historyPage * historyPageSize + index + 1} tracks={displayedHistoryTracks} listLabel={`${selectedStation.name} listening history`} onPlay={onPlayTrack ? playHistoryTrack : undefined} onDownload={onDownloadTrack ? downloadHistoryTrack : undefined} onFavorite={onFavoriteTrack ? favoriteHistoryTrack : undefined} onNext={onQueueTracks ? track => queueHistoryTrack(track, "next") : undefined} onQueue={onQueueTracks ? track => queueHistoryTrack(track, "append") : undefined} onPlaylist={onAddTrackToPlaylist ? playlistHistoryTrack : undefined} onArtist={artistHistoryTrack} onAlbum={onTrackAlbum ? albumHistoryTrack : undefined} onInfo={onInfoTrack ? infoHistoryTrack : undefined} onContext={onTrackContext ? contextHistoryTrack : undefined} timestamp={historyTimestamp} meta={() => `Via ${selectedStation.name}`} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />{:else if currentHistory.length}<p class="radio-empty">No recent tracks match this filter.</p>{:else}<p class="radio-empty">Songs identified while you listen will appear here.</p>{/if}
       {#if historyTotal > historyPageSize}
         <nav class="history-pagination" aria-label="Station history pages" aria-busy={historyBusy}>
@@ -967,6 +975,10 @@
 </section>
 
 <style>
+  /* The type button names the page on a phone. */
+  .radio-row-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  /* The directory page has no top padding of its own; the top row needs it like on the other pages. */
+  .radio-page.directory > :global(.phone-search-row) { margin-block-start: 8px; }
   .radio-heart { float: right; }
   .station-place-link { min-height: 44px; max-width: 100%; text-align: start; white-space: normal; }
   .radio-directory-options { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }

@@ -58,7 +58,7 @@ describe("PlaylistSettings", () => {
     const target = render(vi.fn(async () => ({})), true, change);
     await settle();
     const search = target.querySelector<HTMLInputElement>("#playlist-export-search-links-setting")!;
-    expect(search.closest("label")?.textContent).toContain("Include yt-dlp search links in exports");
+    expect(search.closest("label")?.textContent).toContain("Search links in exported playlists");
     expect(search.checked).toBe(true);
     search.checked = false; search.dispatchEvent(new Event("change", { bubbles: true }));
     await settle();

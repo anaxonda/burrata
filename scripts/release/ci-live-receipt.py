@@ -90,6 +90,8 @@ def main() -> int:
     informational_statuses = ("observed", "unexpected result", "provider unavailable", "inconclusive")
     raw_timing = checks.get("startupTiming") if isinstance(checks.get("startupTiming"), dict) else {}
     timing = measurements(raw_timing, ("launchToInteractiveMs", "pageToInteractiveMs"))
+    idle = measurements(checks.get("idle") if isinstance(checks.get("idle"), dict) else {},
+                        ("idleSeconds", "cpuSeconds", "bytesRead", "diskBytesRead", "pssBytes", "processes"))
     history = []
     for path in sorted(Path(history_directory).glob("*/installed-smoke.json"),
                        key=lambda path: int(path.parent.name), reverse=True):
@@ -125,6 +127,8 @@ def main() -> int:
         "status": "passed" if passed else "failed",
         "checks": {
             "startupTiming": {**timing, "limitMs": limit, "nightlySamples": len(history), "nightlyMedianMs": median},
+            # Reported only: no limit until there are a few runs to set one from.
+            "idle": idle,
             "nativeAudio": {
                 "sampled": native.get("status") == "sampled",
                 **measurements(native, ("channels", "capturedSeconds", "sampleRate")),

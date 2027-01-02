@@ -23,7 +23,6 @@ const ALLOWED: Record<string, string> = {
   "ArtistPage.svelte: Clear filters": "empty-result action that resets the shared state",
   "DirectoryBrowser.svelte: Hide filter and sort Filter and sort…": "phone menu row that shows the shared bar",
   "PartyPanel.svelte: Explicit tracks Filter · On Off": "a party setting (filter explicit tracks), not a list view",
-  "PhoneSheet.svelte: Clear filters": "shared sheet footer used by ListHeader",
   "PlaybackQueuePanel.svelte: Queue actions and filters more": "⋯ button for the queue's phone actions sheet; sorting there is SortMenu",
   "PlaybackQueuePanel.svelte: Clear filter": "empty-result action that clears the shared filter field",
 };

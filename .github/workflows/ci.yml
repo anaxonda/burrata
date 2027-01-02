@@ -371,6 +371,11 @@ jobs:
         if: ${{ !inputs.test_filter && !inputs.vitest_files }}
       - run: npm run build
         if: ${{ inputs.test_filter || !inputs.vitest_files }}
+      - name: Check the web app has not grown past its size limits
+        if: ${{ runner.os == 'Linux' && !inputs.test_filter && !inputs.vitest_files }}
+        run: |
+          python3 scripts/release/test_check_sizes.py
+          python3 scripts/check_sizes.py
       - run: npm run build:mcp
         if: ${{ inputs.test_filter || !inputs.vitest_files }}
       - run: cargo fmt --all -- --check
@@ -519,6 +524,10 @@ jobs:
           name: step-a-command-receipts-${{ github.sha }}
           path: ${{ runner.temp }}/step-a-receipts/
           if-no-files-found: warn
+      - name: Check the playback core audit
+        if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'Linux' }}
+        timeout-minutes: 10
+        run: cargo run --locked --target-dir scripts/playback-core-audit/target --manifest-path scripts/playback-core-audit/Cargo.toml
       - name: Decode native playback fixture without audio hardware
         shell: bash
         if: ${{ !cancelled() && steps.native_suite.outcome == 'success' }}
@@ -597,6 +606,10 @@ jobs:
       - run: npm run test:mcp
       - run: npm run test:player
       - run: npm run build
+      - name: Check the web app has not grown past its size limits
+        run: |
+          python3 scripts/release/test_check_sizes.py
+          python3 scripts/check_sizes.py
       - run: npm run build:mcp
 
   # Share the same check names and steps, but let Linux packaging overlap
@@ -934,6 +947,7 @@ jobs:
           timeout --kill-after=15s 10m env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 TMPDIR="$RUNNER_TEMP" \
             python scripts/release/smoke-installed.py --headless-weston "${qualification_args[@]}" --installer "${installers[0]}" \
               --source-commit "$GITHUB_SHA" --source-run-id "$GITHUB_RUN_ID" --harness-commit "$GITHUB_SHA" \
+              --idle-seconds 60 \
               --evidence "$RUNNER_TEMP/ci-live-private.json" > "$RUNNER_TEMP/ci-live-private.log" 2>&1 || status=$?
           python scripts/release/ci-live-receipt.py "$RUNNER_TEMP/ci-live-private.json" \
             "$RUNNER_TEMP/burrata-live-receipts/installed-smoke.json" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$status" \
