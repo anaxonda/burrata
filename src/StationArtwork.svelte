@@ -1,4 +1,5 @@
 <script lang="ts">
+  import TileIcon from "./TileIcon.svelte";
   let {
     src,
     fallbackSrc,
@@ -49,5 +50,5 @@
     else if (!isPrimary && displayed === fallback) failedFallback = displayed;
   }} />{/key}
 {:else}
-  <div class={placeholderClass} role="img" aria-label={fallbackLabel}>{symbol}</div>
+  <div class={placeholderClass} role="img" aria-label={fallbackLabel}><TileIcon glyph={symbol} size="1em" /></div>
 {/if}

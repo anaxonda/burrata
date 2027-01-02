@@ -6,15 +6,18 @@
     open: (release: ArtistReleaseRef) => void;
     play: (release: ArtistReleaseRef) => Promise<void>;
     actions: (release: ArtistReleaseRef) => ActionHandlers;
-    openArtist: (release: ArtistReleaseRef) => void;
   }
 </script>
 
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
-  import CompactAlbumCard from "./CompactAlbumCard.svelte";
+  import ListRow from "./ListRow.svelte";
+  import ArtworkImage from "./ArtworkImage.svelte";
+  import ActionSheet from "./ActionSheet.svelte";
+  import { buildActionGroups } from "./lib/track-actions";
+  import { webDevice } from "./lib/web-device.svelte";
+  import type { MenuAnchorRect } from "./lib/menu-geometry";
   import PageError from "./PageError.svelte";
-  import { isPhone } from "./lib/phone.svelte";
   import { autoPage } from "./lib/auto-page";
   import { musicBrainzCover } from "./lib/catalog-artwork";
   import { mergePopular, popularArgs, popularKey, popularRelease, POPULAR_ROWS, type PopularFilters, type PopularPage, type PopularState } from "./lib/popular-albums";
@@ -30,8 +33,13 @@
   let failed = $state<"" | "list" | "more">("");
   let cancelled = $state(false);
   let playing = $state("");
-  // A phone row is cover, title and "year · artist" (the year is never cut off) with its menu (Play is in it): no second line of buttons.
-  const phone = $derived(isPhone());
+  let menu = $state<{ release: ArtistReleaseRef; rect: MenuAnchorRect | null } | null>(null);
+  // A party guest adds songs; playing and queueing a whole album is not theirs (as on the album cards).
+  const menuGroups = $derived.by(() => {
+    if (!menu) return [];
+    const actions = rows.actions(menu.release);
+    return buildActionGroups("album", webDevice.party ? { ...actions, play: undefined, shuffle: undefined, next: undefined, queue: undefined } : actions, { hideDisabled: true });
+  });
   let sequence = 0;
   const wanted = $derived(popularKey(popular.filters));
   const shown = $derived(popular.result);
@@ -86,6 +94,8 @@
   }
 </script>
 
+{#if menu}<ActionSheet class="album-menu" label={`Album actions for ${menu.release.title}`} title={menu.release.title} closeLabel="Close album actions" anchorRect={menu.rect} groups={menuGroups} onClose={() => menu = null} />{/if}
+
 <div class="popular">
   {#if loading === "list"}
     <p class="looking" role="status">Looking up albums ... <button type="button" onclick={cancel}>Cancel</button></p>
@@ -101,15 +111,14 @@
       {#each items as item (item.releaseGroupMbid)}
         {@const release = popularRelease(item)}
         {@const about = [release.year, shown?.filters.type === "all" ? item.type : ""].filter(Boolean).join(" · ")}
-        <li>
-          <span class="rank">{item.rank}</span>
-          <CompactAlbumCard layout="list" expanded={false} openArea="card" title={item.title} artist={phone ? [about, item.artist].filter(Boolean).join(" · ") : item.artist}
-            artwork={[musicBrainzCover(release.sourceUrl)]} actions={rows.actions(release)} loading={playing === item.releaseGroupMbid}
-            onPlay={() => void play(release)} onTitle={() => rows.open(release)}
-            onArtist={item.artistMbid && !phone ? () => rows.openArtist(release) : undefined}>
-            {#snippet metadata()}{#if !phone}<small class="album-card-meta">{about}</small>{/if}{/snippet}
-          </CompactAlbumCard>
-        </li>
+        <ListRow as="li" kind="albums" class="dense" title={item.title} subtitle={playing === item.releaseGroupMbid ? "Loading tracks…" : item.artist}
+          menuLabel={`More actions for ${item.title}`} onclick={() => rows.open(release)}
+          onmenu={point => menu = { release, rect: point.rect ?? { left: point.x, top: point.y, right: point.x, bottom: point.y } }}
+          onPlay={webDevice.party ? undefined : () => void play(release)} playLabel={`Play album ${item.title}`}>
+          {#snippet leading()}<span class="rank">{item.rank}</span>{/snippet}
+          {#snippet art()}<ArtworkImage urls={[musicBrainzCover(release.sourceUrl)]} />{/snippet}
+          {#snippet subtitleEnd()}{#if about}<span class="about">· {about}</span>{/if}{/snippet}
+        </ListRow>
       {/each}
     </ol>
     {#if failed === "more"}
@@ -125,13 +134,8 @@
   .looking { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin: .4rem 0; }
   .note { margin: .3rem 0; color: var(--muted); font-size: 12px; }
   ol { margin: .3rem 0; padding: 0; list-style: none; }
-  li { display: grid; grid-template-columns: 2.2rem minmax(0, 1fr); align-items: center; gap: .3rem; margin-block: .25rem; }
-  .rank { text-align: end; color: var(--muted); font-variant-numeric: tabular-nums; font-size: .85rem; }
+  .rank { flex: none; width: 2.2rem; text-align: end; color: var(--muted); font-variant-numeric: tabular-nums; font-size: .85rem; }
+  .about { flex: none; }
   .more { display: block; margin: .5rem auto; min-height: 44px; }
-  :global(.app-shell.phone) li { grid-template-columns: 1.5rem minmax(0, 1fr); margin-block: 0; }
-  :global(.app-shell.phone) li :global(.compact-album-card) { padding: .35rem .2rem; border-width: 1px 0 0; border-radius: 0; background: transparent; }
-  :global(.app-shell.phone) li :global(.album-head) { flex-wrap: nowrap; }
-  :global(.app-shell.phone) li :global(.album-copy) { flex: 1 1 0; }
-  :global(.app-shell.phone) li :global(.album-actions) { flex: none; width: auto; margin: 0; }
-  :global(.app-shell.phone) li :global(.album-actions .primary) { display: none; }
+  :global(.app-shell.phone) .rank { width: 1.5rem; }
 </style>
