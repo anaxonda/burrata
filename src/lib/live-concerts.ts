@@ -20,6 +20,8 @@ export type LiveConcertsEntry = {
   mode?: "concerts" | "venues";
   query?: string;
   artist?: { name: string; musicbrainzId?: string };
+  /** One concert chosen elsewhere (the artist page). */
+  open?: { artist: LiveArtist; show: LiveShow };
   song?: string;
   collection?: { id: string; name: string };
 };
@@ -75,7 +77,7 @@ export type LivePage =
   | { kind: "artists"; query: string; results: ArtistResults | null }
   | { kind: "collection"; collection: { id: string; name: string }; query: string; venues: string[]; from: string; to: string; results: CollectionList | null }
   /** `venues`, `from`, `to` and `song` are asked of Relisten; `find` narrows what has arrived. */
-  | { kind: "shows"; artist: LiveArtist; venues: LiveVenue[]; from: string; to: string; song: string; find: string; years: LiveYear[]; results: ShowList | null }
+  | { kind: "shows"; artist: LiveArtist; venues: LiveVenue[]; from: string; to: string; song: string; find: string; oldest?: boolean; years: LiveYear[]; results: ShowList | null }
   | { kind: "venues"; artist: LiveArtist; query: string; results: VenueResults | null }
   | { kind: "songs"; artist: LiveArtist; query: string; results: SongResults | null }
   | { kind: "show"; artist: LiveArtist; show: LiveShow; song?: string; youtube?: ConcertYoutubeState; sameDay?: number; details: ShowDetails | null; sourceId: string | null };
@@ -154,7 +156,7 @@ export function withoutConcertYoutube(state: LiveConcertsState): LiveConcertsSta
 export function initialLiveConcertsState(entry: LiveConcertsEntry): LiveConcertsState {
   return {
     current: {
-      page: entry.collection ? collectionPage(entry.collection) : { kind: "artists", query: (entry.artist?.name ?? entry.query ?? "").trim(), results: null },
+      page: entry.open ? { kind: "show", ...entry.open, details: null, sourceId: null } : entry.collection ? collectionPage(entry.collection) : { kind: "artists", query: (entry.artist?.name ?? entry.query ?? "").trim(), results: null },
       scroll: 0,
     },
     history: [], future: [], viewed: [],

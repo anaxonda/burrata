@@ -125,9 +125,12 @@ describe("ArtistPage", () => {
         const target = render({ initialArtistRef: subject.artist, onOpenConcerts, getArtistProfile: async () => profile(subject) });
         await settle();
         expect([...target.querySelectorAll('[aria-label="Artist sections"] button')].map(button => button.textContent)).toEqual(tabs);
-        target.querySelector<HTMLButtonElement>('[data-testid="artist-tab-concerts"]')?.click();
+        const tab = target.querySelector<HTMLButtonElement>('[data-testid="artist-tab-concerts"]');
+        tab?.click();
+        // The list is the Concerts page's own, shown here.
+        if (tab) await vi.waitFor(() => expect(target.querySelector(".concert-view.embedded")).not.toBeNull());
       }
-      expect(onOpenConcerts).toHaveBeenCalledTimes(2);
+      expect(onOpenConcerts).not.toHaveBeenCalled();
       expect(asked).toEqual([listed, other.artist.id]);
     } finally { read.mockImplementation(original); }
   });

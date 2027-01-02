@@ -271,7 +271,7 @@ export interface ArtistPageProps {
   getArtistTopTracks?: (artist: ArtistRef, cursor?: string | null) => Promise<{ items: Track[]; nextCursor?: string | null }>;
   onOpenArtistProvider?: (artist: ArtistRef, name: string) => void | Promise<void>;
   onShowMergedArtist?: () => void | Promise<void>;
-  onOpenConcerts?: () => void;
+  onOpenConcerts?: (open?: { artist: import("./live-concerts").LiveArtist; show: import("./live-concerts").LiveShow }) => void;
   onExploreArtistPlace?: (entry: ArtistPlacesEntry) => void;
   getArtistReleases: (artist: ArtistRef, cursor?: string | null) => Promise<ArtistReleasePage>;
   groupUnspecifiedReleaseTypes?: boolean;

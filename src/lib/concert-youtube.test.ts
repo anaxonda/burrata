@@ -96,6 +96,25 @@ describe("concert YouTube links", () => {
     expect(certain("Example Artist Example Hall Festival 1977-05-08")).toBe(false);
   });
 
+  it("reads a numeric date only when it can mean nothing else", () => {
+    const certain = (written: string, extra: { date?: string; swappedListed?: boolean } = {}) =>
+      concertYoutubeLinks(page(video({ title: `Example Artist Example Hall ${written} live` })), { ...context, ...extra })[0]?.certain;
+    expect(certain("1977 5 8")).toBe(true);
+    expect(certain("1977.05.08")).toBe(true);
+    expect(certain("1977 08 05")).toBe(false);
+    // One order only: there is no month 31.
+    expect(certain("12/31/95", { date: "1995-12-31" })).toBe(true);
+    expect(certain("31.12.1995", { date: "1995-12-31" })).toBe(true);
+    expect(certain("7.7.77", { date: "1977-07-07" })).toBe(true);
+    // 5/8 can be May or August: only when the artist is known to have no concert on the other date.
+    expect(certain("5/8/1977")).toBe(false);
+    expect(certain("5/8/1977", { swappedListed: true })).toBe(false);
+    expect(certain("5/8/1977", { swappedListed: false })).toBe(true);
+    expect(certain("8.5.77", { swappedListed: false })).toBe(true);
+    expect(certain("5/8/1978", { swappedListed: false })).toBe(false);
+    expect(certain("15/8/1977", { swappedListed: false })).toBe(false);
+  });
+
   it("gives no song times unless three titles follow the setlist in order", () => {
     const title = "Example Artist Example Hall 1977-05-08";
     const marks = (youtubeDescription: string) => concertYoutubeLinks(page(video({ title }, { youtubeDescription })), context)[0].marks;

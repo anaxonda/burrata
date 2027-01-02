@@ -106,7 +106,7 @@ it("browses a selected artist by year, keeps tapes separate and restores the ori
   await choose("Years to", "1977");
   await choose("Years from", "1977");
   expect(request).toHaveBeenLastCalledWith("list_live_shows", { artistId: "a", year: 1977, limit: 20 }, expect.any(AbortSignal));
-  document.querySelector<HTMLButtonElement>("button.result")!.click();
+  document.querySelector<HTMLButtonElement>(".concert-row button.phone-row-main")!.click();
   await settle();
   expect(request).toHaveBeenLastCalledWith("get_live_show", { artistId: "a", date: "1977-05-08", showId: "s" }, expect.any(AbortSignal));
   // One concert is drawn like an album: its header, the shared song list, and no tabs or headings.
@@ -135,7 +135,7 @@ it("browses a selected artist by year, keeps tapes separate and restores the ori
   await menu("Download concert");
   expect(onDownloadAlbum).toHaveBeenCalledWith([expect.objectContaining({ id: "one" })]);
 
-  const source = document.querySelector<HTMLSelectElement>(".tape-choice select")!;
+  const source = document.querySelector<HTMLSelectElement>("select.tape-choice")!;
   source.value = "different";
   source.dispatchEvent(new Event("change", { bubbles: true }));
   await settle();
@@ -176,7 +176,7 @@ it("uses artist-scoped venues and sends only opened show references with song lo
   document.querySelector<HTMLButtonElement>("button.result")!.click();
   await settle();
   expect(request).toHaveBeenLastCalledWith("list_live_shows", { artistId: "a", venueId: "v", limit: 20 }, expect.any(AbortSignal));
-  document.querySelector<HTMLButtonElement>("button.result")!.click();
+  document.querySelector<HTMLButtonElement>(".concert-row button.phone-row-main")!.click();
   await settle();
   // One concert has no tabs of its own: they are on the lists behind it.
   page.back();
@@ -216,7 +216,7 @@ it("adds a Back step for opened pages only, not for tabs or filters, and leaves 
   await press("Shows");
   await choose("Years from", "1977");
   expect(onNavigate).toHaveBeenCalledTimes(1);
-  main.querySelector<HTMLButtonElement>("button.result")!.click();
+  main.querySelector<HTMLButtonElement>(".concert-row button.phone-row-main")!.click();
   await settle();
   expect(onNavigate).toHaveBeenCalledTimes(2);
 });
@@ -239,16 +239,19 @@ it("asks Relisten for each chosen venue and year, and for a typed song", async (
   await field("Venue");
   await settle();
   const add = async (label: string) => {
-    const chip = [...document.querySelectorAll<HTMLButtonElement>(".fp-chip")].find(button => button.textContent?.trim() === label);
-    expect(chip, label).toBeDefined();
-    chip!.click();
+    // Venues are a drop-down: each choice adds one.
+    const select = document.querySelector<HTMLSelectElement>('[data-testid="filter-panel"] select[aria-label="Venue"]')!;
+    const option = [...select.options].find(choice => choice.textContent === label);
+    expect(option, label).toBeDefined();
+    select.value = option!.value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
     await settle();
     await settle();
   };
   await add("Example Hall (1)");
   await add("Other Room (3)");
   expect(request).toHaveBeenLastCalledWith("list_live_shows", { artistId: "a", venueId: "w", limit: 20 }, expect.any(AbortSignal));
-  const rows = () => [...document.querySelectorAll("button.result strong")].map(item => item.textContent);
+  const rows = () => [...document.querySelectorAll(".concert-row .phone-row-title")].map(item => item.textContent?.split(" · ")[1]);
   expect(rows()).toEqual(["Other Room", "Example Hall"]);
   // A year narrows what the venues answered.
   await choose("Years from", "1980");
@@ -281,10 +284,10 @@ it("opens a collection from the filter window, narrows it there and opens one of
   await choose("Collection", "collection_x");
   expect(request).toHaveBeenLastCalledWith("list_live_collection_shows", { collectionId: "collection_x", limit: 20 }, expect.any(AbortSignal));
   expect(document.querySelector("h1")?.textContent?.trim()).toBe("Scene Tapes");
-  expect(document.querySelector("button.result strong")?.textContent).toBe("North Crew");
+  expect(document.querySelector(".concert-row .phone-row-title")?.textContent).toBe("North Crew");
   await choose("Years from", "1977");
   expect(request).toHaveBeenLastCalledWith("list_live_collection_shows", { collectionId: "collection_x", limit: 20, yearFrom: 1977 }, expect.any(AbortSignal));
-  document.querySelector<HTMLButtonElement>("button.result")!.click();
+  document.querySelector<HTMLButtonElement>(".concert-row button.phone-row-main")!.click();
   await settle();
   expect(request).toHaveBeenLastCalledWith("get_live_show", { artistId: "c", date: "1977-05-08", showId: "s" }, expect.any(AbortSignal));
 });
@@ -448,4 +451,31 @@ it("puts the Relisten link of a phone row into that row's menu", async () => {
   document.querySelector<HTMLButtonElement>(`[aria-label="More actions for ${artist.name}"]`)!.click();
   await settle();
   expect(document.querySelector<HTMLAnchorElement>("a.sheet-row")?.href).toBe(artist.url);
+});
+
+it("shows one artist's concerts inside another page, sorts them oldest first and hands a chosen one over", async () => {
+  const request = vi.fn(async (_tool: string, args: { year?: number }) => ({
+    provider: "relisten", truncated: false, nextCursor: null, nextOffset: null,
+    years: [{ year: 2017, showCount: 1 }, { year: 1977, showCount: 1 }],
+    shows: args.year === 1977 ? [{ ...show, id: "old", date: "1977-05-08" }] : args.year === 2017 ? [{ ...show, id: "new", date: "2017-01-02" }] : [{ ...show, id: "new", date: "2017-01-02" }, { ...show, id: "old", date: "1977-05-08" }],
+  }));
+  const opened = vi.fn();
+  const main = document.createElement("main");
+  document.body.append(main);
+  const instance = mount(LiveConcerts, { target: main, props: { allowed: true, embedded: artist, onOpenShow: opened, request: request as unknown as LiveConcertCall } });
+  cleanup = () => { void unmount(instance); };
+  await settle(); await settle();
+  expect(main.querySelector("h1")).toBeNull();
+  const dates = () => [...main.querySelectorAll(".concert-row .phone-row-title")].map(item => item.textContent?.split(" · ")[0]);
+  expect(dates()).toEqual([concertDate("2017-01-02"), concertDate("1977-05-08")]);
+  main.querySelector<HTMLButtonElement>('[data-testid="list-header"] button[aria-haspopup]')!.click();
+  await settle();
+  const oldest = [...main.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="radio"], button')].find(item => /oldest/i.test(item.textContent ?? ""));
+  expect(oldest, main.innerHTML).toBeDefined();
+  oldest!.click();
+  await settle(); await settle();
+  expect(request).toHaveBeenCalledWith("list_live_shows", { artistId: "a", year: 1977, limit: 20 }, expect.any(AbortSignal));
+  expect(dates()[0]).toBe(concertDate("1977-05-08"));
+  main.querySelector<HTMLButtonElement>(".concert-row button.phone-row-main")!.click();
+  expect(opened).toHaveBeenCalledWith(artist, expect.objectContaining({ date: "1977-05-08" }));
 });

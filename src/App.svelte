@@ -12186,7 +12186,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function openLiveDiscovery(entry: LiveConcertsEntry, fromAddress = false) {
     if (!liveDiscoveryAllowed || restoringRoute) return;
     const mode = entry.mode ?? "concerts";
-    const prior = !fromAddress && !entry.artist && !entry.song && !entry.collection
+    const prior = !fromAddress && !entry.artist && !entry.song && !entry.collection && !entry.open
       ? [...backRoutes].reverse().find(({ view: target, liveDiscovery: saved }) => target === "concerts" && saved?.scope === liveDiscoveryScope &&
         (saved.entry.mode ?? "concerts") === mode &&
         (!entry.query || entry.query === saved.draft || entry.query === saved.entry.query))
@@ -12222,7 +12222,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return matchingCollections(query, concertCollections);
   }
 
-  function openArtistConcerts() {
+  function openArtistConcerts(open?: import("./lib/live-concerts").LiveConcertsEntry["open"]) {
+    if (open) { void openLiveDiscovery({ open }); return; }
     const name = liveDiscoveryText(activeArtistName);
     if (!name) return;
     const musicbrainzId = activeArtistRef?.provider === "musicbrainz" ? activeArtistRef.id : undefined;
