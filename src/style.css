@@ -2756,6 +2756,9 @@ select optgroup {
 
 /* Current recording remains visible while paused; selection is independent. */
 /* One row look on every layout: the playing row is a soft wash; a selected row is a stronger wash with a left accent bar. */
+/* Every progress bar takes the theme's accent, never the browser's blue. */
+progress { accent-color: var(--accent); }
+
 .track-table tr.current,table tbody tr.current{background:var(--row-current-bg)}
 
 /* Keep the personal playlist table's compact play/status cues in step with TrackList. */
