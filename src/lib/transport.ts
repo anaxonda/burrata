@@ -14,7 +14,6 @@ declare global {
           event: string,
           handler: (event: { event: string; id: number; payload: T }) => void,
         ): Promise<() => void>;
-        emit(event: string, payload?: unknown): Promise<void>;
       };
     };
   }

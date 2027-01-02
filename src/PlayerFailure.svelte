@@ -8,7 +8,8 @@
 
   function choose(choice: "retry" | "single-program" | "quit") {
     if (choice === "retry") failure = null;
-    void window.__TAURI__?.event.emit("player-failure-choice", choice);
+    // A command, not an event: the window process sees who asks.
+    void window.__TAURI__?.core.invoke("player_failure_choice", { choice });
   }
 
   onMount(() => {

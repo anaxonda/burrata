@@ -25,7 +25,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tauri::{Emitter as _, Listener as _, Manager as _};
+use tauri::{Emitter as _, Manager as _};
 
 /// Tells the player where this build's bundled helpers are.
 const RESOURCES_VARIABLE: &str = "BURRATA_PLAYER_RESOURCES";
@@ -103,15 +103,26 @@ pub(crate) fn named_resources() -> Option<PathBuf> {
     }
 }
 
+/// An answer to the failure screen counts only from the window that shows it, and only while it
+/// is shown: at any other time nothing on a page may restart or end Burrata.
+fn accepts_choice(window: &str, failed: bool) -> bool {
+    window == "main" && failed
+}
+
 /// The page's answer to the failure screen.
-fn chosen(app: &tauri::AppHandle, choice: &str) {
+#[tauri::command]
+fn player_failure_choice(window: tauri::WebviewWindow, choice: String) {
+    let app = window.app_handle();
     let Some(player) = app
         .try_state::<Arc<Player>>()
         .map(|state| state.inner().clone())
     else {
         return;
     };
-    match choice {
+    if !accepts_choice(window.label(), player.failure().is_some()) {
+        return;
+    }
+    match choice.as_str() {
         "retry" => {
             player.retry();
             let app = app.clone();
@@ -280,6 +291,7 @@ fn answer(invoke: tauri::ipc::Invoke) -> bool {
 /// The app's own commands that need neither library nor player.
 const SHARED: &[&str] = &[
     "cache_artwork",
+    "player_failure_choice",
     "choose_backup_schedule_destination",
     "choose_directory_browser_root",
     "discover_pairing_host",
@@ -311,6 +323,7 @@ const SHARED: &[&str] = &[
 pub(crate) fn run(context: tauri::Context) {
     let shared: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
+            player_failure_choice,
             crate::cache_artwork,
             crate::choose_backup_schedule_destination,
             crate::choose_directory_browser_root,
@@ -407,11 +420,6 @@ pub(crate) fn run(context: tauri::Context) {
             check.set_persisted_profile(player.profile.join("monochrome-check"));
             monochrome::start(app.handle(), check.clone());
             app.manage(check);
-            let handle = app.handle().clone();
-            app.listen_any("player-failure-choice", move |event| {
-                let choice: String = serde_json::from_str(event.payload()).unwrap_or_default();
-                chosen(&handle, &choice);
-            });
             let (handle, shown) = (app.handle().clone(), player.clone());
             // Said again and again: the page may not be listening yet.
             tauri::async_runtime::spawn(async move {
