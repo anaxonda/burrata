@@ -27,8 +27,10 @@ pub const NO_AUDIO: &str =
 pub const UNREACHABLE: &str = "Relisten is temporarily unavailable. Try this song again later.";
 pub const AUDIO_UNREACHABLE: &str = "The tape's audio could not be reached. Try again later.";
 pub const AUDIO_REFUSED: &str = "The tape's audio address is not a trusted archive.org address.";
-pub const DOWNLOAD_REFUSED: &str =
-    "Concert tape songs can only be streamed. Downloading them is not available.";
+pub const ARCHIVE_REFUSED: &str = "The archive only offers this recording for listening.";
+pub const AUDIO_FORBIDDEN: &str = "The archive refused this song's audio.";
+pub const NOT_SENT_TO_SERVER: &str =
+    "Concert songs can't be sent to a linked server yet. Download them on this device.";
 pub const NOT_A_SOURCE: &str = "A concert song plays only from its own tape.";
 pub const BAD_IDENTITY: &str = "This concert song has no valid tape identity.";
 
@@ -130,7 +132,6 @@ pub fn library_track(detail: &ShowDetails, source: &Source, index: usize) -> Opt
     let total = u32::try_from(source.tracks.len()).ok()?;
     let mut provenance = json!({
         // Tape songs are streamed only: the page hides Download.
-        "downloadable": false,
         // The tape is the song: nothing may search for another recording or rename it.
         "explicitSourceLock": true,
         "playbackMode": "source",
@@ -229,6 +230,7 @@ pub async fn follow(raw: &str, hop: &Hop) -> Result<Url, &'static str> {
                     return Err(AUDIO_REFUSED);
                 }
             }
+            (401 | 403, _) => return Err(AUDIO_FORBIDDEN),
             (404 | 410, _) => return Err(NO_AUDIO),
             _ => return Err(AUDIO_UNREACHABLE),
         }
@@ -254,6 +256,25 @@ pub async fn audio(
     provider_id: &str,
     quality: QualityTarget,
 ) -> Result<ConcertAudio, &'static str> {
+    locate(relisten, provider_id, |flac_24_bit| {
+        wants_flac(quality, flac_24_bit)
+    })
+    .await
+}
+
+/// The tape's best file, for saving it as the archive has it.
+pub(super) async fn original(
+    relisten: &Relisten,
+    provider_id: &str,
+) -> Result<ConcertAudio, &'static str> {
+    locate(relisten, provider_id, |_| true).await
+}
+
+async fn locate(
+    relisten: &Relisten,
+    provider_id: &str,
+    lossless: impl Fn(bool) -> bool,
+) -> Result<ConcertAudio, &'static str> {
     let identity = Identity::parse(provider_id).ok_or(BAD_IDENTITY)?;
     let detail = relisten
         .load_show(&identity.artist_id, &identity.show_id)
@@ -272,7 +293,7 @@ pub async fn audio(
         .iter()
         .find(|song| song.id == identity.track_id)
         .ok_or(SONG_GONE)?;
-    let lossless = wants_flac(quality, source.flac_24_bit);
+    let lossless = lossless(source.flac_24_bit);
     let (raw, codec) = song.audio.pick(lossless).ok_or(NO_AUDIO)?;
     let hop = relisten.hop();
     Ok(ConcertAudio {

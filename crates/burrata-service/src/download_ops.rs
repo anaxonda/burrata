@@ -1051,12 +1051,11 @@ impl DownloadService {
                 self.emit(&ctx, &op, Some(index));
 
                 let outcome = match pick {
-                    // Skipped with its reason; the other songs download as usual.
-                    _ if track.provider == burrata_providers::relisten::PROVIDER => {
-                        Err(Outcome::Skipped(
-                            burrata_providers::relisten::playback::DOWNLOAD_REFUSED.into(),
-                        ))
-                    }
+                    // Its own tape is the only source; nothing is searched.
+                    _ if track.provider == burrata_providers::relisten::PROVIDER => Ok((
+                        burrata_providers::relisten::download::candidate(&track),
+                        true,
+                    )),
                     Some(candidate) => Ok((candidate, true)),
                     None if !op.params.auto => Err(Outcome::Skipped(
                         "A source choice is required for this track".into(),
@@ -2627,8 +2626,10 @@ pub async fn enqueue_job(
     options: EnqueueOptions<'_>,
 ) -> Result<DownloadJob, String> {
     // Any other file would be a different recording from the tape.
-    if track.provider == burrata_providers::relisten::PROVIDER {
-        return Err(burrata_providers::relisten::playback::DOWNLOAD_REFUSED.into());
+    if track.provider == burrata_providers::relisten::PROVIDER
+        && candidate.provider != burrata_providers::relisten::PROVIDER
+    {
+        return Err(burrata_providers::relisten::playback::NOT_A_SOURCE.into());
     }
     if !track.provenance.is_object() {
         track.provenance = json!({});

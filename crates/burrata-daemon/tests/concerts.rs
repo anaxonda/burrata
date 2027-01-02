@@ -28,8 +28,8 @@ const SHOW: &str = "show_00000000000000000000000002";
 const TAPE: &str = "source_00000000000000000000000003";
 const OTHER_TAPE: &str = "source_00000000000000000000000004";
 
-/// The resolver and setlist.fm are one per process, and tests run side by side: a test holds
-/// them alone, and gets its own record of the audio addresses asked about.
+/// The resolver, the file server and setlist.fm are one per process, and tests run side by
+/// side: a test holds them alone, and gets its own record of the audio addresses asked about.
 static PROCESS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 type Record = Arc<Mutex<Vec<String>>>;
@@ -160,7 +160,7 @@ async fn a_tape_song_keeps_its_identity_and_plays_only_from_its_tape() {
         (Some(1), Some(211.0))
     );
     assert_eq!(track.provenance["concert"]["sourceId"], TAPE);
-    assert_eq!(track.provenance["downloadable"], false);
+    assert!(track.provenance.get("downloadable").is_none());
 
     // Guests read their own list, filled when one of them opens the concert.
     GUEST_CALLER
@@ -209,27 +209,6 @@ async fn a_tape_song_keeps_its_identity_and_plays_only_from_its_tape() {
     settings.streaming_quality = chosen;
     ctx.store.save_settings(&settings).unwrap();
 
-    // A playlist download skips the tape song and says why; the run itself does not fail.
-    let started = handlers::call(ctx, "download_playlist", json!({"playlistId": playlist}))
-        .await
-        .unwrap();
-    let mut status = started.clone();
-    for _ in 0..100 {
-        if status["tracks"][0]["state"] == "skipped" {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        status = handlers::call(
-            ctx,
-            "get_download_operation",
-            json!({"operationId": started["operationId"]}),
-        )
-        .await
-        .unwrap();
-    }
-    assert_eq!(status["tracks"][0]["state"], "skipped", "{status}");
-    assert_eq!(status["tracks"][0]["reason"], playback::DOWNLOAD_REFUSED);
-
     // A missing tape or song is said so; the other tape is never taken instead.
     let mut gone = saved.clone();
     gone.provider_id = gone
@@ -241,15 +220,6 @@ async fn a_tape_song_keeps_its_identity_and_plays_only_from_its_tape() {
         .provider_id
         .replace("00000000000000000000000011", "00000000000000000000000021");
     assert_eq!(play(ctx, &moved).await.unwrap_err(), playback::SONG_GONE);
-
-    let refused = handlers::call(
-        ctx,
-        "enqueue_download",
-        json!({"trackId": track.id, "auto": true}),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(refused.message, playback::DOWNLOAD_REFUSED);
 
     // Guests follow the online-song rules.
     let mut guest = GuestPermissions::default();
@@ -559,14 +529,14 @@ async fn shared(asked: &Record) -> Shared {
 
 impl Shared {
     /// A guest's browser session with online search and "save to device".
-    async fn guest(&self) -> String {
+    async fn guest(&self, save: bool) -> String {
         let set: Value = self
             .http
             .post(format!("{}/v1/call", self.base))
             .bearer_auth(&self.owner)
             .json(
                 &json!({"name": "set_guest_access", "arguments": {"permissions":
-                {"library": {"mode": "none"}, "searchOnline": true, "saveToDevice": true}}}),
+                {"library": {"mode": "none"}, "searchOnline": true, "saveToDevice": save}}}),
             )
             .send()
             .await
@@ -622,72 +592,280 @@ fn song_id(source: &str, number: u32) -> String {
     )
 }
 
+/// A file server standing in for the archive: its address, certificate and what it does with
+/// the second tape's file (0 refuses it, 1 sends the download elsewhere).
+struct Archive {
+    mode: Arc<std::sync::atomic::AtomicUsize>,
+    served: Arc<Mutex<Vec<String>>>,
+}
+
+async fn archive(audio: Vec<u8>) -> Archive {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let names = vec!["archive.org".to_owned(), "ia801.us.archive.org".to_owned()];
+    let certified = rcgen::generate_simple_self_signed(names).unwrap();
+    let config = tokio_rustls::rustls::ServerConfig::builder_with_provider(Arc::new(
+        tokio_rustls::rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![certified.cert.der().clone()],
+        tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer::from(
+            certified.key_pair.serialize_der(),
+        )
+        .into(),
+    )
+    .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    burrata_providers::relisten::download::set_test_archive(
+        address,
+        certified.cert.pem().into_bytes(),
+    );
+    let mode = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let served = Arc::new(Mutex::new(Vec::new()));
+    let (answer, log) = (mode.clone(), served.clone());
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let Ok(mut tls) = acceptor.accept(socket).await else {
+                continue;
+            };
+            let mut request = [0u8; 4096];
+            let read = tls.read(&mut request).await.unwrap_or(0);
+            let path = String::from_utf8_lossy(&request[..read])
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or_default()
+                .to_owned();
+            log.lock().unwrap().push(path.clone());
+            let (head, body): (String, &[u8]) = if path == "/1/a/11.flac" {
+                (format!("200 OK\r\nContent-Length: {}", audio.len()), &audio)
+            } else if answer.load(std::sync::atomic::Ordering::SeqCst) == 1 {
+                (
+                    "302 Found\r\nLocation: https://example.invalid/21.flac\r\nContent-Length: 0"
+                        .into(),
+                    &[],
+                )
+            } else {
+                ("403 Forbidden\r\nContent-Length: 0".into(), &[])
+            };
+            let head = format!("HTTP/1.1 {head}\r\nConnection: close\r\n\r\n");
+            let _ = tls.write_all(head.as_bytes()).await;
+            let _ = tls.write_all(body).await;
+            let _ = tls.shutdown().await;
+        }
+    });
+    Archive { mode, served }
+}
+
+async fn finished(ctx: &ServiceCtx, id: &str) -> burrata_core::models::DownloadJob {
+    for _ in 0..600 {
+        let job = ctx.store.get_job(id).unwrap();
+        if ["completed", "failed", "cancelled"].contains(&job.state.as_str()) {
+            return job;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("the download did not finish");
+}
+
+async fn download(ctx: &ServiceCtx, track: &str) -> burrata_core::models::DownloadJob {
+    let started = handlers::call(
+        ctx,
+        "enqueue_download",
+        json!({"trackId": track, "auto": true}),
+    )
+    .await
+    .unwrap();
+    finished(ctx, started["job"]["id"].as_str().unwrap()).await
+}
+
+fn audio_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(root).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if !entry.file_name().to_string_lossy().starts_with('.') {
+                found.extend(audio_files(&path));
+            }
+        } else if path.extension().is_some_and(|e| e == "flac") {
+            found.push(path);
+        }
+    }
+    found
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_concert_song_is_never_downloaded() {
+async fn a_concert_is_saved_from_its_own_tape() {
     let alone = alone().await;
     let shared = shared(&alone.asked).await;
     let ctx = &shared.daemon.service.ctx;
-    open_show(ctx).await;
-    let id = song_id(TAPE, 12);
-    let cookie = shared.guest().await;
-    let path = format!("/v1/stream/{id}/download");
-    alone.asked.lock().unwrap().clear();
-    for (who, query) in [
-        ("guest", ""),
-        ("guest", "?format=aac"),
-        ("guest", "?prepare=1"),
-        ("owner", ""),
-        ("owner", "?format=opus"),
+    let work = tempfile::tempdir().unwrap();
+    let sample = work.path().join("tone.flac");
+    let made = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-f", "lavfi", "-i", "sine=duration=211"])
+        .args(["-ar", "8000", "-ac", "1"])
+        .arg(&sample)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let archive = archive(std::fs::read(&sample).unwrap()).await;
+    let music = tempfile::tempdir().unwrap();
+    let mut settings = ctx.store.settings().unwrap();
+    settings.music_directory = music.path().to_string_lossy().into_owned();
+    settings.embed_lyrics_on_download = false;
+    ctx.store.save_settings(&settings).unwrap();
+
+    let show = open_show(ctx).await;
+    let track = |tape: usize, row: usize| -> Track {
+        serde_json::from_value(show["sources"][tape]["tracks"][row]["track"].clone()).unwrap()
+    };
+    let (first, other) = (track(0, 0), track(1, 0));
+
+    // The only source offered is the song's own tape.
+    let offered = handlers::call(
+        ctx,
+        "find_download_candidates",
+        json!({"trackId": first.id}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(offered["items"].as_array().unwrap().len(), 1, "{offered}");
+
+    let saved = download(ctx, &first.id).await;
+    assert_eq!(saved.state, "completed", "{:?}", saved.error);
+    // This recording from its own archive item: nothing else was asked for or served.
+    assert_eq!(
+        *alone.asked.lock().unwrap(),
+        [
+            "https://archive.org/download/a/11.flac",
+            "https://ia801.us.archive.org/1/a/11.flac"
+        ]
+    );
+    assert_eq!(*archive.served.lock().unwrap(), ["/1/a/11.flac"]);
+    let files = audio_files(music.path());
+    assert_eq!(files.len(), 1, "{files:?}");
+    let probed = std::process::Command::new("ffprobe")
+        .args(["-v", "error", "-show_format", "-of", "json"])
+        .arg(&files[0])
+        .output()
+        .unwrap();
+    let tags = serde_json::from_slice::<Value>(&probed.stdout).unwrap()["format"]["tags"]
+        .to_string()
+        .to_lowercase();
+    for expected in [
+        "track 1",
+        "fixture band",
+        "1977-05-08 barton hall",
+        "relisten.net/fixture-band/1977/05/08",
+        "sbd",
     ] {
-        let request = if who == "owner" {
-            shared
-                .http
-                .get(format!("{}{path}{query}", shared.base))
-                .bearer_auth(&shared.owner)
-        } else {
-            shared.get(&cookie, &format!("{path}{query}"))
-        };
-        let answer = request.send().await.unwrap();
-        let status = answer.status().as_u16();
-        let body = answer.text().await.unwrap();
-        assert_eq!(status, 403, "{who} {query}: {body}");
-        assert!(body.contains("DOWNLOAD_REFUSED"), "{who} {query}: {body}");
+        assert!(tags.contains(expected), "{expected}: {tags}");
     }
-    // A zip file gets no concert song either.
-    let started: Value = shared
-        .post(&cookie, "/v1/zip")
-        .json(&json!({"tracks": [{"id": id.replace("%3A", ":")}]}))
-        .send()
-        .await
-        .unwrap()
-        .json()
+    // Asked again, the file that is there is found.
+    let again = download(ctx, &first.id).await;
+    assert_eq!(again.state, "completed", "{:?}", again.error);
+    assert_eq!(again.output_path, saved.output_path);
+    assert_eq!(audio_files(music.path()), files);
+
+    // A redirect away from the archive ends the download; nothing else is tried.
+    archive.mode.store(1, std::sync::atomic::Ordering::SeqCst);
+    let sent_away = download(ctx, &other.id).await;
+    assert_eq!(sent_away.state, "failed");
+    assert_eq!(sent_away.error.as_deref(), Some(playback::AUDIO_REFUSED));
+    assert_eq!(sent_away.candidate.provider, "relisten");
+    archive.mode.store(0, std::sync::atomic::Ordering::SeqCst);
+    let refused = download(ctx, &other.id).await;
+    assert_eq!(refused.error.as_deref(), Some(playback::ARCHIVE_REFUSED));
+
+    // A whole list runs: the saved song is there, the refused one says why.
+    let playlist = ctx.store.create_collection("Show").unwrap().id;
+    ctx.store
+        .replace_playlist_entries(&playlist, &[first.clone(), other.clone()])
+        .unwrap();
+    let started = handlers::call(ctx, "download_playlist", json!({"playlistId": playlist}))
         .await
         .unwrap();
-    let mut zip = Value::Null;
-    for _ in 0..200 {
-        zip = shared
-            .get(
-                &cookie,
-                &format!("/v1/zip/{}", started["id"].as_str().unwrap()),
-            )
-            .send()
-            .await
+    let mut status = started.clone();
+    for _ in 0..300 {
+        status = handlers::call(
+            ctx,
+            "get_download_operation",
+            json!({"operationId": started["operationId"]}),
+        )
+        .await
+        .unwrap();
+        let waiting = ["pending", "matching", "queued"];
+        if status["tracks"]
+            .as_array()
             .unwrap()
-            .json()
-            .await
-            .unwrap();
-        if zip["state"] != "running" {
+            .iter()
+            .all(|row| !waiting.contains(&row["state"].as_str().unwrap()))
+        {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    assert_eq!(zip["state"], "failed", "{zip}");
-    // Refused before any lookup of the tape's files.
+    assert_eq!(status["tracks"][0]["state"], "completed", "{status}");
+    assert_eq!(
+        status["tracks"][1]["reason"],
+        playback::ARCHIVE_REFUSED,
+        "{status}"
+    );
+    assert_eq!(audio_files(music.path()), files);
+    assert!(archive
+        .served
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|path| path.ends_with(".flac")));
+
+    shared.host.stop().await;
+    shared.daemon.shutdown().await;
+}
+
+/// A browser copy follows the guest's existing permission, and the archive's refusal is said
+/// in plain words.
+#[tokio::test(flavor = "multi_thread")]
+async fn guests_download_a_concert_song_only_with_permission() {
+    let alone = alone().await;
+    let shared = shared(&alone.asked).await;
+    let asked = alone.asked.clone();
+    Relisten::shared()
+        .unwrap()
+        .set_test_hop(Arc::new(move |url| {
+            asked.lock().unwrap().push(url.to_string());
+            Box::pin(async { Ok((403, None)) })
+        }));
+    let path = format!("/v1/stream/{}/download", song_id(TAPE, 12));
+    let without = shared.guest(false).await;
+    let answer = shared.get(&without, &path).send().await.unwrap();
+    assert_eq!(answer.status().as_u16(), 403);
+    assert!(!answer.text().await.unwrap().contains("ARCHIVE_REFUSED"));
     assert!(
         alone.asked.lock().unwrap().is_empty(),
         "{:?}",
-        alone.asked.lock()
+        alone.asked.lock().unwrap()
     );
+    let with = shared.guest(true).await;
+    for request in [
+        shared.get(&with, &path),
+        shared
+            .http
+            .get(format!("{}{path}", shared.base))
+            .bearer_auth(&shared.owner),
+    ] {
+        let body = request.send().await.unwrap().text().await.unwrap();
+        assert!(body.contains(playback::ARCHIVE_REFUSED), "{body}");
+    }
+    assert!(alone
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|url| url.starts_with("https://archive.org/download/a/12.")));
     shared.host.stop().await;
     shared.daemon.shutdown().await;
 }
@@ -697,7 +875,7 @@ async fn a_guest_gets_the_same_answer_whatever_the_owner_has_opened() {
     let alone = alone().await;
     let shared = shared(&alone.asked).await;
     let ctx = &shared.daemon.service.ctx;
-    let cookie = shared.guest().await;
+    let cookie = shared.guest(true).await;
     // A song the owner will open and one a guest only asks to see.
     let (seen, played) = (song_id(TAPE, 11), song_id(TAPE, 12));
     let visible = || async {
@@ -737,8 +915,8 @@ async fn a_guest_gets_the_same_answer_whatever_the_owner_has_opened() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_owner_spends_the_setlist_key() {
-    let alone = alone().await;
     use burrata_service::device_sync::{Caller, CALLER};
+    let alone = alone().await;
     let shared = shared(&alone.asked).await;
     let ctx = &shared.daemon.service.ctx;
     SetlistFm::shared().set_test_answer(r#"{"setlist":[]}"#);
