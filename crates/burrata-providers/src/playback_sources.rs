@@ -2470,6 +2470,8 @@ async fn resolve_concert(
             headers: vec![],
             decoder_hint: None,
             cenc: None,
+            // Kept by whatever fetches the audio, not only by the check above.
+            transport: burrata_core::audio_source::TransportPolicy::ArchiveOnly,
         },
         candidate: None,
         // The format actually played, for track info.
@@ -2887,7 +2889,7 @@ pub async fn resolve_candidate_fresh_until(
                         decoder_fingerprint: None,
                     }),
 
-                    cenc: None,
+                    cenc: None, transport: Default::default()
                 },
                 quality: resolved_audio_quality(track, &candidate, &audio),
                 candidate: Some(candidate), station: None, duration,
@@ -9084,6 +9086,7 @@ async fn resolve_serial(
                 }),
 
                 cenc: None,
+                transport: Default::default(),
             },
             candidate: None,
             quality: json!({
@@ -9123,6 +9126,7 @@ async fn resolve_serial(
                 decoder_hint: None,
 
                 cenc: None,
+                transport: Default::default(),
             },
             candidate: None,
             quality: json!({
@@ -9672,7 +9676,7 @@ async fn resolve_serial(
                                                 decoder_fingerprint: None,
                                             }),
 
-                                            cenc: None,
+                                            cenc: None, transport: Default::default()
                                         },
                                         quality,
                                         candidate: Some(candidate),
@@ -10495,6 +10499,7 @@ async fn resolve_serial(
                             }),
 
                             cenc: None,
+                            transport: Default::default(),
                         },
                         quality,
                         candidate: Some(candidate),
@@ -10695,6 +10700,7 @@ async fn resolve_serial(
                             }),
 
                             cenc: None,
+                            transport: Default::default(),
                         },
                         candidate: Some(candidate),
                         quality,
@@ -11136,6 +11142,7 @@ async fn resolve_serial(
                             }),
 
                             cenc: None,
+                            transport: Default::default(),
                         },
                         quality,
                         candidate: Some(candidate),
@@ -11348,7 +11355,7 @@ async fn resolve_serial(
                                         decoder_fingerprint: None,
                                     }),
 
-                                    cenc: None,
+                                    cenc: None, transport: Default::default()
                                 },
                                 quality,
                                 candidate: Some(candidate),
@@ -13985,6 +13992,7 @@ async fn try_verified_candidate(
             }),
 
             cenc: None,
+            transport: Default::default(),
         },
         quality,
         candidate: Some(candidate),
@@ -15415,6 +15423,7 @@ async fn recover_inner(
             }),
 
             cenc: None,
+            transport: Default::default(),
         },
         candidate: Some(candidate.clone()),
         quality,
@@ -17966,6 +17975,7 @@ mod tests {
                 headers: vec![],
                 decoder_hint: None,
                 cenc: None,
+                transport: Default::default(),
             },
             candidate: Some(candidate),
             quality: json!({}),
@@ -29234,6 +29244,7 @@ mod play_anyway_tests {
                 headers: vec![],
                 decoder_hint: None,
                 cenc: None,
+                transport: Default::default(),
             },
             candidate: Some(candidate),
             quality: Value::Null,
@@ -29861,6 +29872,7 @@ mod prepared_search_result_tests {
                 headers: vec![],
                 decoder_hint: None,
                 cenc: None,
+                transport: Default::default(),
             },
             candidate: Some(Candidate {
                 id: "bandcamp:2568103989".into(),

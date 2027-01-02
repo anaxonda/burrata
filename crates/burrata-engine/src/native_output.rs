@@ -4114,6 +4114,7 @@ pub fn decode_with_session_and_diagnostics(
             let storage_faults = session.storage_faults.clone();
             let stream_stats = session.stream_stats.clone();
             stream_stats.network_reader.store(true, Ordering::Relaxed);
+            let transport = source.transport;
             let reader = await_remote_reader_setup(
                 rt,
                 cancelled.clone(),
@@ -4163,9 +4164,13 @@ pub fn decode_with_session_and_diagnostics(
                             .map_err(|e| e.to_string())?;
                         map.insert(name, value);
                     }
-                    builder = builder
-                        .connect_timeout(Duration::from_secs(10))
-                        .default_headers(map);
+                    builder = burrata_providers::restrict_client!(
+                        stream_download::http::reqwest,
+                        transport,
+                        builder
+                    )
+                    .connect_timeout(Duration::from_secs(10))
+                    .default_headers(map);
                     let client = builder.build().map_err(|e| e.to_string())?;
                     let uri =
                         stream_reqwest::Url::parse(uri.as_str()).map_err(|e| e.to_string())?;
@@ -5195,6 +5200,10 @@ fn decode_ffmpeg_with_diagnostics(
     decode_started: Instant,
 ) -> Result<(), String> {
     let tx = tx.into();
+    // FFmpeg would follow this address wherever it leads.
+    if source.is_http() && !source.transport.allows_external_reader() {
+        return Err("This recording could not be played".into());
+    }
     use std::process::{Command, Stdio};
     // Phase timing starts here; only first PCM keeps the original decode origin.
     let ffmpeg_setup_started = Instant::now();
@@ -5790,6 +5799,7 @@ pub(crate) mod tests {
                 headers: vec![],
                 decoder_hint: None,
                 cenc: None,
+                transport: Default::default(),
             },
             end: None,
             activation_tx,
@@ -5929,6 +5939,7 @@ pub(crate) mod tests {
                     headers: vec![],
                     decoder_hint: None,
                     cenc: None,
+                    transport: Default::default(),
                 },
                 position,
                 None,
@@ -6450,6 +6461,7 @@ pub(crate) mod tests {
                 headers: vec![],
                 decoder_hint: None,
                 cenc: None,
+                transport: Default::default(),
             },
             position: 0.0,
             end: None,
@@ -6544,6 +6556,7 @@ pub(crate) mod tests {
                 decoder_hint: None,
 
                 cenc: None,
+                transport: Default::default(),
             },
             end: None,
             activation_tx,
@@ -6987,6 +7000,7 @@ pub(crate) mod tests {
                     decode_policy: AudioSourceDecodePolicy::Automatic,
                     decoder_fingerprint: None,
                 }),
+                transport: Default::default(),
             };
             match case {
                 "playlist" => source.input.push_str(".M3U8?variant=1"),
@@ -7129,6 +7143,7 @@ esac
                 decode_policy: AudioSourceDecodePolicy::Automatic,
                 decoder_fingerprint: None,
             }),
+            transport: Default::default(),
         };
         let fallback = DecoderSession::default();
         fallback
@@ -7546,6 +7561,7 @@ esac
                     decoder_hint: None,
 
                     cenc: None,
+                    transport: Default::default(),
                 },
                 0.,
                 None,
@@ -7758,6 +7774,7 @@ esac
                     decoder_hint: None,
 
                     cenc: None,
+                    transport: Default::default(),
                 },
                 0.,
                 None,
@@ -8023,6 +8040,7 @@ esac
                 headers: vec![],
                 decoder_hint: None,
                 cenc: None,
+                transport: Default::default(),
             },
             activation_rx,
             activation_tx,
@@ -8077,6 +8095,7 @@ esac
             headers: vec![],
             decoder_hint: None,
             cenc: None,
+            transport: Default::default(),
         };
         let source_b = AudioSource {
             input: "track-b.wav".into(),
@@ -8123,6 +8142,7 @@ esac
             headers: vec![],
             decoder_hint: None,
             cenc: None,
+            transport: Default::default(),
         };
         let mut reconnect = Some(Reconnect {
             generation: 8,
@@ -8215,6 +8235,7 @@ esac
                 headers: vec![],
                 decoder_hint: None,
                 cenc: None,
+                transport: Default::default(),
             },
             end: None,
             activation_tx,
@@ -8327,6 +8348,7 @@ esac
                             decoder_fingerprint: None,
                         }),
                         cenc: None,
+                        transport: Default::default(),
                     },
                     seek,
                     None,
@@ -8395,6 +8417,7 @@ esac
                     decoder_hint: None,
 
                     cenc: None,
+                    transport: Default::default(),
                 },
                 0.0,
                 None,
@@ -8533,6 +8556,7 @@ esac
             }),
 
             cenc: None,
+            transport: Default::default(),
         };
         assert!(should_use_ffmpeg_for_source(&source));
 
@@ -8578,6 +8602,7 @@ esac
             cenc: Some(EncryptedMp4Audio::new(
                 CencDecryptionKey::from_hex("0123456789abcdef0123456789abcdef").unwrap(),
             )),
+            transport: Default::default(),
         };
         let manifest = build_cenc_manifest(&source).unwrap();
         let text = String::from_utf8(manifest.0.clone()).unwrap();
@@ -8678,6 +8703,7 @@ esac
                 decoder_fingerprint: None,
             }),
             cenc: None,
+            transport: Default::default(),
         };
         assert!(should_use_ffmpeg_for_source(&reference));
 
@@ -8700,6 +8726,7 @@ esac
                 cenc: Some(EncryptedMp4Audio::new(
                     CencDecryptionKey::from_hex(KEY).unwrap(),
                 )),
+                transport: Default::default(),
             };
             assert!(should_use_ffmpeg_for_source(&encrypted));
             let first = decode_window(
@@ -8777,6 +8804,7 @@ esac
             cenc: Some(EncryptedMp4Audio::new(
                 CencDecryptionKey::from_hex(KEY).unwrap(),
             )),
+            transport: Default::default(),
         };
         let cancelled = Arc::new(AtomicBool::new(true));
         let started = Instant::now();
@@ -8810,6 +8838,7 @@ esac
                 decoder_fingerprint: None,
             }),
             cenc: None,
+            transport: Default::default(),
         };
         assert_eq!(
             should_use_ffmpeg_for_source(&source),
@@ -8836,6 +8865,7 @@ esac
             }),
 
             cenc: None,
+            transport: Default::default(),
         };
         assert!(is_finite_remote_opus_webm(&source));
         assert_eq!(
@@ -8988,6 +9018,7 @@ esac
                     decoder_fingerprint: None,
                 }),
                 cenc: None,
+                transport: Default::default(),
             }
         };
 
@@ -9081,6 +9112,7 @@ esac
                 decoder_fingerprint: Some(expected_fingerprint),
             }),
             cenc: None,
+            transport: Default::default(),
         };
         let (tx, rx) = std_mpsc::sync_channel(1);
         let result = decode_ffmpeg_with_diagnostics(
@@ -9101,6 +9133,90 @@ esac
         assert!(result.unwrap_err().contains("changed after verification"));
         assert!(rx.try_recv().is_err(), "stale decoder emitted PCM");
         assert!(!marker.exists(), "replacement executable was launched");
+    }
+
+    #[test]
+    fn a_restricted_source_is_never_given_to_ffmpeg() {
+        let source = AudioSource {
+            input: "https://ia801.us.archive.org/1/a.mp3".into(),
+            ffmpeg: "/nonexistent/ffmpeg".into(),
+            headers: vec![],
+            decoder_hint: None,
+            cenc: None,
+            transport: burrata_core::audio_source::TransportPolicy::ArchiveOnly,
+        };
+        let (tx, _rx) = std_mpsc::sync_channel(1);
+        let result = decode_ffmpeg_with_diagnostics(
+            source,
+            0.0,
+            None,
+            48_000,
+            2,
+            tx,
+            &DecoderSession::default(),
+            Arc::new(AtomicU32::new(0)),
+            Arc::new(AtomicU32::new(0)),
+            Arc::new(AtomicU64::new(f64::NAN.to_bits())),
+            Arc::new(AtomicBool::new(false)),
+            None,
+            Instant::now(),
+        );
+        assert_eq!(result.unwrap_err(), "This recording could not be played");
+    }
+
+    /// The engine's own reader keeps the source's rule: plain HTTP is not requested.
+    /// A reader that did ask gets an answer, and the wait is limited, so a broken rule
+    /// fails with a message instead of hanging.
+    #[test]
+    fn a_restricted_source_is_read_only_within_its_rule() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let asked = Arc::new(AtomicBool::new(false));
+        let contacted = asked.clone();
+        // Left waiting for a connection when none comes; it ends with the test process.
+        thread::spawn(move || {
+            for mut socket in listener.incoming().flatten() {
+                contacted.store(true, Ordering::SeqCst);
+                let _ = std::io::Read::read(&mut socket, &mut [0; 2048]);
+                let _ = std::io::Write::write_all(
+                    &mut socket,
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        let source = AudioSource {
+            input: format!("http://{address}/a.mp3"),
+            ffmpeg: "/nonexistent/ffmpeg".into(),
+            headers: vec![],
+            decoder_hint: None,
+            cenc: None,
+            transport: burrata_core::audio_source::TransportPolicy::ArchiveOnly,
+        };
+        let (done, finished) = std_mpsc::channel();
+        thread::spawn(move || {
+            let (tx, _rx) = std_mpsc::sync_channel(1);
+            let result = decode_with_session_and_diagnostics(
+                source,
+                0.0,
+                None,
+                48_000,
+                2,
+                tx,
+                Arc::new(AtomicU64::new(0)),
+                Arc::new(AtomicU32::new(0)),
+                Arc::new(AtomicU32::new(0)),
+                Arc::new(AtomicU64::new(f64::NAN.to_bits())),
+                None,
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(DecoderSession::default()),
+            );
+            let _ = done.send(result);
+        });
+        let result = finished
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the decoder never gave up on a refused address");
+        assert!(result.is_err());
+        assert!(!asked.load(Ordering::SeqCst), "the address was contacted");
     }
 
     struct AacHttpFixture {
@@ -9182,6 +9298,7 @@ esac
                 }),
 
                 cenc: None,
+                transport: Default::default(),
             },
             requests,
             stalled_prefix_written,
@@ -9207,6 +9324,7 @@ esac
             decoder_hint: None,
 
             cenc: None,
+            transport: Default::default(),
         };
         assert!(!should_use_ffmpeg_for_source(&reference));
         assert!(should_use_ffmpeg_for_source(&fixture.source));
@@ -9402,6 +9520,7 @@ esac
             }),
 
             cenc: None,
+            transport: Default::default(),
         };
         assert!(should_use_ffmpeg_for_source(&source));
 
@@ -9464,6 +9583,7 @@ esac
                 decoder_hint: None,
 
                 cenc: None,
+                transport: Default::default(),
             },
             0.0,
             None,
@@ -9515,6 +9635,7 @@ esac
                     decoder_hint: None,
 
                     cenc: None,
+                    transport: Default::default(),
                 },
                 9.0,
                 None,
@@ -9595,6 +9716,7 @@ esac
                     headers: vec![],
                     decoder_hint: None,
                     cenc: None,
+                    transport: Default::default(),
                 };
                 let worker_session = session.clone();
                 let cancel = Arc::new(AtomicBool::new(false));
@@ -9711,6 +9833,7 @@ esac
             headers: vec![],
             decoder_hint: None,
             cenc: None,
+            transport: Default::default(),
         }
     }
 
@@ -9827,6 +9950,7 @@ esac
             headers: vec![],
             decoder_hint: None,
             cenc: None,
+            transport: Default::default(),
         };
         let session = Arc::new(DecoderSession::default());
         session.schedule_ahead(None);
@@ -9865,6 +9989,7 @@ esac
             decoder_hint: None,
 
             cenc: None,
+            transport: Default::default(),
         };
         let session = Arc::new(DecoderSession::default());
         let cancel = Arc::new(AtomicBool::new(false));
@@ -10131,6 +10256,7 @@ esac
                 decoder_hint: None,
 
                 cenc: None,
+                transport: Default::default(),
             },
             0.5,
             None,
@@ -10194,6 +10320,7 @@ esac
             decoder_hint: None,
 
             cenc: None,
+            transport: Default::default(),
         };
         let session = Arc::new(DecoderSession::default());
         let cancel = Arc::new(AtomicBool::new(false));
@@ -10322,6 +10449,7 @@ esac
             decoder_hint: None,
 
             cenc: None,
+            transport: Default::default(),
         };
         for position in [0., 25., 1., 28., 0.] {
             let output = decode_excerpt(source.clone(), session.clone(), position, cancel.clone());
@@ -10440,6 +10568,7 @@ esac
             decoder_hint: None,
 
             cenc: None,
+            transport: Default::default(),
         };
         let cancelled = Arc::new(AtomicBool::new(false));
         let worker_cancelled = cancelled.clone();
@@ -10498,6 +10627,7 @@ esac
             decoder_hint: None,
 
             cenc: None,
+            transport: Default::default(),
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let compare_opus = cfg!(feature = "experimental-opus")
@@ -10696,6 +10826,7 @@ esac
                     decoder_hint: None,
 
                     cenc: None,
+                    transport: Default::default(),
                 },
                 0.0,
                 end,
@@ -11172,6 +11303,7 @@ mod validation_handoff_diagnostic {
             decoder_hint: None,
 
             cenc: None,
+            transport: Default::default(),
         };
         let (url, length) = (fixture.url.clone(), fixture.length as u64);
         let (worker_session, worker_cancel, worker_diagnostics) =
@@ -11628,6 +11760,7 @@ fn stream_ahead_server_leases_require_finite_media_and_no_open_reader() {
                 decode_policy: AudioSourceDecodePolicy::Automatic,
                 decoder_fingerprint: None,
             }),
+            transport: Default::default(),
         };
         assert_eq!(server_demuxer(&source), Some(demuxer));
         let session = DecoderSession::default();

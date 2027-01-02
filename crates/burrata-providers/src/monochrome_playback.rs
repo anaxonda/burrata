@@ -495,6 +495,7 @@ impl MonochromePlaybackService {
             headers: Vec::new(),
             decoder_hint: None,
             cenc: None,
+            transport: Default::default(),
         };
         let quality = json!({
             "provider": "monochrome",

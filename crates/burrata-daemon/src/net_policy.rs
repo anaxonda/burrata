@@ -20,6 +20,7 @@
 
 use crate::own_networks;
 use async_trait::async_trait;
+use burrata_core::audio_source::TransportPolicy;
 use std::{
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -114,6 +115,8 @@ pub struct NetPolicy {
     /// Also refuse this machine's own networks, whose devices can have public addresses.
     public_only: bool,
     shared_station: bool,
+    /// The rule of the source being fetched, applied to every hop.
+    source: TransportPolicy,
     networks: fn() -> Option<Vec<own_networks::Network>>,
 }
 
@@ -144,6 +147,7 @@ impl NetPolicy {
             catalog: None,
             public_only: false,
             shared_station: false,
+            source: TransportPolicy::Open,
             networks: own_networks::read,
         }
     }
@@ -171,6 +175,16 @@ impl NetPolicy {
     pub(crate) fn shared_station(mut self) -> Self {
         self.shared_station = true;
         self.public_only()
+    }
+
+    /// Keep a source's own address rule. A restricted source is also public only.
+    pub fn for_source(mut self, source: TransportPolicy) -> Self {
+        self.source = source;
+        if source == TransportPolicy::Open {
+            self
+        } else {
+            self.public_only()
+        }
     }
 
     pub(crate) fn public_only(mut self) -> Self {
@@ -202,6 +216,9 @@ impl NetPolicy {
     pub async fn vet(&self, url: &url::Url) -> Result<Vec<SocketAddr>, Refusal> {
         if self.shared_station && !burrata_providers::radio::guest_url(url.as_str()) {
             return Err(Refusal::Credentials);
+        }
+        if !self.source.allows(url) {
+            return Err(Refusal::Destination);
         }
         let addresses = self.vet_destination(url).await?;
         if self.public_only && self.near(&addresses) {
@@ -561,5 +578,105 @@ mod tests {
                     .is_err());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn an_archive_source_stays_on_archive_org_at_every_hop() {
+        let policy = policy(
+            &[
+                ("archive.org", &["8.8.8.8"]),
+                ("ia801.us.archive.org", &["8.8.8.8"]),
+                ("inside.archive.org", &["127.0.0.1"]),
+                ("archive.org.example.com", &["8.8.8.8"]),
+                ("example.com", &["8.8.8.8"]),
+            ],
+            &["inside.archive.org"],
+        )
+        .for_source(TransportPolicy::ArchiveOnly);
+        for url in [
+            "https://archive.org/download/a.mp3",
+            "https://ia801.us.archive.org/1/a.mp3",
+        ] {
+            assert!(policy.vet(&url.parse().unwrap()).await.is_ok(), "{url}");
+        }
+        for url in [
+            "http://ia801.us.archive.org/1/a.mp3",
+            "https://ia801.us.archive.org:8443/1/a.mp3",
+            "https://user@ia801.us.archive.org/1/a.mp3",
+            "https://example.com/a.mp3",
+            "https://archive.org.example.com/a.mp3",
+            "https://8.8.8.8/a.mp3",
+            "https://inside.archive.org/a.mp3",
+        ] {
+            assert!(policy.vet(&url.parse().unwrap()).await.is_err(), "{url}");
+        }
+    }
+
+    /// The client the native engine uses: a first answer that looks fine must
+    /// not let a later request of the same source leave archive.org.
+    #[tokio::test]
+    async fn a_restricted_client_does_not_follow_a_later_request_elsewhere() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (away_port, away) =
+            server("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi".into()).await;
+        let host = "ia801.us.archive.org";
+        let certified = rcgen::generate_simple_self_signed(vec![host.to_owned()]).unwrap();
+        let config = tokio_rustls::rustls::ServerConfig::builder_with_provider(Arc::new(
+            tokio_rustls::rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![certified.cert.der().clone()],
+            tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer::from(
+                certified.key_pair.serialize_der(),
+            )
+            .into(),
+        )
+        .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let Ok(mut tls) = acceptor.accept(socket).await else {
+                    continue;
+                };
+                let mut request = [0u8; 2048];
+                let read = tls.read(&mut request).await.unwrap_or(0);
+                // The first request is answered; a byte range is sent elsewhere.
+                let ranged = String::from_utf8_lossy(&request[..read])
+                    .to_ascii_lowercase()
+                    .contains("\r\nrange:");
+                let answer = if ranged {
+                    format!("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{away_port}/s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".into()
+                };
+                let _ = tls.write_all(answer.as_bytes()).await;
+                let _ = tls.shutdown().await;
+            }
+        });
+        let client = burrata_providers::restrict_client!(
+            reqwest,
+            TransportPolicy::ArchiveOnly,
+            reqwest::Client::builder()
+        )
+        .resolve(host, address)
+        .add_root_certificate(
+            reqwest::Certificate::from_pem(certified.cert.pem().as_bytes()).unwrap(),
+        )
+        .build()
+        .unwrap();
+        let url = format!("https://{host}:{}/a.mp3", address.port());
+        let first = client.get(&url).send().await.unwrap();
+        assert_eq!(first.text().await.unwrap(), "ok");
+        let ranged = client.get(&url).header("range", "bytes=1-").send().await;
+        assert!(ranged.is_err());
+        // Plain HTTP is not even attempted.
+        let plain = format!("http://127.0.0.1:{away_port}/s");
+        assert!(client.get(plain).send().await.is_err());
+        assert_eq!(away.load(Ordering::SeqCst), 0);
     }
 }
