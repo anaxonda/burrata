@@ -3,7 +3,7 @@ import { BrowserAudio, BrowserFormats, playFailure, streamUrl, type SignedStream
 export { playsOpus, wantsAac, type SignedStream, type UnverifiedUpload } from "./browser-audio";
 import { exactYouTubeMusicTrack } from "./album-navigation";
 import { audioSessionType } from "./audio-session";
-import { isStationPlaybackTrack } from "./radio-song-identity";
+import { isStationPlaybackTrack, isTemporaryStation } from "./radio-song-identity";
 import { isRetryableSpotifyPlaybackMessage, spotifyPlaybackMessage } from "./spotify-playback-errors";
 import type { RadioTrackMetadata } from "../RadioView.svelte";
 import type { NativeCommand } from "./native-playback";
@@ -422,10 +422,14 @@ export class WebPlaybackBackend implements PlaybackBackend {
   }
 
   exportSession(): ClientSession {
+    // A station tuned without saving it is never saved, handed over or restored.
+    const queue = this.queue.filter(track => !isTemporaryStation(track));
+    const current = this.queue[this.index];
+    const playingTemporary = isTemporaryStation(current);
     return {
-      queue: [...this.queue],
-      index: this.index,
-      position: this.position(),
+      queue,
+      index: playingTemporary ? 0 : Math.max(0, current ? queue.indexOf(current) : this.index),
+      position: playingTemporary ? 0 : this.position(),
       repeat: this.repeat,
       shuffle: this.shuffle,
       volume: this.volume,
@@ -635,7 +639,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     const station = this.queue[this.index];
     const details = this.deps.stationDetails;
     const active = details && station && isStationPlaybackTrack(station) &&
-      !(station.provenance as { temporaryRadioDirectory?: boolean } | null)?.temporaryRadioDirectory &&
+      !(station.provenance as { temporaryRadio?: boolean } | null)?.temporaryRadio &&
       !this.disposed && !this.paused && this.status === "playing";
     if (active && this.radioGeneration === this.generation) return;
     this.stopRadioPoll?.();
@@ -687,7 +691,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
   }
 
   private notifySession(force: boolean): void {
-    if (!this.deps.onSessionChange || !this.queue.length) return;
+    if (!this.deps.onSessionChange || this.queue.every(isTemporaryStation)) return;
     const now = this.now();
     if (!force && (this.paused || now - this.lastSessionEmit < SESSION_POSITION_INTERVAL_MS)) return;
     this.lastSessionEmit = now;

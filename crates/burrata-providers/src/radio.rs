@@ -8,11 +8,11 @@ use burrata_core::source_url::youtube_video_id;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
 
 use std::future::Future;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[path = "radio_artwork.rs"]
 mod radio_artwork;
@@ -111,7 +111,7 @@ impl From<RadioBrowserStation> for RadioStation {
 }
 
 /// Directory location data is a search result, not part of a saved station.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RadioDirectoryResult {
     #[serde(flatten)]
@@ -122,7 +122,7 @@ pub struct RadioDirectoryResult {
     pub votes: Option<u64>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RadioDirectoryLocation {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -297,10 +297,12 @@ fn station_fingerprint(row: &RadioStation) -> String {
 fn remember_directory_results<'a>(rows: impl IntoIterator<Item = &'a RadioStation>) {
     if let Ok(mut recent) = DIRECTORY_RESULTS.lock() {
         for row in rows {
+            let fingerprint = station_fingerprint(row);
+            recent.retain(|previous| previous != &fingerprint);
             if recent.len() == MAX_STATIONS {
                 recent.pop_front();
             }
-            recent.push_back(station_fingerprint(row));
+            recent.push_back(fingerprint);
         }
     }
 }
@@ -682,58 +684,381 @@ pub async fn search_radio_stations(
     tag: Option<String>,
     limit: Option<usize>,
 ) -> Result<Vec<RadioDirectoryResult>, String> {
+    search_radio_stations_matching(query, country, tag, false, limit).await
+}
+
+/// Directory requests one whole search may send, across its country and genre combinations,
+/// spellings and mirror retries. It also bounds the combinations, which need one request each.
+const MAX_RADIO_FILTER_LOOKUPS: usize = 8;
+const MAX_GUEST_RADIO_FILTER_LOOKUPS: usize = 3;
+const MAX_RADIO_FILTER_VALUES: usize = 5;
+
+type RadioFilterLookup = (Option<String>, Option<String>);
+
+/// The directory takes one country and one tag (or a `tagList` it requires in
+/// full) per request. Several countries, or "any" of several genres, are one
+/// request for each combination. A comma in `tag` therefore means "all of".
+fn radio_filter_lookups(
+    country: Option<&str>,
+    tag: Option<&str>,
+    all_tags: bool,
+    most: usize,
+) -> Result<Vec<RadioFilterLookup>, String> {
+    let list = |value: &str| {
+        let mut parts = Vec::<String>::new();
+        for part in value
+            .split(',')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+        {
+            if !parts.iter().any(|kept| kept.eq_ignore_ascii_case(part)) {
+                parts.push(part.to_owned());
+            }
+        }
+        parts
+    };
+    // A country name may itself hold a comma, so only a list of codes is split.
+    let countries = match country {
+        Some(value) if list(value).iter().all(|part| is_country_code(part)) => list(value),
+        Some(value) => vec![value.to_owned()],
+        None => Vec::new(),
+    };
+    let mut tags = tag.map(list).unwrap_or_default();
+    if countries.len() > MAX_RADIO_FILTER_VALUES || tags.len() > MAX_RADIO_FILTER_VALUES {
+        return Err("Choose at most five countries and five genres".into());
+    }
+    if all_tags && tags.len() > 1 {
+        tags = vec![tags.join(",")];
+    }
+    let each = |values: Vec<String>| -> Vec<Option<String>> {
+        if values.is_empty() {
+            vec![None]
+        } else {
+            values.into_iter().map(Some).collect()
+        }
+    };
+    let (countries, tags) = (each(countries), each(tags));
+    if countries.len() * tags.len() > most {
+        return Err("Choose fewer countries or genres".into());
+    }
+    Ok(countries
+        .iter()
+        .flat_map(|country| tags.iter().map(|tag| (country.clone(), tag.clone())))
+        .collect())
+}
+
+/// Take turns between the lookups so that each country and genre is represented.
+fn merge_radio_lookups(
+    lookups: Vec<Vec<RadioDirectoryResult>>,
+    limit: usize,
+) -> Vec<RadioDirectoryResult> {
+    let mut seen = HashSet::new();
+    let mut queues: Vec<_> = lookups.into_iter().map(Vec::into_iter).collect();
+    let mut merged = Vec::new();
+    loop {
+        let mut took = false;
+        for queue in &mut queues {
+            if merged.len() == limit {
+                return merged;
+            }
+            if let Some(row) = queue.find(|row| seen.insert(row.station.id.clone())) {
+                merged.push(row);
+                took = true;
+            }
+        }
+        if !took {
+            return merged;
+        }
+    }
+}
+
+async fn fetch_radio_search(
+    client: &reqwest::Client,
+    mirror_index: usize,
+    name: String,
+    country: Option<String>,
+    tag: Option<String>,
+) -> Result<Vec<RadioBrowserStation>, String> {
+    let server = RADIO_BROWSER_SERVERS[mirror_index];
+    let mut request = client
+        .get(format!("{server}/json/stations/search"))
+        .query(&[
+            ("hidebroken", "true"),
+            ("limit", "50"),
+            ("order", "votes"),
+            ("reverse", "true"),
+        ]);
+    if !name.is_empty() {
+        request = request.query(&[("name", name.as_str())]);
+    }
+    if let Some(value) = country.as_deref() {
+        let field = if is_country_code(value) {
+            "countrycode"
+        } else {
+            "country"
+        };
+        request = request.query(&[(field, value)]);
+    }
+    if let Some(value) = tag.as_deref() {
+        let field = if value.contains(',') {
+            "tagList"
+        } else {
+            "tag"
+        };
+        request = request.query(&[(field, value)]);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|error| format!("Radio Browser search failed: {error}"))?;
+    read_limited_json(response, MAX_RADIO_METADATA_BYTES * 16).await
+}
+
+/// [`search_radio_stations`] where `country` and `tag` may be comma separated lists.
+pub async fn search_radio_stations_matching(
+    query: String,
+    country: Option<String>,
+    tag: Option<String>,
+    all_tags: bool,
+    limit: Option<usize>,
+) -> Result<Vec<RadioDirectoryResult>, String> {
     let query = query.trim();
     if query.chars().count() > 100 || query.chars().any(char::is_control) {
         return Err("Search query must contain at most 100 characters".into());
     }
     let query = (!query.is_empty()).then_some(query);
     let country = normalize_radio_filter(country, "Country", 80)?;
-    let tag = normalize_radio_filter(tag, "Tag", 80)?;
+    let tag = normalize_radio_filter(tag, "Tag", 200)?;
     if country.is_none() && tag.is_none() && query.map_or(true, |value| value.chars().count() < 2) {
         return Err("Enter at least two search characters, or filter by country or tag".into());
     }
+    let most = if burrata_store::storage::is_guest_call() {
+        MAX_GUEST_RADIO_FILTER_LOOKUPS
+    } else {
+        MAX_RADIO_FILTER_LOOKUPS
+    };
+    let lookups = radio_filter_lookups(country.as_deref(), tag.as_deref(), all_tags, most)?;
     let limit = limit.unwrap_or(20).clamp(1, 50);
     let client = radio_http_client(Duration::from_secs(9))?;
-    let rows = search_directory_with(query, limit, |mirror_index, variant| {
-        let country = country.as_deref();
-        let tag = tag.as_deref();
-        let client = &client;
-        async move {
-            let server = RADIO_BROWSER_SERVERS[mirror_index];
-            let mut request = client
-                .get(format!("{server}/json/stations/search"))
-                .query(&[
-                    ("hidebroken", "true"),
-                    ("limit", "50"),
-                    ("order", "votes"),
-                    ("reverse", "true"),
-                ]);
-            if !variant.is_empty() {
-                request = request.query(&[("name", variant.as_str())]);
-            }
-            if let Some(value) = country {
-                let field = if is_country_code(value) {
-                    "countrycode"
-                } else {
-                    "country"
-                };
-                request = request.query(&[(field, value)]);
-            }
-            if let Some(value) = tag {
-                request = request.query(&[("tag", value)]);
-            }
-            let response = request
-                .send()
-                .await
-                .map_err(|error| format!("Radio Browser search failed: {error}"))?;
-            read_limited_json(response, MAX_RADIO_METADATA_BYTES * 16).await
-        }
-    })
+    let found = search_radio_lookups(
+        query,
+        limit,
+        lookups,
+        most,
+        |mirror, variant, country, tag| fetch_radio_search(&client, mirror, variant, country, tag),
+    )
     .await?;
-    if !burrata_store::storage::is_guest_call() {
+    Ok(directory_rows_for_caller(merge_radio_lookups(found, limit)))
+}
+
+/// Answer each combination with no more than `budget` requests in all. Every combination gets
+/// one; the spare ones go to spellings and mirror retries as they are needed.
+async fn search_radio_lookups<F, Fut>(
+    query: Option<&str>,
+    limit: usize,
+    lookups: Vec<RadioFilterLookup>,
+    budget: usize,
+    mut fetch: F,
+) -> Result<Vec<Vec<RadioDirectoryResult>>, String>
+where
+    F: FnMut(usize, String, Option<String>, Option<String>) -> Fut,
+    Fut: Future<Output = Result<Vec<RadioBrowserStation>, String>>,
+{
+    let mut spare = budget.saturating_sub(lookups.len());
+    // A mirror that answered nothing at all is not asked first again.
+    let mut skipped = 0;
+    let mut found = Vec::new();
+    let mut last_error = None;
+    for (country, tag) in lookups {
+        let attempts = 1 + spare.min(MAX_RADIO_SEARCH_REQUESTS - 1);
+        let mut used = 0_usize;
+        let answer = search_directory_with(query, limit, attempts, |mirror, variant| {
+            used += 1;
+            let mirror = (mirror + skipped) % RADIO_BROWSER_SERVERS.len();
+            fetch(mirror, variant, country.clone(), tag.clone())
+        })
+        .await;
+        spare = spare.saturating_sub(used.saturating_sub(1));
+        match answer {
+            Ok(rows) => found.push(rows),
+            Err(error) => {
+                skipped += 1;
+                last_error = Some(error);
+            }
+        }
+    }
+    // Part of an answer is still an answer. None at all is a failure.
+    if found.is_empty() {
+        return Err(last_error.unwrap_or_else(|| "Radio Browser servers are unavailable".into()));
+    }
+    Ok(found)
+}
+
+const WORLDWIDE_SAMPLE: usize = 250;
+const WORLDWIDE_RESULTS: usize = 150;
+const WORLDWIDE_TTL: Duration = Duration::from_secs(30);
+const WORLDWIDE_RETRY_DELAY: Duration = Duration::from_secs(1);
+
+struct WorldwideDirectory {
+    mirror: usize,
+    cached: Option<(Instant, Vec<RadioDirectoryResult>)>,
+    retry_after: Option<Instant>,
+}
+
+impl WorldwideDirectory {
+    const fn new() -> Self {
+        Self {
+            mirror: 0,
+            cached: None,
+            retry_after: None,
+        }
+    }
+
+    async fn load(
+        &mut self,
+        fetch: impl AsyncFnOnce(usize) -> Result<Vec<RadioDirectoryResult>, String>,
+    ) -> Result<Vec<RadioDirectoryResult>, String> {
+        let now = Instant::now();
+        if let Some((expires_at, rows)) = &self.cached {
+            if now < *expires_at {
+                return Ok(rows.clone());
+            }
+        }
+        if self
+            .retry_after
+            .is_some_and(|retry_after| now < retry_after)
+        {
+            return Err("Radio Browser is temporarily unavailable. Try again shortly.".into());
+        }
+        self.cached = None;
+        self.retry_after = None;
+        let result = fetch(self.mirror).await;
+        match &result {
+            Ok(rows) => self.cached = Some((Instant::now() + WORLDWIDE_TTL, rows.clone())),
+            Err(_) => {
+                self.mirror = (self.mirror + 1) % RADIO_BROWSER_SERVERS.len();
+                self.retry_after = Some(Instant::now() + WORLDWIDE_RETRY_DELAY);
+            }
+        }
+        result
+    }
+}
+
+/// Load a single bounded sample of public, coordinate-bearing directory entries.
+pub async fn browse_radio_stations() -> Result<Vec<RadioDirectoryResult>, String> {
+    static DIRECTORY: tokio::sync::Mutex<WorldwideDirectory> =
+        tokio::sync::Mutex::const_new(WorldwideDirectory::new());
+    static CALLS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+    let _slot = CALLS
+        .try_acquire()
+        .map_err(|_| "Radio Browser is busy. Try again shortly.")?;
+    let mut directory = DIRECTORY.lock().await;
+    if !burrata_store::storage::radio_directory_allowed() {
+        return Err("Online search is not allowed for guests".into());
+    }
+    let rows = directory.load(fetch_worldwide_directory).await?;
+    drop(directory);
+    Ok(directory_rows_for_caller(rows))
+}
+
+async fn fetch_worldwide_directory(mirror: usize) -> Result<Vec<RadioDirectoryResult>, String> {
+    let client = radio_http_client(Duration::from_secs(9))?;
+    let server = RADIO_BROWSER_SERVERS[mirror];
+    let limit = WORLDWIDE_SAMPLE.to_string();
+    let response = client
+        .get(format!("{server}/json/stations/search"))
+        .query(&[
+            ("hidebroken", "true"),
+            ("limit", limit.as_str()),
+            ("order", "votes"),
+            ("reverse", "true"),
+            ("has_geo_info", "true"),
+        ])
+        .send()
+        .await
+        .map_err(|error| format!("Radio Browser browse failed: {error}"))?;
+    let entries = read_limited_json(response, MAX_RADIO_METADATA_BYTES * 16).await?;
+    Ok(worldwide_directory_rows(entries))
+}
+
+fn worldwide_directory_rows(entries: Vec<Value>) -> Vec<RadioDirectoryResult> {
+    let mut seen = HashSet::new();
+    let mut countries = HashMap::new();
+    let mut rows = Vec::new();
+    for (index, entry) in entries.into_iter().take(WORLDWIDE_SAMPLE).enumerate() {
+        let Ok(entry) = serde_json::from_value::<RadioBrowserStation>(entry) else {
+            continue;
+        };
+        let mut row = RadioDirectoryResult::from(entry);
+        let Some(location) = row
+            .location
+            .as_ref()
+            .filter(|location| location.latitude.zip(location.longitude).is_some())
+        else {
+            continue;
+        };
+        let station = &mut row.station;
+        let Ok(stream) = validate_stream_url(&station.stream_url) else {
+            continue;
+        };
+        if !is_directory_station_id(&station.id)
+            || !guest_link(stream.as_str(), false)
+            || !seen.insert(station.id.clone())
+        {
+            continue;
+        }
+        // Keep only URLs with the existing public metadata policy. Stream validation
+        // at connection time still checks resolved addresses and redirects.
+        station.stream_url = stream.into();
+        station.homepage_url = station
+            .homepage_url
+            .take()
+            .filter(|url| guest_link(url, false));
+        station.favicon_url = station
+            .favicon_url
+            .take()
+            .filter(|url| guest_link(url, false));
+        let country = (
+            location.country_code.is_some(),
+            location
+                .country_code
+                .as_ref()
+                .or(station.country.as_ref())
+                .cloned(),
+        );
+        let count = countries.entry(country).or_insert(0);
+        rows.push((*count, index, row));
+        *count += 1;
+    }
+    // First take a station from each represented country, then a second one,
+    // preserving the directory's vote order within and across each round.
+    rows.sort_unstable_by_key(|(round, index, _)| (*round, *index));
+    rows.into_iter()
+        .take(WORLDWIDE_RESULTS)
+        .map(|(_, _, row)| row)
+        .collect()
+}
+
+fn directory_rows_for_caller(mut rows: Vec<RadioDirectoryResult>) -> Vec<RadioDirectoryResult> {
+    if burrata_store::storage::is_guest_call() {
+        for row in &mut rows {
+            let station = &mut row.station;
+            if !guest_url(&station.stream_url) {
+                station.stream_url.clear();
+            }
+            station.homepage_url = station
+                .homepage_url
+                .take()
+                .filter(|url| guest_link(url, false));
+            station.favicon_url = station
+                .favicon_url
+                .take()
+                .filter(|url| guest_link(url, false));
+        }
+    } else {
         remember_directory_results(rows.iter().map(|row| &row.station));
     }
-    Ok(rows)
+    rows
 }
 
 const MAX_RADIO_SEARCH_REQUESTS: usize = 3;
@@ -741,6 +1066,7 @@ const MAX_RADIO_SEARCH_REQUESTS: usize = 3;
 async fn search_directory_with<F, Fut>(
     query: Option<&str>,
     limit: usize,
+    attempts: usize,
     mut fetch: F,
 ) -> Result<Vec<RadioDirectoryResult>, String>
 where
@@ -754,12 +1080,13 @@ where
     while variants.len() < MAX_RADIO_SEARCH_REQUESTS {
         variants.push(variants.last().cloned().unwrap_or_default());
     }
+    variants.truncate(attempts);
     let mut completed = HashSet::new();
     let mut last_error = None;
     let mut stations = Vec::<(i32, usize, RadioDirectoryResult)>::new();
     let mut station_indexes = std::collections::HashMap::<String, usize>::new();
     let mut working_mirror = None;
-    for (attempt, variant) in variants.iter().take(MAX_RADIO_SEARCH_REQUESTS).enumerate() {
+    for (attempt, variant) in variants.iter().enumerate() {
         if completed.contains(variant) {
             continue;
         }
@@ -1786,6 +2113,168 @@ fn valid_video_id(id: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn several_countries_and_genres_become_bounded_lookups() {
+        let text = |value: &str| Some(value.to_owned());
+        assert_eq!(
+            radio_filter_lookups(Some("CA,FR"), Some("jazz, Blues,JAZZ"), false, 8).unwrap(),
+            vec![
+                (text("CA"), text("jazz")),
+                (text("CA"), text("Blues")),
+                (text("FR"), text("jazz")),
+                (text("FR"), text("Blues")),
+            ]
+        );
+        assert_eq!(
+            radio_filter_lookups(None, Some("jazz,blues"), true, 3).unwrap(),
+            vec![(None, text("jazz,blues"))]
+        );
+        assert_eq!(
+            radio_filter_lookups(Some("Korea, Republic of"), None, false, 3).unwrap(),
+            vec![(text("Korea, Republic of"), None)]
+        );
+        assert!(radio_filter_lookups(Some("CA,FR"), Some("jazz,blues"), false, 3).is_err());
+        assert!(radio_filter_lookups(Some("CA,FR,DE,IT,ES,PT"), None, false, 8).is_err());
+    }
+
+    fn worldwide_fixture(index: u32, country: &str) -> Value {
+        json!({
+            "stationuuid": format!("{index:08x}-e29b-41d4-a716-446655440000"),
+            "name": format!("Station {index}"),
+            "url": "https://radio.example/live",
+            "countrycode": country,
+            "geo_lat": 45.0,
+            "geo_long": -72.0,
+            "votes": WORLDWIDE_SAMPLE.saturating_sub(index as usize)
+        })
+    }
+
+    #[test]
+    fn worldwide_rows_round_robin_valid_unique_stations_within_both_caps() {
+        let mut entries: Vec<_> = (0..WORLDWIDE_SAMPLE + 1)
+            .map(|index| worldwide_fixture(index as u32, "CA"))
+            .collect();
+        entries[1] = entries[0].clone();
+        entries[2]["geo_lat"] = json!(91);
+        entries[3]["geo_long"] = Value::Null;
+        entries[4]["url"] = json!("http://127.0.0.1/live");
+        entries[5]["url"] = json!("https://radio.example/live?token=example");
+        entries[6]["stationuuid"] = json!("invalid-id");
+        entries[7] = json!(17);
+        entries[8]["homepage"] = json!("https://radio.example/token/example");
+        entries[8]["favicon"] = json!("https://radio.example/icon.png");
+        entries[200]["countrycode"] = json!("GB");
+        entries[220]["countrycode"] = json!("JP");
+        entries[230]["countrycode"] = json!("GB");
+        entries[250]["countrycode"] = json!("NZ");
+
+        let rows = worldwide_directory_rows(entries);
+        assert_eq!(rows.len(), WORLDWIDE_RESULTS);
+        let first: Vec<_> = rows
+            .iter()
+            .take(6)
+            .map(|row| row.station.name.as_str())
+            .collect();
+        assert_eq!(
+            first,
+            [
+                "Station 0",
+                "Station 200",
+                "Station 220",
+                "Station 8",
+                "Station 230",
+                "Station 9"
+            ]
+        );
+        assert!(rows.iter().all(|row| row.station.name != "Station 250"));
+        assert!(rows[3].station.homepage_url.is_none());
+        assert_eq!(
+            rows[3].station.favicon_url.as_deref(),
+            Some("https://radio.example/icon.png")
+        );
+        assert!(worldwide_directory_rows(vec![Value::Null]).is_empty());
+    }
+
+    #[tokio::test]
+    async fn worldwide_cache_reuses_rows_and_retries_another_mirror_after_failure() {
+        let mut cache = WorldwideDirectory::new();
+        assert!(cache
+            .load(async |mirror| {
+                assert_eq!(mirror, 0);
+                Err("provider fixture failure".into())
+            })
+            .await
+            .is_err());
+        assert!(cache.retry_after.is_some());
+        cache.retry_after = Some(Instant::now() + Duration::from_secs(60));
+        assert!(cache
+            .load(async |_| panic!("failure cooldown should prevent a lookup"))
+            .await
+            .is_err());
+        cache.retry_after = Some(Instant::now());
+        let loaded = cache
+            .load(async |mirror| {
+                assert_eq!(mirror, 1);
+                Ok(worldwide_directory_rows(vec![worldwide_fixture(1, "CA")]))
+            })
+            .await
+            .unwrap();
+        let reused = cache
+            .load(async |_| panic!("fresh rows should be reused"))
+            .await
+            .unwrap();
+        assert_eq!(reused[0].station.id, loaded[0].station.id);
+        cache.cached.as_mut().unwrap().0 = Instant::now();
+        assert!(cache
+            .load(async |_| Ok(Vec::new()))
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn guest_directory_rows_cannot_expose_disallowed_urls_or_seed_owner_proof() {
+        use burrata_store::storage::{GuestSearchScope, GUEST_CALLER};
+
+        let mut private = worldwide_fixture(444, "CA");
+        private["url"] = json!("https://radio.example/path/nested");
+        private["homepage"] = json!("http://127.0.0.1/");
+        private["favicon"] = json!("https://radio.example/icon.png?key=example");
+        let mut rows = vec![
+            RadioDirectoryResult::from(
+                serde_json::from_value::<RadioBrowserStation>(private).unwrap(),
+            ),
+            RadioDirectoryResult::from(
+                serde_json::from_value::<RadioBrowserStation>(worldwide_fixture(445, "GB"))
+                    .unwrap(),
+            ),
+        ];
+        let fingerprint = station_fingerprint(&rows[0].station);
+        let projected = GUEST_CALLER
+            .scope(GuestSearchScope::default(), async {
+                assert_eq!(
+                    browse_radio_stations().await.unwrap_err(),
+                    "Online search is not allowed for guests"
+                );
+                directory_rows_for_caller(rows.clone())
+            })
+            .await;
+        let private = &projected[0].station;
+        assert!(private.stream_url.is_empty());
+        assert!(private.homepage_url.is_none());
+        assert!(private.favicon_url.is_none());
+        assert!(projected[0].location.is_some());
+        assert_eq!(
+            projected[1].station.stream_url,
+            "https://radio.example/live"
+        );
+        assert_eq!(
+            rows.remove(0).station.stream_url,
+            "https://radio.example/path/nested"
+        );
+        assert!(!DIRECTORY_RESULTS.lock().unwrap().contains(&fingerprint));
+    }
+
     #[tokio::test]
     async fn song_radio_deadline_drops_the_recommendation_future() {
         use std::future::pending;
@@ -2163,14 +2652,19 @@ mod tests {
         for query in [None, Some("Harbour")] {
             for failed_mirrors in [0, 1, 2, 3] {
                 let mut requests = Vec::new();
-                let result = search_directory_with(query, 20, |mirror, variant| {
-                    requests.push((mirror, variant));
-                    std::future::ready(if mirror < failed_mirrors {
-                        Err("Synthetic directory outage".to_owned())
-                    } else {
-                        Ok(vec![])
-                    })
-                })
+                let result = search_directory_with(
+                    query,
+                    20,
+                    MAX_RADIO_SEARCH_REQUESTS,
+                    |mirror, variant| {
+                        requests.push((mirror, variant));
+                        std::future::ready(if mirror < failed_mirrors {
+                            Err("Synthetic directory outage".to_owned())
+                        } else {
+                            Ok(vec![])
+                        })
+                    },
+                )
                 .await;
                 let expected_count = (failed_mirrors + 1).min(MAX_RADIO_SEARCH_REQUESTS);
                 assert_eq!(
@@ -2189,24 +2683,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_whole_search_stays_within_one_request_budget() {
+        for (budget, filters, answers) in [
+            (3, 3, false),
+            (3, 1, false),
+            (8, 8, false),
+            (8, 2, true),
+            (3, 3, true),
+        ] {
+            let lookups = (0..filters)
+                .map(|i| (None, Some(format!("genre{i}"))))
+                .collect();
+            let mut requests = 0;
+            let found =
+                search_radio_lookups(Some("France Inter"), 20, lookups, budget, |_, _, _, _| {
+                    requests += 1;
+                    std::future::ready(if answers {
+                        Ok(vec![])
+                    } else {
+                        Err("Synthetic outage".to_owned())
+                    })
+                })
+                .await;
+            assert!(requests <= budget, "{requests} > {budget}");
+            assert!(requests >= filters, "every combination is asked");
+            assert_eq!(found.is_ok(), answers);
+        }
+    }
+
+    #[tokio::test]
     async fn radio_search_preserves_distinct_variants_and_reports_incomplete_empty_searches() {
         let variants = radio_query_variants("France Inter");
         assert_eq!(variants.len(), MAX_RADIO_SEARCH_REQUESTS);
         for include_station in [false, true] {
             let mut requests = Vec::new();
-            let result = search_directory_with(Some("France Inter"), 20, |mirror, variant| {
-                let answer = match requests.len() {
-                    0 if include_station => Ok(vec![serde_json::from_value(json!({
-                        "stationuuid":"550e8400-e29b-41d4-a716-446655440000",
-                        "name":"France Inter", "url":"https://streams.example.test/inter"
-                    }))
-                    .unwrap()]),
-                    1 => Err("Synthetic variant outage".to_owned()),
-                    _ => Ok(vec![]),
-                };
-                requests.push((mirror, variant));
-                std::future::ready(answer)
-            })
+            let result = search_directory_with(
+                Some("France Inter"),
+                20,
+                MAX_RADIO_SEARCH_REQUESTS,
+                |mirror, variant| {
+                    let answer = match requests.len() {
+                        0 if include_station => Ok(vec![serde_json::from_value(json!({
+                            "stationuuid":"550e8400-e29b-41d4-a716-446655440000",
+                            "name":"France Inter", "url":"https://streams.example.test/inter"
+                        }))
+                        .unwrap()]),
+                        1 => Err("Synthetic variant outage".to_owned()),
+                        _ => Ok(vec![]),
+                    };
+                    requests.push((mirror, variant));
+                    std::future::ready(answer)
+                },
+            )
             .await;
             assert_eq!(
                 requests,

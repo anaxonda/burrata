@@ -15,6 +15,8 @@ use burrata_providers::{
 use burrata_store::storage::Store;
 use serde::Serialize;
 use serde_json::{json, Value};
+#[path = "directory_radio.rs"]
+mod directory_radio;
 #[path = "failed_track_traversal.rs"]
 mod failed_track_traversal;
 #[path = "playback_album.rs"]
@@ -1123,6 +1125,7 @@ fn restore_view_state(state: &mut State, saved: &Value, store: &Store) -> Result
     }
     restore_state(state, saved)?;
     state.view_leases = leases;
+    drop_unmarked_stations(state, store);
     if !state.queue.is_empty() && !state.view_manifests.is_empty() {
         let index = state.index;
         hydrate_view_positions(state, store, &[index])?;
@@ -1368,7 +1371,7 @@ fn may_ask_for_next(state: &State, owner: &PreloadPreparationOwner, id: &str) ->
         && state.duration > 0.
         && (0.0..=30.0).contains(&(state.duration - state.position))
         && owner.index != state.index
-        && queue_next(state.queue.len(), state.index, &state.repeat, 1, true) == Some(owner.index)
+        && directory_radio::next_on_its_own(&state, state.index, true) == Some(owner.index)
         && state
             .queue
             .get(owner.index)
@@ -1644,6 +1647,21 @@ struct State {
     cancel: Option<watch::Sender<bool>>,
     buffered_audio: Option<BufferedAudioLease>,
     station: Option<RadioStation>,
+    /// The owner's tune: its queue occurrence, the trusted station, and until when a stopped
+    /// tune may be taken up again.
+    directory_tune: Option<(String, RadioStation, Instant)>,
+    /// The occurrence the owner asked to hear. A station that is not saved is opened for this
+    /// one only; without it the row stays selected and paused. Kept while it sounds, so that a
+    /// dropped stream reconnects.
+    play_intent: Option<String>,
+    /// For telling a station the owner has saved from one they have not.
+    store: Option<Arc<Store>>,
+    /// The station addresses a source was resolved to.
+    #[cfg(test)]
+    sources: Vec<String>,
+    /// The occurrences a source was opened for.
+    #[cfg(test)]
+    opened: Vec<String>,
     steady_http_stream: bool,
     radio_delay_seconds: u8,
     radio_now: Value,
@@ -1776,6 +1794,13 @@ impl Default for State {
             cancel: None,
             buffered_audio: None,
             station: None,
+            directory_tune: None,
+            play_intent: None,
+            store: None,
+            #[cfg(test)]
+            sources: Vec::new(),
+            #[cfg(test)]
+            opened: Vec::new(),
             steady_http_stream: false,
             radio_delay_seconds: 0,
             radio_now: Value::Null,
@@ -1850,6 +1875,14 @@ impl Default for State {
     }
 }
 impl State {
+    /// A state that will play: it has to know which stations are saved.
+    fn for_store(store: &Arc<Store>) -> Self {
+        Self {
+            store: Some(store.clone()),
+            ..Self::default()
+        }
+    }
+
     fn overlay(
         &mut self,
         target: &burrata_providers::youtube_display_resolver::Target,
@@ -2214,11 +2247,14 @@ impl State {
     }
 
     fn queue_checkpoint_value(&self) -> Value {
+        let mut entry_ids = Vec::with_capacity(self.entries.len());
         let tracks: Vec<Value> = self
             .queue
             .iter()
             .zip(&self.entries)
+            .filter(|(track, _)| !directory_radio::temporary(track))
             .map(|(track, entry)| {
+                entry_ids.push(entry);
                 if self.view_manifests.contains_key(entry) {
                     json!({"id": track.id})
                 } else {
@@ -2228,7 +2264,7 @@ impl State {
             .collect();
         let mut queue = json!({
             "tracks": tracks,
-            "entryIds": self.entries,
+            "entryIds": entry_ids,
             "queueRevision": self.queue_revision,
             "queueLoudnessContexts": self.loudness_queue_contexts,
         });
@@ -2236,7 +2272,15 @@ impl State {
             queue["queueManifestRefs"] = json!(self.view_manifests);
         }
         if let Some(order) = &self.unshuffled_entries {
-            queue["unshuffledEntryIds"] = json!(order);
+            queue["unshuffledEntryIds"] = if entry_ids.len() == self.entries.len() {
+                json!(order)
+            } else {
+                let kept: HashSet<_> = entry_ids.into_iter().collect();
+                json!(order
+                    .iter()
+                    .filter(|entry| kept.contains(entry))
+                    .collect::<Vec<_>>())
+            };
         }
         if !self.user_queued_entries.is_empty() {
             queue["userQueuedEntryIds"] = json!(self.user_queued_entry_ids());
@@ -2252,16 +2296,7 @@ impl State {
 
     fn backup_checkpoint_values(&self) -> (Value, Value) {
         let queue = self.queue_checkpoint_value();
-        let session = json!({
-            "index": self.index,
-            "currentEntryId": self.entries.get(self.index),
-            "queueRevision": self.queue_revision,
-            "position": self.position,
-            "volume": self.volume,
-            "repeat": self.repeat,
-            "shuffle": self.shuffle,
-            "finished": self.status == "ended",
-        });
+        let session = self.checkpoint_session();
         (queue, session)
     }
     /// Explicit status/MCP queries include the bounded history. Routine snapshots
@@ -2374,17 +2409,61 @@ fn reorder_queue_state(
     Ok(())
 }
 
+const OWNER_STATION: &str = "Only the owner can play this station.";
+
 /// Remove validated, sorted positions including the idle selection, keeping
 /// its successor selected when possible.
-fn remove_idle_occurrences(state: &mut State, indices: &[usize]) {
+fn remove_idle_occurrences(state: &mut State, indices: &[usize]) -> Result<(), String> {
+    refuse_exposing_station(state, indices)?;
+    remove_rows(state, indices);
+    Ok(())
+}
+
+/// The one check on where a removal leaves the selection, asked before anything changes: only
+/// its owner's action may move it onto a temporary station.
+fn refuse_exposing_station(state: &State, gone: &[usize]) -> Result<(), String> {
+    if !burrata_store::storage::is_non_owner_call() || state.current_unsaved() {
+        return Ok(());
+    }
+    let next = directory_radio::surviving_selection(state.queue.len(), state.index, &|i| {
+        gone.contains(&i)
+    });
+    match next.and_then(|row| state.queue.get(row)) {
+        Some(row) if state.unsaved(row) => Err(OWNER_STATION.into()),
+        _ => Ok(()),
+    }
+}
+
+fn remove_rows(state: &mut State, indices: &[usize]) {
     // An idle queue has no active audio to preserve.
-    let removed_before = indices.partition_point(|&index| index < state.index);
+    let kept = directory_radio::surviving_selection(state.queue.len(), state.index, &|i| {
+        indices.binary_search(&i).is_ok()
+    })
+    .map(|kept| kept - indices.partition_point(|&index| index < kept));
+    if indices.binary_search(&state.index).is_ok() {
+        state.recovery = 0;
+    }
     for index in indices.iter().copied().rev() {
         state.queue.remove(index);
         state.entries.remove(index);
     }
-    state.index = (state.index - removed_before).min(state.queue.len().saturating_sub(1));
+    state.index = kept.unwrap_or(0);
     mark_queue_changed(state);
+}
+
+/// Takes unmarked unsaved stations out of a queue that was read back.
+fn drop_unmarked_stations(state: &mut State, store: &Store) {
+    let rows: Vec<usize> = (0..state.queue.len())
+        .filter(|&i| directory_radio::unmarked_station(store, &state.queue[i]))
+        .collect();
+    if rows.is_empty() {
+        return;
+    }
+    let current = rows.binary_search(&state.index).is_ok();
+    remove_rows(state, &rows);
+    if current {
+        state.position = 0.;
+    }
 }
 
 /// Remove a selected set of occurrences in one revision, retaining the playing occurrence.
@@ -2474,6 +2553,13 @@ fn unpin_failed_youtube_occurrence(state: &mut State, index: usize) -> Result<()
 fn mark_queue_changed(state: &mut State) {
     state.queue_revision = state.queue_revision.wrapping_add(1);
     let entries: HashSet<&str> = state.entries.iter().map(String::as_str).collect();
+    if state
+        .directory_tune
+        .as_ref()
+        .is_some_and(|(entry, _, _)| !entries.contains(entry.as_str()))
+    {
+        state.directory_tune = None;
+    }
     if state
         .pause_after_entry_id
         .as_deref()
@@ -2925,9 +3011,7 @@ fn persist_playback_state<E>(
         let queue = (s.persisted_queue_revision != Some(s.queue_revision))
             .then(|| s.queue_checkpoint_value());
         let key = persisted_session_key(&s);
-        let session = (s.persisted_session.as_ref() != Some(&key)).then(|| {
-                json!({"index":s.index,"currentEntryId":s.entries.get(s.index),"queueRevision":s.queue_revision,"position":s.position,"volume":s.volume,"repeat":s.repeat,"shuffle":s.shuffle,"finished":s.status=="ended"})
-            });
+        let session = (s.persisted_session.as_ref() != Some(&key)).then(|| s.checkpoint_session());
         (s.queue_revision, queue, key, session)
     };
     after_snapshot();
@@ -3003,6 +3087,7 @@ struct Inner {
     acquisition: Arc<AcquisitionManager>,
     history: Arc<PlaybackHistory>,
     state: Mutex<State>,
+    directory_radio: Mutex<directory_radio::Results>,
     pending_native_sources: Mutex<HashMap<String, PendingNativeSource>>,
     persistence: Mutex<()>,
     persistence_requested: watch::Sender<u64>,
@@ -3581,6 +3666,7 @@ impl PlaybackService {
             let original = capture_queue_record(&state, 0);
             let saved = json!({"entryIds":entries,"tracks":tracks,"position":position,"currentEntryId":entry,"queueRevision":state.queue_revision+1,"volume":state.volume,"repeat":state.repeat,"shuffle":state.shuffle});
             restore_state(&mut state, &saved)?;
+            drop_unmarked_stations(&mut state, &self.inner.store);
             self.cancel_locked(&mut state);
             restore_needs_no_resolution(&mut state, true);
             original
@@ -3616,7 +3702,7 @@ impl PlaybackService {
         let (updates, _) = watch::channel(json!({"engine":"native","status":"idle"}));
         let (audible, _) = watch::channel(false);
         let (radio_events, mut radio_rx) = mpsc::unbounded_channel();
-        let mut state = State::default();
+        let mut state = State::for_store(&store);
         if let Some(mut saved) = store
             .get_json_preference(SESSION_KEY)?
             .filter(|_| !migration_pending)
@@ -3633,7 +3719,7 @@ impl PlaybackService {
                 .and_then(|()| restore_view_state(&mut state, &saved, &store))
                 .is_err()
             {
-                state = State::default();
+                state = State::for_store(&store);
                 state.message = "Saved playback state could not be restored".into();
             }
         }
@@ -3656,6 +3742,7 @@ impl PlaybackService {
                 acquisition,
                 history,
                 state: Mutex::new(state),
+                directory_radio: Default::default(),
                 pending_native_sources: Mutex::new(HashMap::new()),
                 persistence: Mutex::new(()),
                 persistence_requested,
@@ -4975,11 +5062,18 @@ impl PlaybackService {
                 "Library manifests cannot be supplied by a legacy playback checkpoint".into(),
             );
         }
-        let (queue, session) = engine_switch_checkpoint(&legacy)?;
-        let mut restored = State::default();
+        let (queue, session) = engine_switch_checkpoint(&legacy, &self.inner.store)?;
+        let mut restored = State::for_store(&self.inner.store);
         let mut saved = session.clone();
         merge_persisted_queue(&mut saved, &queue)?;
         restore_view_state(&mut restored, &saved, &self.inner.store)?;
+        // The stations dropped on the way in are not written either.
+        let (queue, session) =
+            if restored.queue.len() < queue["tracks"].as_array().map_or(0, Vec::len) {
+                restored.backup_checkpoint_values()
+            } else {
+                (queue, session)
+            };
         crate::native_session_migration::commit(&self.inner.store, &queue, &session)?;
         *self
             .inner
@@ -5136,7 +5230,7 @@ impl PlaybackService {
             .map_err(|_| "Playback persistence unavailable")?;
         let native = self.native_enabled();
         let (revision, queue_revision, queue, session, session_key) = {
-            let state = self
+            let mut state = self
                 .inner
                 .state
                 .lock()
@@ -5150,6 +5244,7 @@ impl PlaybackService {
                     session: None,
                 });
             }
+            directory_radio::mark_unsaved(&self.inner.store, &mut state);
             let (queue, session) = state.backup_checkpoint_values();
             (
                 state.revision,
@@ -5847,6 +5942,7 @@ impl PlaybackService {
         if state.status != "playing"
             || !state.output_ready
             || previous == Some(state.session.as_str())
+            || state.track().is_some_and(directory_radio::temporary)
         {
             return None;
         }
@@ -5864,6 +5960,7 @@ impl PlaybackService {
             .entries
             .iter()
             .zip(&state.queue)
+            .filter(|(_, t)| !directory_radio::temporary(t))
             .map(|(entry, t)| (entry.clone(), t.id.clone()))
             .collect()
     }
@@ -5876,7 +5973,7 @@ impl PlaybackService {
             .unwrap_or_else(|e| e.into_inner())
             .queue
             .iter()
-            .any(|track| track.id == track_id)
+            .any(|track| track.id == track_id && !directory_radio::temporary(track))
     }
 
     /// The queue entry ids that hold a track with this id.
@@ -5886,7 +5983,7 @@ impl PlaybackService {
             .queue
             .iter()
             .zip(state.entries.iter())
-            .filter(|(track, _)| track.id == track_id)
+            .filter(|(track, _)| track.id == track_id && !directory_radio::temporary(track))
             .map(|(_, entry)| entry.clone())
             .collect()
     }
@@ -5895,7 +5992,10 @@ impl PlaybackService {
     /// rows. Public playback pages are capped and cannot serve as a handoff.
     pub fn paused_party_queue(&self, entry: &str) -> Option<(f64, Vec<(String, Track)>)> {
         let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.status != "paused" || state.entries.get(state.index)?.as_str() != entry {
+        if state.status != "paused"
+            || state.entries.get(state.index)?.as_str() != entry
+            || state.track().is_some_and(directory_radio::temporary)
+        {
             return None;
         }
         Some((
@@ -5905,6 +6005,7 @@ impl PlaybackService {
                 .iter()
                 .zip(&state.queue)
                 .skip(state.index)
+                .filter(|(_, row)| !directory_radio::temporary(row))
                 .map(|(id, row)| (id.clone(), state.display_track(row).into_owned()))
                 .collect(),
         ))
@@ -6016,6 +6117,7 @@ impl PlaybackService {
             s.healthy_output_since = None;
             s.status = "paused".into();
             s.message = "Paused".into();
+            s.play_intent = None;
         });
         Ok(())
     }
@@ -6117,7 +6219,7 @@ impl PlaybackService {
     }
 
     pub async fn execute(&self, command: Value) -> Result<Value, String> {
-        self.execute_checked(command, None, None, None).await
+        self.execute_checked(command, None, None, None, None).await
     }
     pub fn queued_playback_epoch(&self) -> u64 {
         self.inner.state.lock().unwrap().queued_intent_epoch
@@ -6134,6 +6236,7 @@ impl PlaybackService {
             Some(Box::new(permit)),
             Some(expected_epoch),
             Some(Box::new(commit)),
+            None,
         )
         .await
     }
@@ -6143,6 +6246,7 @@ impl PlaybackService {
         permit: Option<Box<dyn FnOnce() -> bool + Send>>,
         expected_epoch: Option<u64>,
         commit: Option<QueuedPlaybackCommit>,
+        directory_owner: Option<String>,
     ) -> Result<Value, String> {
         if command.get("queueManifestRefs").is_some() {
             return Err("Playback manifest references are internal".into());
@@ -6171,6 +6275,22 @@ impl PlaybackService {
         if self.inner.migration_pending.load(Ordering::Acquire) {
             return Err("Native playback session migration is pending".into());
         }
+        // Resolve the ID under the command lock, before changing playback.
+        // A failed or stale lookup leaves the current selection alone.
+        let directory_station = directory_owner
+            .map(|owner| {
+                self.inner
+                    .directory_radio
+                    .lock()
+                    .map_err(|_| "Directory playback unavailable")?
+                    .station(&owner, &command, Instant::now())
+            })
+            .transpose()?;
+        let command = if let Some(station) = &directory_station {
+            json!({"action":"play","tracks":[directory_radio::display_track(station)],"index":0})
+        } else {
+            command
+        };
         let action = command["action"]
             .as_str()
             .ok_or("Playback action is missing")?;
@@ -6296,6 +6416,30 @@ impl PlaybackService {
                 return Ok(self.snapshot_without_queue());
             }
         }
+        // Playback control lets others move through the queue, never into the owner's temporary
+        // station; a party (`skipTemporary`) does not touch it at all.
+        let party = command["skipTemporary"] == true;
+        let non_owner = burrata_store::storage::is_non_owner_call();
+        if party || non_owner {
+            let state = self.inner.state.lock().unwrap();
+            if non_owner && state.starts_temporary(action, &command)
+                || party && state.touches_temporary(action, &command)
+            {
+                return Err(OWNER_STATION.into());
+            }
+        }
+        // A stopped tune is good for half a day. Playback that never stopped goes on, and so does
+        // its own recovery.
+        if matches!(action, "resume" | "seek" | "select" | "next" | "previous")
+            && self
+                .inner
+                .state
+                .lock()
+                .unwrap()
+                .tune_expired(action, &command)
+        {
+            return Err(directory_radio::SEARCH_AGAIN.into());
+        }
         if action == "pause_after" {
             let (active, withdrawn, rearm) = {
                 let mut state = self.inner.state.lock().unwrap();
@@ -6385,7 +6529,10 @@ impl PlaybackService {
                 } else {
                     let tracks: Vec<Track> = serde_json::from_value(command["tracks"].clone())
                         .map_err(|_| "Invalid playback tracks")?;
-                    Self::validate_queue_structure(&tracks)?;
+                    if directory_station.is_none() {
+                        Self::validate_queue_structure(&tracks)?;
+                        self.refuse_unmarked_stations(&tracks)?;
+                    }
                     tracks
                 };
                 if tracks.is_empty() {
@@ -6494,6 +6641,11 @@ impl PlaybackService {
                         .take()
                         .unwrap()
                         .activate(s, index, None, candidate_only);
+                    if let Some(station) = directory_station {
+                        let expires = Instant::now() + directory_radio::TUNE_LIFE;
+                        s.directory_tune = Some((s.entries[s.index].clone(), station, expires));
+                        s.play_intent = Some(s.entries[s.index].clone());
+                    }
                     s.position = position;
                 });
                 self.start_with_pause_and_resolved_source(
@@ -6509,6 +6661,7 @@ impl PlaybackService {
                 let tracks: Vec<Track> = serde_json::from_value(command["tracks"].clone())
                     .map_err(|_| "Invalid queue tracks")?;
                 Self::validate_queue_structure(&tracks)?;
+                self.refuse_unmarked_stations(&tracks)?;
                 let album_context = command
                     .get("loudnessAlbumResource")
                     .filter(|value| !value.is_null())
@@ -6684,6 +6837,10 @@ impl PlaybackService {
                     hydrate_view_positions(&mut state, &self.inner.store, &[index])?;
                     self.cancel_locked(&mut state);
                     state.index = index;
+                    // Granted here, once nothing can refuse the selection any more.
+                    if !non_owner {
+                        state.grant_current();
+                    }
                     state.recovery = 0;
                     clear_current_source_failure(&mut state);
                     state.revision += 1;
@@ -6719,7 +6876,14 @@ impl PlaybackService {
                     return Ok(self.snapshot_without_queue());
                 }
                 if ready {
+                    // Someone else resumes only what may be heard as it is.
+                    if non_owner && !self.inner.state.lock().unwrap().may_open() {
+                        return Ok(self.snapshot_without_queue());
+                    }
                     self.inner.output.send(OutputCommand::Resume)?;
+                    if !non_owner {
+                        self.inner.state.lock().unwrap().grant_current();
+                    }
                     let mut seek_watchdog = None;
                     self.change(|s| {
                         self.inner.audible.send_replace(s.volume > 0.);
@@ -6748,6 +6912,9 @@ impl PlaybackService {
                     let failed_resume = status == "failed";
                     if failed_resume && !local_storage_failed {
                         self.invalidate_candidate_preview_audio(candidate.as_ref());
+                    }
+                    if !non_owner {
+                        self.inner.state.lock().unwrap().grant_current();
                     }
                     self.change(|s| {
                         // A restored queue may have no foreground operation yet.
@@ -6788,6 +6955,7 @@ impl PlaybackService {
                     s.natural_queue_end = false;
                     s.position = 0.;
                     s.message = "Stopped".into();
+                    s.play_intent = None;
                 });
             }
             "seek" => {
@@ -6878,6 +7046,9 @@ impl PlaybackService {
                         s.recovered_audio_since = None;
                         s.healthy_output_since = None;
                     });
+                    if !non_owner {
+                        self.inner.state.lock().unwrap().grant_current();
+                    }
                     self.start_with_pause(candidate, position, true, pause_when_ready);
                 } else if deferred_seek {
                     // Retained stopped/ended output must not restart from a seek. Invalidate old callbacks now,
@@ -7028,28 +7199,37 @@ impl PlaybackService {
             }
             "remove" => {
                 let at = command["index"].as_u64().ok_or("Queue position missing")? as usize;
+                // One lock: playback may advance by itself between two, and the row that
+                // takes over must be the one that was allowed.
                 let current = {
-                    let s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
                     if at >= s.queue.len() {
                         return Err("Queue position is out of range".into());
                     }
-                    at == s.index
-                };
-                if current {
-                    self.cancel();
-                }
-                self.change(|s| {
+                    if non_owner && s.starts_temporary(action, &command) {
+                        return Err(OWNER_STATION.into());
+                    }
+                    let current = at == s.index;
+                    // The selection is the row that stays, or the one that takes over.
+                    let kept = if current {
+                        s.selection_after(action, &command)
+                    } else {
+                        Some(s.index)
+                    };
+                    if current {
+                        self.cancel_locked(&mut s);
+                        s.status = "idle".into();
+                        // The row that takes over has not been reconnected yet.
+                        s.recovery = 0;
+                    }
                     s.queue.remove(at);
                     s.entries.remove(at);
-                    mark_queue_changed(s);
-                    if at < s.index {
-                        s.index -= 1;
-                    }
-                    s.index = s.index.min(s.queue.len().saturating_sub(1));
-                    if current {
-                        s.status = "idle".into();
-                    }
-                });
+                    mark_queue_changed(&mut s);
+                    s.index = kept.map_or(0, |kept| kept - usize::from(at < kept));
+                    s.revision += 1;
+                    current
+                };
+                self.publish();
                 if current && !self.inner.state.lock().unwrap().queue.is_empty() {
                     self.start(None, 0., false);
                 }
@@ -7080,7 +7260,7 @@ impl PlaybackService {
                         {
                             return Err("Queue item changed before moderation".into());
                         }
-                        remove_idle_occurrences(&mut s, &indices);
+                        remove_idle_occurrences(&mut s, &indices)?;
                     } else {
                         remove_queue_occurrences(&mut s, &indices, expected)?;
                     }
@@ -7198,6 +7378,7 @@ impl PlaybackService {
                 if empty {
                     let mut s = self.inner.state.lock().unwrap();
                     restore_state(&mut s, &command)?;
+                    drop_unmarked_stations(&mut s, &self.inner.store);
                     drop(s);
                     self.publish();
                 }
@@ -7231,7 +7412,19 @@ impl PlaybackService {
         }
         Ok(result)
     }
+    fn refuse_unmarked_stations(&self, tracks: &[Track]) -> Result<(), String> {
+        if tracks
+            .iter()
+            .any(|track| directory_radio::unmarked_station(&self.inner.store, track))
+        {
+            return Err("Choose a station in Discover stations to play it.".into());
+        }
+        Ok(())
+    }
     fn validate_queue_structure(tracks: &[Track]) -> Result<(), String> {
+        if tracks.iter().any(directory_radio::temporary) {
+            return Err("Choose a station in Discover stations to play it.".into());
+        }
         if tracks.is_empty() || tracks.len() > 10000 {
             return Err("A playback queue must contain 1–10000 tracks".into());
         }
@@ -7326,6 +7519,16 @@ impl PlaybackService {
                 self.publish();
                 return;
             }
+            if !state.may_open() {
+                state.clear_current_marker();
+                state.status = "paused".into();
+                state.message = "Paused".into();
+                state.position = 0.;
+                state.revision += 1;
+                drop(state);
+                self.publish();
+                return;
+            }
             if state.track().is_some_and(|track| track.provider == "radio") {
                 0.
             } else {
@@ -7355,6 +7558,10 @@ impl PlaybackService {
             s.startup_budget = startup_budget;
             s.pause_when_ready = pause_when_ready;
             s.cancel = Some(tx);
+            #[cfg(test)]
+            if let Some(entry) = s.entries.get(s.index).cloned() {
+                s.opened.push(entry);
+            }
             // A superseded decoder attempt must never report against the next
             // generation's operation or first-audio boundary.
             s.native_decoder_diagnostic = None;
@@ -7481,6 +7688,21 @@ impl PlaybackService {
             };
             let result = if let Err(error) = activation {
                 Err(error)
+            } else if directory_radio::temporary(&track) {
+                let source = service
+                    .inner
+                    .state
+                    .lock()
+                    .unwrap()
+                    .directory_source(&track, recovery > 0);
+                // Tests stop here: they never fetch a station.
+                #[cfg(test)]
+                if let Ok(source) = &source {
+                    let input = source.source.input.clone();
+                    service.inner.state.lock().unwrap().sources.push(input);
+                    return;
+                }
+                source
             } else if let Some(resolved) = resolved_source {
                 Ok(resolved)
             } else if recovery > 0 {
@@ -7932,7 +8154,7 @@ impl PlaybackService {
                         });
                     }
                     service.publish();
-                    if let Some(station) = station {
+                    if let Some(station) = station.filter(|_| !directory_radio::temporary(&track)) {
                         crate::playback_radio::spawn(
                             g,
                             station,
@@ -9229,7 +9451,7 @@ impl PlaybackService {
             {
                 return true;
             }
-            let natural = queue_next(state.queue.len(), state.index, &state.repeat, 1, true);
+            let natural = directory_radio::next_on_its_own(&state, state.index, true);
             replacement.is_some() || state.manual_fade.is_some() || natural != Some(index)
         };
         if replace_preload {
@@ -9325,6 +9547,17 @@ impl PlaybackService {
         let startup_deadline = request.preparation.deadline().into_std();
         let candidate = {
             let mut state = self.inner.state.lock().unwrap();
+            if request.replacement.is_none()
+                && state
+                    .queue
+                    .get(request.index)
+                    .is_some_and(directory_radio::temporary)
+            {
+                // The queue changed under the request: move on as if nobody had asked.
+                drop(state);
+                self.advance(1, true);
+                return;
+            }
             if request.replacement.is_none() {
                 if let Err(error) =
                     hydrate_view_positions(&mut state, &self.inner.store, &[request.index])
@@ -9366,7 +9599,7 @@ impl PlaybackService {
                 .manual_fade
                 .as_ref()
                 .map(|request| request.index)
-                .or_else(|| queue_next(s.queue.len(), s.index, &s.repeat, 1, true));
+                .or_else(|| directory_radio::next_on_its_own(&s, s.index, true));
             let Some(index) = next else {
                 return;
             };
@@ -9375,7 +9608,7 @@ impl PlaybackService {
                 .is_none_or(|request| request.replacement.is_none())
             {
                 let mut positions = vec![s.index, index];
-                if let Some(following) = queue_next(s.queue.len(), index, &s.repeat, 1, true) {
+                if let Some(following) = directory_radio::next_on_its_own(&s, index, true) {
                     positions.push(following);
                 }
                 if hydrate_view_positions(&mut s, &self.inner.store, &positions).is_err() {
@@ -9421,7 +9654,7 @@ impl PlaybackService {
             let following = if manual {
                 None
             } else {
-                queue_next(s.queue.len(), index, &s.repeat, 1, true)
+                directory_radio::next_on_its_own(&s, index, true)
                     .filter(|next| *next != index && *next != s.index)
                     .and_then(|next| s.queue.get(next))
                     .filter(|next| next.id != track.id && next.local_path.is_none())
@@ -10206,7 +10439,10 @@ impl PlaybackService {
     fn record_started(&self) {
         let data = {
             let mut s = self.inner.state.lock().unwrap();
-            if s.recorded || s.station.is_some() {
+            if s.recorded
+                || s.station.is_some()
+                || s.track().is_some_and(directory_radio::temporary)
+            {
                 return;
             }
             s.recorded = true;
@@ -10253,6 +10489,10 @@ impl PlaybackService {
         if self.inner.migration_pending.load(Ordering::Acquire) {
             return;
         }
+        directory_radio::mark_unsaved(
+            &self.inner.store,
+            &mut self.inner.state.lock().unwrap_or_else(|e| e.into_inner()),
+        );
         persist_playback_state(
             &self.inner.state,
             &self.inner.persistence,
@@ -10287,13 +10527,6 @@ impl PlaybackService {
                 return;
             }
         }
-        let (next, natural_queue_end) = {
-            let s = self.inner.state.lock().unwrap();
-            (
-                queue_next(s.queue.len(), s.index, &s.repeat, direction, ended),
-                is_natural_queue_end(s.queue.len(), s.index, &s.repeat, ended),
-            )
-        };
         if ended {
             self.change(|s| {
                 begin_operation(
@@ -10308,8 +10541,34 @@ impl PlaybackService {
             });
         }
         self.cancel();
+        // Chosen and taken under one lock, so the row checked is the row selected.
+        let mut state = self.inner.state.lock().unwrap();
+        // A song that ended or failed moves on by itself; Next and Previous are someone's choice.
+        let next = if ended {
+            directory_radio::next_on_its_own(&state, state.index, true)
+        } else {
+            queue_next(
+                state.queue.len(),
+                state.index,
+                &state.repeat,
+                direction,
+                false,
+            )
+        };
+        let natural_queue_end =
+            is_natural_queue_end(state.queue.len(), state.index, &state.repeat, ended)
+                || ended && next.is_none();
         if let Some(index) = next {
-            let mut state = self.inner.state.lock().unwrap();
+            if burrata_store::storage::is_non_owner_call()
+                && state.queue.get(index).is_some_and(|row| state.unsaved(row))
+            {
+                // The queue moved on its own since the command was checked.
+                state.status = "idle".into();
+                state.revision += 1;
+                drop(state);
+                self.publish();
+                return;
+            }
             if let Err(error) = hydrate_view_positions(&mut state, &self.inner.store, &[index]) {
                 let generation = state.generation;
                 drop(state);
@@ -10317,6 +10576,10 @@ impl PlaybackService {
                 return;
             }
             state.index = index;
+            // Next and Previous are the owner asking; a song ending is not.
+            if !ended && !burrata_store::storage::is_non_owner_call() {
+                state.play_intent = state.entries.get(index).cloned();
+            }
             state.recovery = 0;
             clear_current_source_failure(&mut state);
             state.revision += 1;
@@ -10324,6 +10587,7 @@ impl PlaybackService {
             self.publish();
             self.start(None, 0., false);
         } else {
+            drop(state);
             self.change(|s| finish_queue(s, natural_queue_end));
         }
     }
@@ -10502,7 +10766,9 @@ impl PlaybackService {
             let station = state
                 .station
                 .clone()
-                .filter(|s| s.id == station_id)
+                .filter(|s| {
+                    s.id == station_id && !state.track().is_some_and(directory_radio::temporary)
+                })
                 .ok_or("This station is not playing")?;
             if state.status != "playing" {
                 return Err("Play the station before identifying its audio".into());
@@ -11229,6 +11495,7 @@ impl PlaybackService {
     /// Save the whole queue (including non-library entries) for later restore.
     pub fn snapshot_queue(&self) -> Result<Value, String> {
         let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        directory_radio::mark_unsaved(&self.inner.store, &mut state);
         take_queue_snapshot(&mut state)
     }
 
@@ -11803,7 +12070,7 @@ fn merge_persisted_queue(saved: &mut Value, queue: &Value) -> Result<(), String>
 
 /// Validate an engine-switch checkpoint without mutating the running player.
 /// Explicit occurrence IDs are mandatory; legacy ID regeneration is not safe here.
-fn engine_switch_checkpoint(saved: &Value) -> Result<(Value, Value), String> {
+fn engine_switch_checkpoint(saved: &Value, store: &Arc<Store>) -> Result<(Value, Value), String> {
     let tracks = saved["tracks"]
         .as_array()
         .ok_or("Engine-switch queue is missing")?;
@@ -11827,7 +12094,7 @@ fn engine_switch_checkpoint(saved: &Value) -> Result<(Value, Value), String> {
     {
         return Err("Engine-switch checkpoint is invalid".into());
     }
-    let mut restored = State::default();
+    let mut restored = State::for_store(store);
     restore_state(&mut restored, saved)?;
     let queue = restored.queue_checkpoint_value();
     let session = json!({"index":restored.index,"currentEntryId":restored.entries.get(restored.index),"queueRevision":restored.queue_revision,"position":restored.position,"volume":restored.volume,"repeat":restored.repeat,"shuffle":restored.shuffle,"finished":false});
@@ -11904,6 +12171,11 @@ fn restore_state(state: &mut State, saved: &Value) -> Result<(), String> {
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
+    if tracks.iter().any(directory_radio::temporary) {
+        return Err(
+            "A temporary station cannot be restored. Choose it from Discover stations.".into(),
+        );
+    }
     let has_identity = saved.get("entryIds").is_some()
         || saved.get("queueRevision").is_some()
         || saved.get("currentEntryId").is_some();
@@ -12065,7 +12337,7 @@ fn take_pause_successor(state: &mut State) -> Option<usize> {
     }
     state.clear_current_marker();
     state.fading = None;
-    Some(queue_next(state.queue.len(), state.index, &state.repeat, 1, false).unwrap_or(state.index))
+    Some(directory_radio::next_on_its_own(&state, state.index, false).unwrap_or(state.index))
 }
 
 fn select_paused_successor(state: &mut State, index: usize) {
@@ -12203,7 +12475,7 @@ fn settle_restored_track_end(state: &mut State) -> bool {
     }
     let natural_end = is_natural_queue_end(state.queue.len(), state.index, &state.repeat, true);
     state.position = 0.;
-    match queue_next(state.queue.len(), state.index, &state.repeat, 0, true) {
+    match directory_radio::next_on_its_own(&state, state.index, true) {
         Some(index) => {
             state.index = index;
             state.duration = 0.;
@@ -13457,6 +13729,7 @@ fn failed_track_next_index_exhausted(
         || state.first_audio_ms.is_some()
         || state.recorded
         || state.station.is_some()
+        || state.current_unsaved()
         || state.cancel.as_ref().is_some_and(|cancel| *cancel.borrow())
         || state.queue.is_empty()
         || state.index >= state.queue.len()
@@ -13464,12 +13737,31 @@ fn failed_track_next_index_exhausted(
     {
         return Err(());
     }
-    failed_track_traversal::next_unfailed_occurrence(
+    failed_track_successor(state)
+}
+
+/// The next occurrence after a failed one. Temporary stations are passed over as if they had
+/// failed too, and then forgotten again.
+fn failed_track_successor(state: &mut State) -> Result<Option<usize>, ()> {
+    let stations: Vec<String> = state
+        .entries
+        .iter()
+        .zip(&state.queue)
+        .filter(|(_, row)| state.unsaved(row))
+        .map(|(entry, _)| entry.clone())
+        .filter(|entry| !state.failed_occurrence_ids.contains(entry))
+        .collect();
+    state.failed_occurrence_ids.extend(stations.iter().cloned());
+    let next = failed_track_traversal::next_unfailed_occurrence(
         &state.entries,
         state.index,
         &state.repeat,
         &mut state.failed_occurrence_ids,
-    )
+    );
+    for entry in &stations {
+        state.failed_occurrence_ids.remove(entry);
+    }
+    next
 }
 
 fn is_cropped_chapter_asset(track: &Track, asset: &burrata_core::models::LocalAsset) -> bool {
@@ -13503,6 +13795,15 @@ fn replace_queued_tracks(state: &mut State, tracks: Vec<Track>, preserve_current
         && state
             .track()
             .is_some_and(|current| tracks.first().is_some_and(|next| next.id == current.id));
+    // A temporary station's row is the server's: a client's copy, which may have lost the mark,
+    // neither replaces it nor takes its place as an occurrence.
+    let station_row =
+        (retained && state.track().is_some_and(directory_radio::temporary)).then(|| {
+            (
+                state.queue[state.index].clone(),
+                state.entries[state.index].clone(),
+            )
+        });
     let preserve_preview = retained
         && state.preview_source_entry.is_some()
         && state.preview_source_entry.as_ref() == state.entries.get(state.index);
@@ -13533,6 +13834,10 @@ fn replace_queued_tracks(state: &mut State, tracks: Vec<Track>, preserve_current
         .iter()
         .map(|_| uuid::Uuid::new_v4().to_string())
         .collect();
+    if let Some((row, entry)) = station_row {
+        state.queue[0] = row;
+        state.entries[0] = entry;
+    }
     state.index = 0;
     state.unshuffled_entries = state.shuffle.then(|| state.entries.clone());
     state.preview_source_entry = preserve_preview.then(|| state.entries[0].clone());
@@ -13624,7 +13929,9 @@ fn replaced_queue_undo(
     kept: &[(Track, String)],
 ) -> Option<QueueUndo> {
     let dropped = replaced_queue_dropped(state, tracks, kept);
-    (dropped >= QUEUE_UNDO_MIN_DROPPED).then(|| capture_queue_record(state, dropped))
+    (dropped >= QUEUE_UNDO_MIN_DROPPED)
+        .then(|| capture_queue_record(state, dropped))
+        .filter(|record| !record.queue.is_empty())
 }
 
 fn replaced_queue_dropped(state: &State, tracks: &[Track], kept: &[(Track, String)]) -> usize {
@@ -13652,8 +13959,9 @@ fn replaced_queue_dropped(state: &State, tracks: &[Track], kept: &[(Track, Strin
 
 /// Copy the whole queue, its occurrence IDs, provenance-bearing track objects,
 /// Next up membership, current index and position.
+/// Temporary stations are left out: neither undo nor a snapshot can bring one back.
 fn capture_queue_record(state: &State, dropped: usize) -> QueueUndo {
-    QueueUndo {
+    let mut record = QueueUndo {
         token: uuid::Uuid::new_v4().to_string(),
         created_at: Instant::now(),
         dropped,
@@ -13679,7 +13987,28 @@ fn capture_queue_record(state: &State, dropped: usize) -> QueueUndo {
         queue_context_name: state.queue_context_name.clone(),
         index: state.index,
         position: state.position,
+    };
+    let kept: Vec<bool> = state
+        .queue
+        .iter()
+        .map(|track| !directory_radio::temporary(track))
+        .collect();
+    if kept.iter().all(|kept| *kept) {
+        return record;
     }
+    let mut keep = kept.iter();
+    record.queue.retain(|_| *keep.next().unwrap_or(&false));
+    let mut keep = kept.iter();
+    record.entries.retain(|_| *keep.next().unwrap_or(&false));
+    if let Some(order) = &mut record.unshuffled_entries {
+        order.retain(|entry| record.entries.contains(entry));
+    }
+    let before = kept.iter().take(state.index).filter(|kept| **kept).count();
+    record.index = before.min(record.queue.len().saturating_sub(1));
+    if !kept.get(state.index).copied().unwrap_or(false) {
+        record.position = 0.;
+    }
+    record
 }
 
 fn hydrate_queue_record_track<'a>(
@@ -13694,6 +14023,9 @@ fn hydrate_queue_record_track<'a>(
 fn take_queue_snapshot(state: &mut State) -> Result<Value, String> {
     if state.queue.is_empty() {
         return Err("The queue is empty; there is nothing to snapshot".into());
+    }
+    if state.queue.iter().all(directory_radio::temporary) {
+        return Err("A temporary station is not saved in snapshots.".into());
     }
     check_view_record_budget(state)?;
     if retained_view_snapshot_bytes(state).saturating_add(active_view_record_bytes(state))
@@ -13756,7 +14088,7 @@ fn restore_queue_snapshot_state(
     let position = record.position;
     let track = hydrate_queue_record_track(record, store, index)?;
     if restored_track_is_at_end(track, position) {
-        if let Some(next) = queue_next(record.queue.len(), index, &snapshot.repeat, 0, true)
+        if let Some(next) = queue_next(record.queue.len(), index, &snapshot.repeat, 1, true)
             .filter(|&next| next != index)
         {
             hydrate_queue_record_track(record, store, next)?;
@@ -13766,7 +14098,7 @@ fn restore_queue_snapshot_state(
         let dropped = state.queue.len().saturating_sub(state.index + 1);
         capture_queue_record(state, dropped)
     });
-    state.queue_undo = undo;
+    state.queue_undo = undo.filter(|record| !record.queue.is_empty());
     state.queue_addition_undo = None;
     state.shuffle = snapshot.shuffle;
     state.repeat = snapshot.repeat.clone();
@@ -13810,9 +14142,12 @@ fn undo_queue_addition(state: &mut State, token: &str) -> Result<bool, String> {
                 .then_some(index)
         })
         .collect();
+    if indices.contains(&state.index) {
+        refuse_exposing_station(state, &indices)?;
+    }
     cancel_pending_manual_fade(state);
     if indices.contains(&state.index) {
-        remove_idle_occurrences(state, &indices);
+        remove_idle_occurrences(state, &indices)?;
     } else {
         remove_queue_occurrences(state, &indices, None)?;
     }
@@ -22726,6 +23061,15 @@ mod upcoming_identity_preparation_tests {
 #[cfg(test)]
 mod engine_switch_checkpoint_tests {
     use super::*;
+    /// A store of its own; it is empty, so nothing in it is a saved station.
+    fn store() -> (
+        tempfile::TempDir,
+        std::sync::Arc<burrata_store::storage::Store>,
+    ) {
+        let data = tempfile::tempdir().unwrap();
+        let store = crate::storage_open::open_store(&data.path().join("library.sqlite")).unwrap();
+        (data, std::sync::Arc::new(store))
+    }
     #[test]
     fn native_migration_skips_the_locked_path_for_an_installed_native_session() {
         let directory = tempfile::tempdir().unwrap();
@@ -22766,7 +23110,7 @@ mod engine_switch_checkpoint_tests {
     #[test]
     fn switch_checkpoint_rejects_missing_identity_and_invalid_position() {
         let saved = json!({"tracks":[],"entryIds":[],"queueRevision":7,"currentEntryId":null,"position":22.0,"volume":0.8,"repeat":"all","shuffle":false});
-        let (queue, session) = engine_switch_checkpoint(&saved).unwrap();
+        let (queue, session) = engine_switch_checkpoint(&saved, &store().1).unwrap();
         assert_eq!(queue["queueRevision"], session["queueRevision"]);
         assert_eq!(session["position"], 22.0);
         assert_eq!(session["finished"], false);
@@ -22780,10 +23124,13 @@ mod engine_switch_checkpoint_tests {
         ] {
             let mut invalid = saved.clone();
             invalid.as_object_mut().unwrap().remove(field);
-            assert!(engine_switch_checkpoint(&invalid).is_err(), "{field}");
+            assert!(
+                engine_switch_checkpoint(&invalid, &store().1).is_err(),
+                "{field}"
+            );
         }
         let mut invalid = saved.clone();
         invalid["position"] = json!(-1);
-        assert!(engine_switch_checkpoint(&invalid).is_err());
+        assert!(engine_switch_checkpoint(&invalid, &store().1).is_err());
     }
 }

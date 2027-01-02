@@ -395,9 +395,13 @@ impl Handler for DaemonService {
                         return Err(CommandError::failed("Daemon is stopping"));
                     }
                     let name = spec.name.clone();
+                    // Who is calling stays behind on this task unless it is taken along.
+                    let marks = handlers::CallerMarks::capture();
                     tokio::spawn(async move {
                         let _admission = admission;
-                        handlers::call(&ctx, &name, arguments).await
+                        marks
+                            .scope(Box::pin(handlers::call(&ctx, &name, arguments)))
+                            .await
                     })
                     .await
                     .map_err(|_| CommandError::failed("File worker stopped"))??
