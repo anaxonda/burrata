@@ -1330,8 +1330,8 @@ async fn get_restore_work_policy(
             Ok(restore_work_policy::flags(&store))
         }
     })
-        .await
-        .map_err(|error| error.to_string())?
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
