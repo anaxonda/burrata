@@ -212,7 +212,7 @@ pub use burrata_providers::provider_transport::ProviderTransport;
 impl BrowserBridge {
     pub fn start(
         app: tauri::AppHandle,
-        store: Arc<Store>,
+        store: Arc<dyn CompanionLibrary>,
         data_dir: PathBuf,
         token: String,
         extra_router: Router,
@@ -941,17 +941,26 @@ async fn youtube_session_handoff_route(
             error("Invalid YouTube handoff request"),
         );
     }
-    let Some(state) = b.app.try_state::<crate::AppState>() else {
+    let accepted = match b.app.try_state::<crate::AppState>() {
+        Some(state) => Some(
+            state
+                .managed_provider_session
+                .accept_youtube_handoff(&pairing_code, session)
+                .await,
+        ),
+        // The thin window has no app state: the player keeps the session.
+        #[cfg(not(target_os = "android"))]
+        None => crate::player_window::accept_youtube_handoff(&b.app, &pairing_code, session).await,
+        #[cfg(target_os = "android")]
+        None => None,
+    };
+    let Some(accepted) = accepted else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             error("Provider session is unavailable"),
         );
     };
-    match state
-        .managed_provider_session
-        .accept_youtube_handoff(&pairing_code, session)
-        .await
-    {
+    match accepted {
         Ok(account) => (StatusCode::OK, Json(json!({"ok":true,"account":account}))),
         Err(message) => (
             StatusCode::BAD_REQUEST,

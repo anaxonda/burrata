@@ -65,6 +65,8 @@ impl ProviderTransport for CompanionTransport {
 
     fn provider_operations_supported_for(&self, provider: &str) -> bool {
         matches!(provider, "spotify" | "youtube")
+            && (self.signed_in.provider_operations_supported_for(provider)
+                || self.window.has_companion())
     }
 
     fn provider_session_revision(&self) -> Option<u64> {
@@ -155,6 +157,18 @@ mod tests {
         let window = Arc::new(DaemonWindow::new(Arc::new(store), None, dir.to_owned()));
         let transport = Arc::new(CompanionTransport::new(Arc::new(SignedOut), window.clone()));
         (window, transport)
+    }
+
+    #[tokio::test]
+    async fn operations_are_offered_while_the_window_has_an_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let (window, transport) = transport(dir.path());
+        let attached = window.attach();
+        assert!(!transport.provider_operations_supported_for("spotify"));
+        window.companion_connected(true);
+        assert!(transport.provider_operations_supported_for("spotify"));
+        drop(attached);
+        assert!(!transport.provider_operations_supported_for("spotify"));
     }
 
     #[tokio::test]

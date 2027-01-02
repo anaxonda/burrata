@@ -26,6 +26,8 @@ pub trait WindowBridgeHost: Send + Sync {
     ) -> BoxFuture<'a, Result<Value, CommandError>>;
     /// The answer to [`WindowBridgeHost::ask_app`]. Unknown and finished ids are ignored.
     fn app_replied(&self, request_id: &str, answer: Result<Value, String>);
+    /// Whether a browser extension is connected to the window. Gone with the window.
+    fn companion_connected(&self, connected: bool);
 }
 
 /// The tools that work by asking the page. A daemon with a window offers these, and no other
@@ -57,6 +59,7 @@ pub(super) const NAMES: &[&str] = &[
     "automation_player_panel_complete",
     "automation_ui_navigation_complete",
     "window_reply",
+    "window_companion",
 ];
 
 fn switch(a: &Value, key: &str) -> Result<bool, CommandError> {
@@ -118,6 +121,10 @@ pub(super) fn call<'a>(
         let host = ctx.window_bridge.as_deref().ok_or_else(|| {
             CommandError::new(ErrorCode::Unsupported, "This is unavailable on this host")
         })?;
+        if name == "window_companion" {
+            host.companion_connected(a["connected"] == true);
+            return Ok(Value::Null);
+        }
         let page = host.page();
         if name == "set_automation_frontend_ready" {
             host.page_ready(&a);

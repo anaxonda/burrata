@@ -28,11 +28,11 @@ apply_backup_settings apply_local_audio_import automation_layout_complete
 automation_playback_complete automation_player_panel_complete automation_queued_playback_update
 automation_search_controls_complete automation_search_ui_complete automation_ui_navigation_complete
 browse_directory_browser cancel_playback_resolution cancel_remote_read catalog_artist_corroborate
-confirm_managed_provider_account create_track_bookmark enrich_search_result
+create_track_bookmark enrich_search_result
 export_playback_diagnostics export_portable_playlist get_analysis_status_for_assets
 get_automation_status get_backup_frontend_preferences get_backup_playback_restore
 get_cached_stream_media_analysis get_cached_track_album get_current_track_lyrics get_diagnostics
-get_factory_reset_status get_lastfm_top_track_artwork get_managed_provider_session_status
+get_factory_reset_status get_lastfm_top_track_artwork 
 get_playing_track_detections get_playlist_enrichment_status get_release_setup
 get_restore_work_policy get_saved_track_detections import_local_file import_local_playlist
 list_asset_presence_for_paths list_assets_for_paths list_jobs list_local_album_matches
@@ -53,13 +53,6 @@ PENDING = {
     "cache_artwork": "local artwork",
     "cache_asset_artwork": "local artwork",
     "set_network_share": "network sharing",
-    "create_youtube_handoff_pairing_code": "sign-in and companion window",
-    "get_browser_status": "sign-in and companion window",
-    "get_monochrome_verification": "sign-in and companion window",
-    "open_monochrome_verification": "sign-in and companion window",
-    "submit_monochrome_verification": "sign-in and companion window",
-    "request_browser_import": "sign-in and companion window",
-    "start_managed_provider_login": "sign-in and companion window",
 }
 ANY_ROW = re.compile(r"^\| `(\w+)` \| (SAME|ADAPTED|MISSING|UI ONLY|UNUSED)[^|]*\|([^|]*)\|", re.M)
 SAME_ROW = re.compile(r"^\| `(\w+)` \| SAME[^|]*\|([^|]*)\|", re.M)
@@ -103,6 +96,7 @@ def answered_in_window():
     return (
         rust_list("adapted.rs", "ADAPTED")
         + rust_list("native.rs", "NATIVE")
+        + rust_list("companion.rs", "ANSWERED")
         + rust_list("mod.rs", "SHARED")
         + ["call_shared_tool"]
     )

@@ -15,7 +15,7 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, OnceLock,
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -34,6 +34,8 @@ pub struct DaemonWindow {
     page: PageBridge,
     /// Requests to the window's process that wait for their answer.
     asked: Mutex<HashMap<String, oneshot::Sender<Answer>>>,
+    /// The window has a browser extension connected to it.
+    companion: AtomicBool,
     timings: Mutex<Option<Value>>,
     created_epoch_ms: f64,
     store: Arc<Store>,
@@ -58,6 +60,7 @@ impl Drop for Attached {
         windows.retain(|(id, _)| *id != self.id);
         if windows.is_empty() {
             self.window.page.abandon();
+            self.window.companion.store(false, Ordering::Release);
             if let Ok(mut asked) = self.window.asked.lock() {
                 asked.clear();
             }
@@ -76,6 +79,7 @@ impl DaemonWindow {
             next: AtomicU64::new(1),
             page: PageBridge::default(),
             asked: Mutex::new(HashMap::new()),
+            companion: AtomicBool::new(false),
             timings: Mutex::new(None),
             created_epoch_ms: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -86,6 +90,11 @@ impl DaemonWindow {
             data_dir,
             links: OnceLock::new(),
         }
+    }
+
+    /// Whether an extension can be asked through the window now.
+    pub fn has_companion(&self) -> bool {
+        self.companion.load(Ordering::Acquire)
     }
 
     pub fn link_servers(&self, secrets: Arc<dyn CredentialStore>) {
@@ -228,6 +237,10 @@ impl WindowBridgeHost for DaemonWindow {
                 )),
             }
         })
+    }
+
+    fn companion_connected(&self, connected: bool) {
+        self.companion.store(connected, Ordering::Release);
     }
 
     fn app_replied(&self, request_id: &str, answer: Answer) {

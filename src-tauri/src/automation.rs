@@ -95,6 +95,43 @@ impl burrata_service::LibraryBackfillHost for AutomationService {
     }
 }
 
+/// `resize_app_window` on the app's main window.
+pub(crate) async fn resize_window(
+    window: &dyn crate::app_context::WindowHost,
+    arguments: &Value,
+) -> Result<Value, ToolError> {
+    let request = parse_resize_window_request(arguments)?;
+    if !window.main_window_available() {
+        return Err(ToolError::failed("Main application window is unavailable"));
+    }
+    let failed = |error: String| ToolError::failed(error);
+    let before_maximized = window.main_window_is_maximized().map_err(failed)?;
+    let before_size = window.main_window_logical_size().map_err(failed)?;
+    let restore_maximized = request.restore_maximized.unwrap_or(before_maximized);
+
+    if before_maximized {
+        window.set_main_window_maximized(false).map_err(failed)?;
+    }
+    if let Err(error) =
+        window.set_main_window_logical_size(request.width as f64, request.height as f64)
+    {
+        if restore_maximized {
+            let _ = window.set_main_window_maximized(true);
+        }
+        return Err(ToolError::failed(error));
+    }
+    if restore_maximized {
+        window.set_main_window_maximized(true).map_err(failed)?;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let after_size = window.main_window_logical_size().map_err(failed)?;
+    let after_maximized = window.main_window_is_maximized().map_err(failed)?;
+    Ok(json!({
+        "before": {"innerSize": before_size, "maximized": before_maximized},
+        "after": {"innerSize": after_size, "maximized": after_maximized}
+    }))
+}
+
 impl AutomationService {
     /// The shared media-server host over the app's Subsonic and Jellyfin sessions.
     fn media_servers(&self) -> Option<burrata_service::media_server::MediaServers> {
@@ -1757,37 +1794,7 @@ impl AutomationService {
     }
 
     async fn resize_app_window(&self, arguments: &Value) -> Result<Value, ToolError> {
-        let request = parse_resize_window_request(arguments)?;
-        let window = &self.window;
-        if !window.main_window_available() {
-            return Err(ToolError::failed("Main application window is unavailable"));
-        }
-        let failed = |error: String| ToolError::failed(error);
-        let before_maximized = window.main_window_is_maximized().map_err(failed)?;
-        let before_size = window.main_window_logical_size().map_err(failed)?;
-        let restore_maximized = request.restore_maximized.unwrap_or(before_maximized);
-
-        if before_maximized {
-            window.set_main_window_maximized(false).map_err(failed)?;
-        }
-        if let Err(error) =
-            window.set_main_window_logical_size(request.width as f64, request.height as f64)
-        {
-            if restore_maximized {
-                let _ = window.set_main_window_maximized(true);
-            }
-            return Err(ToolError::failed(error));
-        }
-        if restore_maximized {
-            window.set_main_window_maximized(true).map_err(failed)?;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let after_size = window.main_window_logical_size().map_err(failed)?;
-        let after_maximized = window.main_window_is_maximized().map_err(failed)?;
-        Ok(json!({
-            "before": {"innerSize": before_size, "maximized": before_maximized},
-            "after": {"innerSize": after_size, "maximized": after_maximized}
-        }))
+        resize_window(self.window.as_ref(), arguments).await
     }
 
     async fn inspect_playback_layout(&self) -> Result<Value, ToolError> {

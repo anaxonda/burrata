@@ -707,16 +707,34 @@ Left for whoever wires the window:
 
 ## The window so far (claude-69-thin-window, not compiled yet)
 
-`src-tauri/src/player_window/`, only with `BURRATA_SEPARATE_PLAYER=1`: attaches to the library's
-player or starts one (`player_command` is the one place that names the program), passes the SAME
-commands and `call_shared_tool` to `/v1/window/call`, relays `/v1/window/events`, and asks the
-player to quit when the window process ends. The table of passed commands is written by
-`scripts/dev/player_split_functions.py --rust`; `--check` fails when it is out of date.
+`src-tauri/src/player_window/`, only with `BURRATA_SEPARATE_PLAYER=1`. It attaches to the library's
+player or starts one (`player_command` is the one place that names the program) and answers every
+page command in one of these ways; `player_split_functions.py --check` fails on a row that none
+answers:
 
-Not yet there: ADAPTED and UI-only commands, the window tools of groups A–D, the failure screen,
-restart of a dead player, the version rule after an update, artwork file access (the asset scope is
-empty until paths are granted), network sharing from the window, media keys, tray and
-keep-playing, second launch focusing the window.
+| How | Where |
+| --- | --- |
+| Passed on unchanged, and `call_shared_tool` | forwarded.rs (written by the script) |
+| Reshaped as the app's own command does it | adapted.rs |
+| Dialogs, dropped files, file manager, mpv, browser host, remote switch | native.rs |
+| Sign-in windows, browser extension, YouTube handoff | companion.rs, sign_in.rs |
+| The app's own commands that need no library | mod.rs `SHARED` |
+| Not yet: `cache_artwork`, `cache_asset_artwork`, `set_network_share` | script `PENDING` |
+
+It also answers the player's `window-app-request` (companion operations, picture, size) and reports
+with `window_companion` whether an extension is connected.
+
+### Functions lost or different in split mode
+
+| Difference | State |
+| --- | --- |
+| Monochrome lossless is not played: the player has no Monochrome playback (the check window opens and its status shows, to no effect) | **Open, needs a decision** |
+| Sign-in operations that only the app's webview session could do are not asked of the window; it asks the extension | Open: the player's own clients have not been compared operation by operation |
+| YouTube sign-in: the player verifies and keeps the captured session in one step, without first showing the channel to confirm | Open |
+| Monochrome check and browser extension need an open window | Agreed |
+| `search_artists` ignores `pageSize`; a candidate search cannot be cancelled by generation | Small |
+| Webview playback capture and identification reports are accepted and unused | Native playback only |
+| Closing the window ends the player when idle rules allow; tray, media keys, artwork, network sharing | Steps 2, 4, 5 |
 
 ## Before shipped programs drop their symbols
 

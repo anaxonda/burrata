@@ -2296,6 +2296,10 @@
       "reason": "",
       "status": "supported"
     },
+    "window_companion": {
+      "reason": "",
+      "status": "supported"
+    },
     "window_reply": {
       "reason": "",
       "status": "supported"

@@ -6,8 +6,10 @@
 //! ([`native`]) or is one of the app's own that needs no library ([`SHARED`]). Not complete, so
 //! only on request (`BURRATA_SEPARATE_PLAYER=1`).
 mod adapted;
+mod companion;
 mod forwarded;
 mod native;
+pub(crate) use companion::accept_youtube_handoff;
 
 use burrata_service::{discovery, local_credential::LocalCredential};
 use futures_util::StreamExt as _;
@@ -158,7 +160,7 @@ impl Player {
                     while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
                         let line: Vec<u8> = buffer.drain(..=end).collect();
                         if let Some((name, payload)) = event(&line) {
-                            let _ = app.emit(&name, payload);
+                            deliver(app, &name, payload);
                         }
                     }
                 }
@@ -182,6 +184,21 @@ impl Player {
             .timeout(Duration::from_secs(2))
             .send()
             .await;
+    }
+}
+
+/// An event of the player: a request of this process, or the page's.
+fn deliver(app: &tauri::AppHandle, name: &str, payload: Value) {
+    let companion = app.try_state::<Arc<companion::Companion>>();
+    match (name, companion) {
+        ("window-app-request", Some(companion)) => {
+            let asked = companion.inner().clone().asked(app.clone(), payload);
+            tauri::async_runtime::spawn(asked);
+        }
+        ("window-app-request-cancelled", Some(companion)) => companion.cancelled(&payload),
+        _ => {
+            let _ = app.emit(name, payload);
+        }
     }
 }
 
@@ -231,16 +248,26 @@ fn answer(invoke: tauri::ipc::Invoke) -> bool {
     let tauri::ipc::Invoke {
         message, resolver, ..
     } = invoke;
-    let command = message.command().to_owned();
-    let arguments = match message.payload() {
+    let mut command = message.command().to_owned();
+    let mut arguments = match message.payload() {
         tauri::ipc::InvokeBody::Json(Value::Object(arguments)) => arguments.clone(),
         _ => Map::new(),
     };
+    if command == "call_shared_tool"
+        && arguments.get("name").and_then(Value::as_str) == Some(companion::SHARED_TOOL)
+    {
+        command = companion::SHARED_TOOL.to_owned();
+        arguments = Map::new();
+    }
     let player = message
         .webview()
         .try_state::<Arc<Player>>()
         .map(|state| state.inner().clone());
     let app = message.webview().app_handle().clone();
+    let companion = message
+        .webview()
+        .try_state::<Arc<companion::Companion>>()
+        .map(|state| state.inner().clone());
     resolver.respond_async(async move {
         let unavailable = || format!("{command} is not available with the separate player yet");
         let answer = match player {
@@ -250,6 +277,15 @@ fn answer(invoke: tauri::ipc::Invoke) -> bool {
             }
             Some(player) if native::NATIVE.contains(&command.as_str()) => {
                 native::run(&player, &app, &command, without_nulls(arguments)).await
+            }
+            Some(_)
+                if command == companion::SHARED_TOOL
+                    || companion::ANSWERED.contains(&command.as_str()) =>
+            {
+                match companion {
+                    Some(companion) => companion.run(&command, without_nulls(arguments)).await,
+                    None => Err(unavailable()),
+                }
             }
             Some(player) => match route(&command, arguments) {
                 Some((tool, arguments)) => player.call(&tool, arguments).await,
@@ -266,8 +302,10 @@ const SHARED: &[&str] = &[
     "choose_backup_schedule_destination",
     "choose_directory_browser_root",
     "discover_pairing_host",
+    "get_monochrome_verification",
     "get_mpv_status",
     "open_external_url",
+    "open_monochrome_verification",
     "pick_directory",
     "pick_import_audio_sources",
     "read_cached_artwork_display",
@@ -285,6 +323,7 @@ const SHARED: &[&str] = &[
     "remote_proxy_base",
     "remote_status",
     "set_now_playing_fullscreen",
+    "submit_monochrome_verification",
     "take_launch_spotify_link",
 ];
 
@@ -314,6 +353,9 @@ pub(crate) fn run(context: tauri::Context) {
             crate::remote_mode::remote_status,
             crate::set_now_playing_fullscreen,
             crate::take_launch_spotify_link,
+            crate::monochrome_check::get_monochrome_verification,
+            crate::monochrome_check::open_monochrome_verification,
+            crate::monochrome_check::submit_monochrome_verification,
         ]);
     crate::app_builder()
         .plugin(tauri_plugin_dialog::init())
@@ -348,6 +390,31 @@ pub(crate) fn run(context: tauri::Context) {
                     }
                 });
             }
+            // The extension's host finds the window's bridge by this file.
+            if std::env::var_os("BURRATA_APP_DATA").is_none() {
+                let resources = player.resources.clone();
+                std::thread::spawn(move || {
+                    if let Err(error) =
+                        crate::install_integration::refresh_registered_host(&resources)
+                    {
+                        log::warn!("Could not refresh the registered browser helper: {error}");
+                    }
+                });
+            }
+            let companion = {
+                // The bridge starts its server on the window's runtime.
+                let handle = app.handle().clone();
+                let (player, profile) = (player.clone(), player.profile.clone());
+                tauri::async_runtime::block_on(async move {
+                    companion::Companion::start(&handle, player, &profile)
+                })
+            };
+            app.manage(companion);
+            // The person's check in its own window; the player does not play from it yet.
+            let check =
+                Arc::new(burrata_providers::monochrome_verification::MonochromeVerification::new());
+            check.set_persisted_profile(player.profile.join("monochrome-check"));
+            app.manage(check);
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move { player.relay_events(&handle).await });
             Ok(())
