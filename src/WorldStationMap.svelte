@@ -3,6 +3,7 @@
   // it those in view, most listened first. Only mounted while the map is open.
   import { onDestroy, onMount, tick } from "svelte";
   import type { RadioStation } from "./RadioView.svelte";
+  import MenuIcon from "./MenuIcon.svelte";
   import PlaceMap, { type MapLayer } from "./PlaceMap.svelte";
   import { call } from "./lib/api";
   import type { MapProjection, MapView } from "./lib/radio-map";
@@ -100,15 +101,14 @@
   let missing = $state("");
   /** One station's address and details, asked for only when it is chosen. */
   async function choose(current: World, index: number, action: (station: RadioStation) => void) {
-    const id = `rb:${current.ids[index]}`;
+    const id = `rb:${current.id(index)}`;
     asking = id;
     missing = "";
     try {
       const [station] = await call<RadioStation[]>("search_radio_stations", { query: "", stationId: id });
       if (disposed || asking !== id) return;
       if (!station) missing = "This station is no longer listed.";
-      else action({ ...station, location: { countryCode: current.countries[index] || undefined,
-        latitude: list!.points[2 * index]! / 1000, longitude: list!.points[2 * index + 1]! / 1000 } });
+      else action({ ...station, location: { countryCode: current.country(index) || undefined, ...current.position(index) } });
     } catch {
       if (!disposed && asking === id) missing = "Could not load this station. Try again.";
     } finally {
@@ -139,13 +139,13 @@
     {#if unplaced > 0}<p class="world-status">{unplaced} saved {unplaced === 1 ? "station has" : "stations have"} no location</p>{/if}
     {#if missing}<p class="world-status" role="alert">{missing}</p>{/if}
     <ul bind:this={pickedList} aria-label={picked ? "Stations at selected location" : "Stations in view"}>
-      {#each rows as index (world.ids[index])}
+      {#each rows as index (world.id(index))}
         <li>
-          <button type="button" class="open-station" disabled={asking === `rb:${world.ids[index]}`} onclick={() => void choose(world, index, onOpen)}>
-            <strong>{#if world.saved[index]}<span class="saved" title="Saved">♥ </span>{/if}{world.names[index]}</strong>
-            {#if world.countries[index]}<small>{country(world.countries[index]!)}</small>{/if}
+          <button type="button" class="open-station" disabled={asking === `rb:${world.id(index)}`} onclick={() => void choose(world, index, onOpen)}>
+            <strong>{#if world.saved[index]}<span class="saved" role="img" aria-label="Saved"><MenuIcon name="heart-fill" size="1em" /></span> {/if}{world.name(index)}</strong>
+            {#if world.country(index)}<small>{country(world.country(index))}</small>{/if}
           </button>
-          {#if onPlay}<button type="button" aria-label={`Play ${world.names[index]} from map`} onclick={() => void choose(world, index, onPlay)}>Play</button>{/if}
+          {#if onPlay}<button type="button" aria-label={`Play ${world.name(index)} from map`} onclick={() => void choose(world, index, onPlay)}>Play</button>{/if}
         </li>
       {/each}
     </ul>

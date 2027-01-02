@@ -2,32 +2,55 @@
 // zoom step, and only what is in view drawn. Stations stay in directory order, most listened first.
 import { globePosition, mapPosition, maxMapZoom, type MapProjection, type MapView } from "./radio-map";
 
-/** What the core sends: UUIDs, names, country codes and thousandths of latitude and longitude. */
-export interface WorldStationList { fetchedAt: number; ids: string[]; names: string[]; countries: string[]; points: number[] }
+/** What the core sends: one string per column, most votes first, and thousandths of latitude and
+ * longitude. UUIDs are 36 characters, country codes two, names one to a line. */
+export interface WorldStationList { fetchedAt: number; ids: string; names: string; countries: string; points: number[] }
 
 export interface World {
-  ids: string[];
-  names: string[];
-  countries: string[];
+  count: number;
+  /** The directory's UUID of a station. */
+  id: (index: number) => string;
+  /** Written by strangers: show as text only. */
+  name: (index: number) => string;
+  country: (index: number) => string;
+  /** Degrees, for the one station that was picked. */
+  position: (index: number) => { latitude: number; longitude: number };
   /** Normalized map position, as stationPoint gives it. */
   x: Float32Array;
   y: Float32Array;
   saved: Uint8Array;
 }
 
-/** Side of a grouping square in CSS pixels. */
-export const groupSize = 48;
-
+/** Keeps the reply's strings and a few typed arrays: no object and no copy of the text per station. */
 export function readWorld(list: WorldStationList, savedIds: ReadonlySet<string> = new Set()): World {
-  const count = Math.min(list.ids.length, list.points.length >> 1);
+  const { ids, names, countries } = list;
+  const count = Math.min(list.points.length >> 1, Math.floor(ids.length / 36));
   const x = new Float32Array(count), y = new Float32Array(count), saved = new Uint8Array(count);
-  for (let i = 0; i < count; i++) {
+  const starts = new Uint32Array(count + 1);
+  const id = (index: number) => ids.slice(36 * index, 36 * index + 36);
+  for (let i = 0, at = 0; i < count; i++) {
     y[i] = (90 - list.points[2 * i]! / 1000) / 180;
     x[i] = (list.points[2 * i + 1]! / 1000 + 180) / 360;
-    if (savedIds.has(`rb:${list.ids[i]}`)) saved[i] = 1;
+    starts[i] = at;
+    const end = names.indexOf("\n", at);
+    at = end < 0 ? names.length + 1 : end + 1;
+    starts[i + 1] = at;
+    if (savedIds.size && savedIds.has(`rb:${id(i)}`)) saved[i] = 1;
   }
-  return { ids: list.ids, names: list.names, countries: list.countries, x, y, saved };
+  return {
+    count, id, x, y, saved,
+    name: index => names.slice(starts[index]!, starts[index + 1]! - 1),
+    country: index => countries.slice(2 * index, 2 * index + 2).trim(),
+    // From the map position back to thousandths, which is what was sent.
+    position: index => ({
+      latitude: Math.round((90 - y[index]! * 180) * 1000) / 1000,
+      longitude: Math.round((x[index]! * 360 - 180) * 1000) / 1000,
+    }),
+  };
 }
+
+/** Side of a grouping square in CSS pixels. */
+export const groupSize = 48;
 
 export interface Group {
   x: number;
@@ -122,8 +145,8 @@ export function drawGroups(context: CanvasRenderingContext2D, groups: readonly G
       context.stroke();
       continue;
     }
-    const label = group.saved ? `${group.count} · ${group.saved}♥` : `${group.count}`;
-    const half = Math.max(radius(group.count), label.length * 3.4 + 5), round = radius(group.count);
+    const label = group.saved ? `${group.count} · ${group.saved}` : `${group.count}`;
+    const half = Math.max(radius(group.count), label.length * 3.4 + 5 + (group.saved ? 6 : 0)), round = radius(group.count);
     context.beginPath();
     context.roundRect(at.x - half, at.y - round, half * 2, round * 2, round);
     context.fill();
@@ -133,7 +156,11 @@ export function drawGroups(context: CanvasRenderingContext2D, groups: readonly G
       context.stroke();
     }
     context.fillStyle = colours.ink;
-    context.fillText(label, at.x, at.y);
+    context.fillText(label, at.x - (group.saved ? 6 : 0), at.y);
+    if (group.saved) {
+      heart(context, at.x - 6 + label.length * 3.4 + 7, at.y - 1, 4);
+      context.fill();
+    }
   }
 }
 

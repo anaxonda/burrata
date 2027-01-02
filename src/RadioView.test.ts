@@ -62,6 +62,8 @@ describe("RadioView for a guest", () => {
   };
 
   it("loads one worldwide collection with optional filters and reuses it on return", async () => {
+    // The list view: the map has every located station and needs no sample.
+    localStorage.setItem("burrata.radio.directory-view.v1", "list");
     const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
     const north = { ...found, faviconUrl: null, location: { latitude: 45, longitude: -74 } };
     const south = { ...found, id: "rb:560e57c5-0601-11e8-ae97-52543be04c81", name: "Cape Radio",
@@ -79,17 +81,12 @@ describe("RadioView for a guest", () => {
     try {
       await show({ directory });
       expect(mocks.call.mock.calls).toEqual([["search_radio_stations", { query: "", browse: true }]]);
-      expect(document.querySelector('[aria-label="Station map"]')?.textContent).toContain("Loading stations around the world");
       finishBrowse([north, { ...found, id: "missing-coordinates" }, south, north]);
-      await import("./RadioStationMap.svelte");
       await settle();
       expect(onSearch.mock.lastCall?.[0]).toMatchObject({ found: [north, south], resultFromWorldwide: true });
-      expect(document.querySelectorAll(".map-pin")).toHaveLength(2);
       expect(document.querySelector('[aria-label="Radio stations"]')?.textContent).toContain("Cape Radio");
       expect(document.querySelector(".station-result-logo img")).toBeNull();
       expect(resolveLogo).not.toHaveBeenCalled();
-      await switchView("Globe");
-      await switchView("List");
       expect(mocks.call).toHaveBeenCalledTimes(1);
 
       const query = document.querySelector<HTMLInputElement>('[aria-label="Search internet radio"]')!;
@@ -112,13 +109,36 @@ describe("RadioView for a guest", () => {
     } finally { canvas.mockRestore(); }
   });
 
-  it("shows an outage at the map and distinguishes an empty retry", async () => {
+  it("shows every located station on the map without a country or genre", async () => {
+    // A drawing surface that accepts everything: the list takes the map's size from its drawing.
+    const surface: unknown = new Proxy({}, { get: () => () => surface, set: () => true });
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(surface as never);
+    const style = vi.spyOn(window, "getComputedStyle").mockReturnValue({ color: "", getPropertyValue: () => "" } as never);
+    const ids = ["960e57c5-0601-11e8-ae97-52543be04c81", "560e57c5-0601-11e8-ae97-52543be04c81"];
+    mocks.call.mockResolvedValue({ fetchedAt: 1, ids: ids.join(""), names: "<b>North</b>\nSouth",
+      countries: "CA  ", points: [45000, -74000, -34000, 18000] });
+    try {
+      await show({ directory: { search: nothing, onSearch: vi.fn(), onOpen: vi.fn(), browseAllowed: true } });
+      await import("./WorldStationMap.svelte");
+      await settle();
+      expect(mocks.call.mock.calls).toEqual([["search_radio_stations", { query: "", world: true }]]);
+      expect(document.querySelector(".world-map h2")).not.toBeNull();
+      await new Promise(resolve => setTimeout(resolve, 200));
+      // Names are strangers' text: shown as they are, never as markup.
+      expect(document.querySelector(".world-map strong")?.textContent?.trim()).toBe("<b>North</b>");
+      expect(document.querySelector(".world-map b")).toBeNull();
+    } finally { canvas.mockRestore(); style.mockRestore(); }
+  });
+
+  it("shows an outage and distinguishes an empty retry", async () => {
+    // The list view: the map has every located station and needs no sample.
+    localStorage.setItem("burrata.radio.directory-view.v1", "list");
     const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
     const onSearch = vi.fn();
     mocks.call.mockRejectedValueOnce(new Error("Synthetic directory outage")).mockResolvedValueOnce([]);
     try {
       await show({ directory: { search: nothing, onSearch, onOpen: vi.fn(), browseAllowed: true } });
-      const map = document.querySelector('[aria-label="Station map"]')!;
+      const map = document.querySelector(".station-search-results")!;
       expect(map.querySelector('[role="alert"]')?.textContent).toContain("Could not load worldwide stations");
       expect(onSearch).not.toHaveBeenCalled();
       [...map.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Retry worldwide stations")!.click();
@@ -134,6 +154,8 @@ describe("RadioView for a guest", () => {
   });
 
   it("requests no worldwide stations in favorites or with discovery disabled and ignores an old guest session", async () => {
+    // The list view: the map has every located station and needs no sample.
+    localStorage.setItem("burrata.radio.directory-view.v1", "list");
     localStorage.setItem("burrata.radio.directory-view.v1", "list");
     const state = writable({ allowed: false, favorites: true, session: {} }), current = fromStore(state);
     const onSearch = vi.fn();
@@ -166,6 +188,8 @@ describe("RadioView for a guest", () => {
   });
 
   it("ignores a late worldwide response after the filters change and refreshes expired results on a later visit", async () => {
+    // The list view: the map has every located station and needs no sample.
+    localStorage.setItem("burrata.radio.directory-view.v1", "list");
     localStorage.setItem("burrata.radio.directory-view.v1", "list");
     const rows = [{ ...found, location: { latitude: 1, longitude: 1 } }];
     let finishOld!: (stations: RadioStation[]) => void;
@@ -188,6 +212,8 @@ describe("RadioView for a guest", () => {
   });
 
   it("appends worldwide rows on scroll and through the accessible fallback without fetching again", async () => {
+    // The list view: the map has every located station and needs no sample.
+    localStorage.setItem("burrata.radio.directory-view.v1", "list");
     localStorage.setItem("burrata.radio.directory-view.v1", "list");
     let intersect!: () => void;
     vi.stubGlobal("IntersectionObserver", class {

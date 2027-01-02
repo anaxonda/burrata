@@ -12,21 +12,28 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-const FILE: &str = "radio-world.v1.json";
+const FILE: &str = "radio-world.v2.json";
 const REFRESH_AFTER: u64 = 7 * 24 * 60 * 60;
 /// The whole directory is about 31 MB; anything far beyond that is not it.
 const MAX_BYTES: usize = 96 * 1024 * 1024;
 const MAX_STATIONS: usize = 60_000;
+const MAX_NAME_CHARS: usize = 80;
+/// A kept list of `MAX_STATIONS` stays well inside this; a larger file is not one of ours.
+const MAX_FILE_BYTES: u64 = 24 * 1024 * 1024;
 
+/// One string per column, so that a page holds a few strings and not an object per station. Every
+/// column is in the same order, most votes first.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct WorldStations {
     /// Seconds since the epoch.
     pub fetched_at: u64,
-    /// Directory UUIDs, most listened first. A station's track ID is `rb:` and its UUID.
-    pub ids: Vec<String>,
-    pub names: Vec<String>,
-    pub countries: Vec<String>,
+    /// Directory UUIDs, 36 characters each. A station's track ID is `rb:` and its UUID.
+    pub ids: String,
+    /// One name to a line. Strangers wrote them: they are text and nothing else.
+    pub names: String,
+    /// Two letters each, two spaces where the country is not known.
+    pub countries: String,
     /// Latitude and longitude of each station in thousandths of a degree.
     pub points: Vec<i32>,
 }
@@ -40,11 +47,11 @@ struct Row {
     countrycode: Option<String>,
     geo_lat: Option<Value>,
     geo_long: Option<Value>,
-    clickcount: Option<u64>,
+    votes: Option<i64>,
 }
 
 struct Kept {
-    clicks: u64,
+    votes: i64,
     id: String,
     name: String,
     country: String,
@@ -74,9 +81,18 @@ fn keep(row: Row) -> Option<Kept> {
     }
     let lat = thousandths(row.geo_lat, 90.0)?;
     let lon = thousandths(row.geo_long, 180.0)?;
-    let name: String = row.name.trim().chars().take(80).collect();
+    // One name to a line: nothing in it may start another.
+    let name: String = row
+        .name
+        .split(|c: char| c.is_control() || c.is_whitespace())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_NAME_CHARS)
+        .collect();
     Some(Kept {
-        clicks: row.clickcount.unwrap_or(0),
+        votes: row.votes.unwrap_or(0),
         id: row.stationuuid,
         name: if name.is_empty() {
             "Unnamed station".into()
@@ -86,8 +102,7 @@ fn keep(row: Row) -> Option<Kept> {
         country: row
             .countrycode
             .filter(|code| code.len() == 2 && code.bytes().all(|b| b.is_ascii_alphabetic()))
-            .unwrap_or_default()
-            .to_ascii_uppercase(),
+            .map_or_else(|| "  ".into(), |code| code.to_ascii_uppercase()),
         lat,
         lon,
     })
@@ -123,15 +138,18 @@ pub fn parse(reader: impl Read, fetched_at: u64) -> Result<WorldStations, String
     if rows.is_empty() {
         return Err("Radio Browser listed no stations with a position".into());
     }
-    rows.sort_by(|a, b| b.clicks.cmp(&a.clicks));
+    rows.sort_by(|a, b| b.votes.cmp(&a.votes));
     let mut world = WorldStations {
         fetched_at,
         ..Default::default()
     };
-    for row in rows {
-        world.ids.push(row.id);
-        world.names.push(row.name);
-        world.countries.push(row.country);
+    for (at, row) in rows.into_iter().enumerate() {
+        world.ids.push_str(&row.id);
+        if at > 0 {
+            world.names.push('\n');
+        }
+        world.names.push_str(&row.name);
+        world.countries.push_str(&row.country);
         world.points.extend([row.lat, row.lon]);
     }
     Ok(world)
@@ -164,9 +182,67 @@ fn now() -> u64 {
         .map_or(0, |time| time.as_secs())
 }
 
+#[derive(Deserialize)]
+struct Server {
+    name: String,
+}
+
+/// The directory asks clients to take its current server list and choose among it at random.
+/// Only names under its own domain are used; the known ones follow if the list cannot be had.
+fn server_order(listed: &[Server], mut random: u128) -> Vec<String> {
+    let mut found: Vec<String> = listed
+        .iter()
+        .filter_map(|server| {
+            let host = server.name.strip_suffix(".api.radio-browser.info")?;
+            (!host.is_empty()
+                && host.len() <= 16
+                && host.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .then(|| format!("https://{}", server.name))
+        })
+        .take(8)
+        .collect();
+    found.sort();
+    found.dedup();
+    let mut order = Vec::with_capacity(found.len());
+    while !found.is_empty() {
+        let at = (random % found.len() as u128) as usize;
+        random /= found.len() as u128;
+        order.push(found.remove(at));
+    }
+    for server in crate::radio::RADIO_BROWSER_SERVERS {
+        if !order.iter().any(|known| known == server) {
+            order.push((*server).to_string());
+        }
+    }
+    order
+}
+
+async fn listed_servers() -> Option<Vec<Server>> {
+    let response = crate::radio::radio_http_client(Duration::from_secs(5))
+        .ok()?
+        .get("https://all.api.radio-browser.info/json/servers")
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    if response
+        .content_length()
+        .is_some_and(|size| size > 64 * 1024)
+    {
+        return None;
+    }
+    response.json().await.ok()
+}
+
 async fn download() -> Result<WorldStations, String> {
     let mut last = "Radio Browser servers are unavailable".to_string();
-    for server in crate::radio::RADIO_BROWSER_SERVERS {
+    let listed = listed_servers().await.unwrap_or_default();
+    // Two tries are enough for a list this large.
+    for server in server_order(&listed, uuid::Uuid::new_v4().as_u128())
+        .iter()
+        .take(2)
+    {
         match download_from(server).await {
             Ok(world) => return Ok(world),
             Err(error) => last = error,
@@ -217,9 +293,22 @@ async fn download_from(server: &str) -> Result<WorldStations, String> {
         .map_err(|_| "Could not read the station list".to_string())?
 }
 
+/// The kept list, when it is whole: every column must speak of the same stations.
 fn load(path: &Path) -> Option<WorldStations> {
     let file = std::fs::File::open(path).ok()?;
-    serde_json::from_reader(std::io::BufReader::new(file)).ok()
+    if file.metadata().ok()?.len() > MAX_FILE_BYTES {
+        return None;
+    }
+    let world: WorldStations = serde_json::from_reader(std::io::BufReader::new(file)).ok()?;
+    let count = world.points.len() / 2;
+    (count > 0
+        && count <= MAX_STATIONS
+        && world.points.len() == 2 * count
+        && world.ids.is_ascii()
+        && world.ids.len() == 36 * count
+        && world.countries.len() == 2 * count
+        && world.names.split('\n').count() == count)
+        .then_some(world)
 }
 
 fn save(path: &Path, world: &WorldStations) -> Result<(), String> {
@@ -233,6 +322,10 @@ fn save(path: &Path, world: &WorldStations) -> Result<(), String> {
     write().map_err(|_| "Could not keep the station list".into())
 }
 
+fn due(world: &WorldStations) -> bool {
+    now().saturating_sub(world.fetched_at) >= REFRESH_AFTER
+}
+
 /// The kept list, or a first download. A list older than a week is returned at once and replaced
 /// behind it; when that fails it simply stays.
 pub async fn stations(directory: PathBuf) -> Result<Arc<WorldStations>, String> {
@@ -243,7 +336,7 @@ pub async fn stations(directory: PathBuf) -> Result<Arc<WorldStations>, String> 
         .await
         .map_err(|_| "Could not read the station list".to_string())?;
     if let Some(world) = kept {
-        if now().saturating_sub(world.fetched_at) >= REFRESH_AFTER {
+        if due(&world) {
             tokio::spawn(async move {
                 if let Ok(_one) = ONE_DOWNLOAD.try_lock() {
                     if let Ok(fresh) = download().await {
@@ -274,12 +367,12 @@ mod tests {
         serde_json::json!({
             "stationuuid": uuid, "name": format!("Station {clicks}"), "url_resolved": url,
             "countrycode": "fi", "geo_lat": lat.parse::<f64>().ok(), "geo_long": 24.93712,
-            "clickcount": clicks, "tags": "not kept"
+            "votes": clicks, "tags": "not kept"
         })
     }
 
     #[test]
-    fn only_positions_and_names_are_kept_most_listened_first() {
+    fn only_positions_and_names_are_kept_most_voted_first() {
         let id = |n: u8| format!("96062{n:03}-0601-11e8-ae97-52543be04c81");
         let url = "https://radio.example.com/live";
         let list = Value::Array(vec![
@@ -292,9 +385,9 @@ mod tests {
         ])
         .to_string();
         let world = parse(list.as_bytes(), 7).unwrap();
-        assert_eq!(world.ids, [id(2), id(1)]);
-        assert_eq!(world.names, ["Station 9", "Station 5"]);
-        assert_eq!(world.countries, ["FI", "FI"]);
+        assert_eq!(world.ids, format!("{}{}", id(2), id(1)));
+        assert_eq!(world.names, "Station 9\nStation 5");
+        assert_eq!(world.countries, "FIFI");
         assert_eq!(world.points, [-33500, 24937, 60170, 24937]);
         assert!(parse(&b"[{\"stationuuid\":"[..], 0).is_err());
     }
@@ -304,12 +397,92 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let world = WorldStations {
             fetched_at: now(),
-            ids: vec!["a".into()],
-            names: vec!["A".into()],
-            countries: vec![String::new()],
+            ids: "960e57c5-0601-11e8-ae97-52543be04c81".into(),
+            names: "A".into(),
+            countries: "  ".into(),
             points: vec![1, 2],
         };
         save(&dir.path().join(FILE), &world).unwrap();
         assert_eq!(*stations(dir.path().into()).await.unwrap(), world);
+    }
+
+    #[test]
+    fn a_name_cannot_add_a_line_and_is_cut_short() {
+        let mut list = row(
+            "96062001-0601-11e8-ae97-52543be04c81",
+            1,
+            "60",
+            "https://radio.example.com/live",
+        );
+        list["name"] = format!("  <b>one</b>\r\ntwo\u{2028}{}", "x".repeat(200)).into();
+        list["countrycode"] = "f1".into();
+        let world = parse(Value::Array(vec![list]).to_string().as_bytes(), 0).unwrap();
+        assert!(!world.names.contains('\n'));
+        assert!(world.names.starts_with("<b>one</b> two "));
+        assert_eq!(world.names.chars().count(), MAX_NAME_CHARS);
+        assert_eq!(world.countries, "  ");
+    }
+
+    #[test]
+    fn a_damaged_or_oversized_kept_list_is_not_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let mut world = WorldStations {
+            fetched_at: 1,
+            ids: "960e57c5-0601-11e8-ae97-52543be04c81".into(),
+            names: "A".into(),
+            countries: "FI".into(),
+            points: vec![1, 2],
+        };
+        save(&path, &world).unwrap();
+        assert_eq!(load(&path), Some(world.clone()));
+        world.names = "A\nB".into();
+        save(&path, &world).unwrap();
+        assert_eq!(load(&path), None);
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(MAX_FILE_BYTES + 1)
+            .unwrap();
+        assert_eq!(load(&path), None);
+    }
+
+    #[test]
+    fn a_list_is_due_for_replacement_after_a_week() {
+        let mut world = WorldStations {
+            // Older than a week; the replacement runs behind and its outcome does not matter.
+            fetched_at: 1,
+            ids: "960e57c5-0601-11e8-ae97-52543be04c81".into(),
+            names: "A".into(),
+            countries: "FI".into(),
+            points: vec![1, 2],
+        };
+        assert!(due(&world));
+        world.fetched_at = now();
+        assert!(!due(&world));
+    }
+
+    #[test]
+    fn only_the_directorys_own_servers_are_used() {
+        let listed: Vec<Server> = [
+            "fi1.api.radio-browser.info",
+            "evil.example.com",
+            "x.evil.com/.api.radio-browser.info",
+            "de2.api.radio-browser.info",
+        ]
+        .into_iter()
+        .map(|name| Server { name: name.into() })
+        .collect();
+        let order = server_order(&listed, 1);
+        assert_eq!(
+            &order[..2],
+            [
+                "https://fi1.api.radio-browser.info",
+                "https://de2.api.radio-browser.info"
+            ]
+        );
+        assert!(order
+            .iter()
+            .all(|url| url.ends_with(".api.radio-browser.info")));
+        assert_eq!(server_order(&[], 7), crate::radio::RADIO_BROWSER_SERVERS);
     }
 }
