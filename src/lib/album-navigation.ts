@@ -183,7 +183,7 @@ export function trackAlbumTarget(track: Track): TrackAlbumTarget | null {
     title: track.album?.trim() || track.title, tracks: [],
     credits: [{ name: track.artist, artist: null, role: "", creditedAs: null, joinPhrase: null, sourceUrl: "" }],
     label: track.label, catalogNumber: track.catalogNumber, releaseDate: track.releaseDate,
-    year: Number(track.releaseDate) || null, artworkUrls: [],
+    year: Number(track.releaseDate) || null, artworkUrls: track.artworkUrl ? [track.artworkUrl] : [],
   } };
   const provenance = track.provenance && typeof track.provenance === "object"
     ? track.provenance as Record<string, unknown>

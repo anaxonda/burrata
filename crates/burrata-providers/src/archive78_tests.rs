@@ -169,5 +169,9 @@ fn a_record_side_is_saved_only_from_itself() {
         (PROVIDER, track.id.as_str())
     );
     assert_eq!(own.url, "https://archive.org/details/78_a_gbia1a");
+    assert_eq!(
+        track.artwork_url.as_deref(),
+        Some("https://archive.org/services/img/78_a_gbia1a")
+    );
     assert_ne!(track.provenance["downloadable"], false);
 }
