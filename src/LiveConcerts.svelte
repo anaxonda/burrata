@@ -121,6 +121,25 @@
   }
 
   /** `step` is a page Back returns from. Switching a tab or a filter replaces the page instead. */
+  const resettable = $derived(Boolean(loadedFilter.trim()) || navigation.current.page.kind === "shows" && Boolean(navigation.current.page.year || navigation.current.page.venue));
+  function resetFilters() {
+    loadedFilter = "";
+    const current = navigation.current.page;
+    if (current.kind === "shows" && (current.year || current.venue)) openShows(current.artist, undefined, false);
+  }
+  /** Shows, Venues and Live songs are pages of one artist: the phone chooses them in the type button. */
+  const concertPages = $derived.by(() => {
+    const current = navigation.current.page;
+    if (current.kind === "artists") return undefined;
+    return { title: "Concerts", value: current.kind === "show" ? "shows" : current.kind,
+      items: [{ id: "shows", label: "Shows" }, { id: "venues", label: "Venues" }, { id: "songs", label: "Live songs" }],
+      onPage: (id: string) => {
+        if (id === "shows") openShows(current.artist, undefined, false);
+        else if (id === "venues") openVenues(current.artist, false);
+        else openSongs(current.artist, "", false);
+      } };
+  });
+
   function navigate(next: LivePage, step = true) {
     stop();
     loadedFilter = "";
@@ -329,9 +348,9 @@
 {#snippet sections(artist: LiveArtist)}
   {@const clearVenue = page.kind === "shows" && Boolean(page.venue)}
   <nav class="section-switcher" aria-label="Concert discovery">
-    <button type="button" aria-pressed={page.kind === "shows" || page.kind === "show"} onclick={() => { filtersOpen = false; if (page.kind !== "shows" || clearVenue) openShows(artist, undefined, false); }}>Shows</button>
-    <button type="button" aria-pressed={page.kind === "venues"} onclick={() => { filtersOpen = false; if (page.kind !== "venues") openVenues(artist, false); }}>Venues</button>
-    <button type="button" aria-pressed={page.kind === "songs"} onclick={() => { filtersOpen = false; if (page.kind !== "songs") openSongs(artist, "", false); }}>Live songs</button>
+    <button type="button" aria-pressed={page.kind === "shows" || page.kind === "show"} onclick={() => { if (page.kind !== "shows" || clearVenue) openShows(artist, undefined, false); }}>Shows</button>
+    <button type="button" aria-pressed={page.kind === "venues"} onclick={() => { if (page.kind !== "venues") openVenues(artist, false); }}>Venues</button>
+    <button type="button" aria-pressed={page.kind === "songs"} onclick={() => { if (page.kind !== "songs") openSongs(artist, "", false); }}>Live songs</button>
   </nav>
 {/snippet}
 
@@ -360,16 +379,17 @@
   {#if loaded.total && !loaded.shown}<p class="hint" role="status">No loaded {loaded.noun}s match.</p>{/if}
 {/snippet}
 
+<!-- The window's order: text filter, then filters. -->
 {#snippet choices()}
-  {#if page.kind !== "artists"}{@render sections(page.artist)}{/if}
-  {@render yearFilter()}
   {@render narrowLoaded()}
+  {@render yearFilter()}
 {/snippet}
 
 <section class="concert-view" bind:this={element} aria-labelledby="live-concerts-heading">
   {#if allowed}
     {#if phoneNav}
-      <PhoneSearchHeader {...phoneNav} field={phoneField} filters={page.kind === "artists" && !loaded.total ? undefined : choices} bind:filtersOpen
+      <PhoneSearchHeader {...phoneNav} field={phoneField} pages={concertPages} bind:filtersOpen onReset={resettable ? resetFilters : undefined}
+        filters={loaded.total || page.kind === "shows" && page.years.length && !page.venue ? choices : undefined}
         badge={Number(Boolean(loadedFilter.trim())) + Number(page.kind === "shows" && Boolean(page.year || page.venue))} />
     {/if}
     <header class="page-heading" class:repeats-title={page.kind === "artists" || Boolean(phoneNav)}>

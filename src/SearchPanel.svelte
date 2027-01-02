@@ -4,7 +4,7 @@
   import EmptyState from "./EmptyState.svelte";
   import DiscoveryShortcuts from "./DiscoveryShortcuts.svelte";
   import type { DiscoveryTarget } from "./lib/discovery-shortcuts";
-  import { pushLayer } from "./lib/back-stack";
+  import FilterWindow from "./FilterWindow.svelte";
   import PhoneSearchHeader from "./PhoneSearchHeader.svelte";
   import FilterPanel from "./FilterPanel.svelte";
   import Notice from "./Notice.svelte";
@@ -200,15 +200,10 @@
   let filtersOpen = $state(false);
   let phoneSourceCoverageOpen = $state(false);
   let searchOptionsButton = $state<HTMLButtonElement>();
-  let searchOptionsHeading = $state<HTMLElement>();
   let activeFilterBar = $state<HTMLElement>();
   const searchId = $props.id();
   const searchOptionsId = `${searchId}-options`;
-  async function openSearchOptions() {
-    filtersOpen = true;
-    await tick();
-    if (filtersOpen) searchOptionsHeading?.focus({ preventScroll: true });
-  }
+  function openSearchOptions() { filtersOpen = true; }
   function closeSearchOptions() {
     closeSourcePicker();
     filtersOpen = false;
@@ -216,8 +211,6 @@
   }
   const PREVIEW_ROWS = 5;
   $effect(() => { if (!phone) filtersOpen = false; });
-  // Android Back / swipe-back closes the filters sheet before it leaves the page.
-  $effect(() => { if (!(phone && filtersOpen)) return; return pushLayer(closeSearchOptions); });
   let searchInputElement: HTMLInputElement | null = null;
   let searchHistoryIndex = $state(-1);
   import { groupArtistResults, type ArtistResultInput } from "./lib/artist-result-grouping";
@@ -711,7 +704,7 @@
       describedby: unsupported ? "unsupported-result-kinds" : undefined,
       title: unsupported ? `${item.label} search is not supported by ${selectedSource?.name}` : undefined,
     };
-  }), availableDestinations, "music"));
+  }), availableDestinations));
   const selectedSourceUnsupportedKinds = $derived(searchMode === "online" && sourceChoice !== "all" && !configuredSourceMode(sourceChoice) && selectedSource
     ? visibleKinds.filter(item => item.id === kind && !sourceSupportsKind(selectedSource.id, item.id))
     : []);
@@ -837,6 +830,8 @@
     : selectedSourceNames.length > 1 ? `${selectedSourceNames[0]} + ${selectedSourceNames.length - 1}`
     : selectedSourceNames[0]);
   function portalSourcePicker(node: HTMLDivElement) {
+    // Inside the phone's modal window it stays put: a list moved to the body would be behind it.
+    if (phone) return {};
     const theme = sourceButton && getComputedStyle(sourceButton);
     for (const property of ["--line", "--surface", "--raised", "--base", "--text", "--muted", "--accent", "--accent-ink",
       "--button-min-height", "--button-radius", "--button-fill", "--button-edge", "--button-hover", "--button-down"]) {
@@ -1462,6 +1457,13 @@
     const next = remaining?.[Math.min(Math.max(0, index), remaining.length - 1)];
     (next ?? (phone ? searchOptionsButton : searchInputElement))?.focus({ preventScroll: true });
   }
+  // The window's Reset also covers what has no chip: the result text and a changed sort.
+  const searchResettable = $derived(activeSearchFilters.length > 0 || Boolean(resultFilter.trim())
+    || Boolean(searchSpec.sorts) && (searchView.sort !== defaultState(searchSpec).sort || searchView.dir !== defaultState(searchSpec).dir));
+  async function resetSearchOptions() {
+    if (searchSpec.sorts) { const next = defaultState(searchSpec); setSearchView(next, false); saveState(searchSpec, next); }
+    await resetSearchFilters();
+  }
   async function resetSearchFilters() {
     const restart = activeSearchFilters.some(filter => filter.rerunsSearch);
     searchMode = enabledOnlineSources.length || !sourceEnabled("library") ? "online" : "library";
@@ -1477,7 +1479,8 @@
     saveState(searchSpec, searchView);
     if (restart) refreshAfterFilterRemoval();
     await tick();
-    (filtersOpen ? searchOptionsHeading : phone ? searchOptionsButton : searchInputElement)?.focus({ preventScroll: true });
+    const done = filtersOpen ? document.getElementById(searchOptionsId)?.closest("dialog")?.querySelector<HTMLElement>(".sheet-cancel") : null;
+    (done ?? (phone ? searchOptionsButton : searchInputElement))?.focus({ preventScroll: true });
   }
 
   const searchPages = roundRobinPages();
@@ -2636,7 +2639,7 @@
       {@const bare = phoneStart && kind === baseKind}
       <PhoneSearchHeader field={searchField} party={partyButton} types={phoneTypeChoices} type={kind} onType={selectType} bind:typeButton showType={!bare}
         onFilter={bare && !activeSearchFilters.length ? undefined : openSearchOptions} filterExpanded={filtersOpen} filterControls={filtersOpen ? searchOptionsId : undefined}
-        bind:filterButton={searchOptionsButton} badge={activeSearchFilters.length} alert={sourceFailed} filterLabel="Search options" />
+        bind:filterButton={searchOptionsButton} badge={activeSearchFilters.length} alert={sourceFailed} filterLabel="Filters" />
     {:else}
       {@render searchField()}
       {@render partyButton?.()}
@@ -2672,7 +2675,6 @@
       {/if}
     </div>
   {/if}
-  {#if filtersOpen}<button type="button" class="phone-sheet-scrim" aria-label="Close search options" tabindex="-1" onclick={closeSearchOptions}></button>{/if}
   {#if navigationNotice}<p role="status" class="navigation-notice">{navigationNotice}</p>{/if}
   {#snippet queueAction()}
     {#if !phone && canQueueResults}
@@ -2708,21 +2710,7 @@
   {#snippet unsupportedKindsNote()}
     {selectedSource?.name} does not support {selectedSourceUnsupportedKinds.map(item => item.label.toLowerCase()).join(", ")} result types.{#if selectedSource?.id === "bandcamp" && onOpenBandcampPlaylist} Paste a public Bandcamp playlist link to preview it.{/if}
   {/snippet}
-  {#if !phone || filtersOpen}
-  <div id={searchOptionsId} class="search-toolbar" class:phone-sheet-open={filtersOpen}
-    role={phone && filtersOpen ? "dialog" : "presentation"} aria-label={phone && filtersOpen ? "Search options" : undefined}
-    onkeydown={event => {
-      if (event.key !== "Escape" || !filtersOpen || !phone || event.defaultPrevented) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (sourcePickerOpen) closeSourcePicker(true);
-      else closeSearchOptions();
-    }}>
-  <div class="phone-sheet-head"><strong tabindex="-1" bind:this={searchOptionsHeading}>Search options</strong><button type="button" onclick={closeSearchOptions}>Done</button></div>
-  {#if phone && filtersOpen && activeSearchFilters.length}
-    <button class="search-options-reset" type="button" onclick={resetSearchFilters}>Reset filters</button>
-  {/if}
-  {#if phone}{@render sourceCoverage(true)}{/if}
+  {#snippet sourceControls()}
   <div class="primary-controls-toolbar">
   <div class="scope-controls" role="group" aria-label="Sources">
     <span class="search-control-label" aria-hidden="true">Sources</span>
@@ -2780,9 +2768,28 @@
   {#if searchMode === "online" && !selectedSourceIds.length && enabledOnlineSources.length}
     <p class="scope-hint" role="status">Choose at least one source to search.</p>
   {:else if selectedSourceUnsupportedKinds.length}<p id="unsupported-result-kinds" class="scope-hint" role="note">{@render unsupportedKindsNote()}</p>{/if}
-  {#if phone && submitted}
-    <ListHeader bind:value={resultFilter} ariaLabel="Filter results" listName="results" resultCount={shownTrackCount} totalCount={collectedTrackCount} noun="result" />
-    {#if searchSpec.sorts}<FilterPanel spec={searchSpec} bind:filter={() => searchView, next => { setSearchView(next); saveState(searchSpec, next); }} count={shownTrackCount} noun="result" />{/if}
+  {/snippet}
+  {#if !phone}
+    <div id={searchOptionsId} class="search-toolbar" role="presentation">{@render sourceControls()}</div>
+  {:else if filtersOpen}
+    <FilterWindow onClose={closeSearchOptions} onReset={searchResettable ? () => void resetSearchOptions() : undefined}>
+      <!-- svelte-ignore a11y_no_static_element_interactions -- Escape closes the source list before the window. -->
+      <div id={searchOptionsId} class="search-toolbar"
+        onkeydown={event => {
+          if (event.key !== "Escape" || event.defaultPrevented) return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (sourcePickerOpen) closeSourcePicker(true);
+          else closeSearchOptions();
+        }}>
+        <!-- Order: text filter, sort, filters, then sources and the rest. -->
+        {#if submitted}
+          <ListHeader bind:value={resultFilter} ariaLabel="Filter results" listName="results" resultCount={shownTrackCount} totalCount={collectedTrackCount} noun="result" />
+          {#if searchSpec.sorts}<FilterPanel spec={searchSpec} bind:filter={() => searchView, next => { setSearchView(next); saveState(searchSpec, next); }} count={shownTrackCount} noun="result" />{/if}
+        {/if}
+        {@render sourceCoverage(true)}
+        {@render sourceControls()}
+        {#if submitted}
     {#if searchMoreItems}
       <div class="phone-result-actions" role="group" aria-label="More result actions">
         {#each searchMoreGroups.flatMap(group => group.entries) as entry (entry.id)}<button type="button" disabled={entry.disabled} onclick={() => { closeSearchOptions(); void entry.run(); }}>{entry.label}</button>{/each}
@@ -2790,8 +2797,9 @@
         {#if onQueueTracks}<label><span>Automatically queue newly loaded results</span><input type="checkbox" aria-label="Automatically queue newly loaded search results" checked={autoQueueSearchResults} onchange={event => setAutoQueueSearchResults(event.currentTarget.checked)} /></label>{/if}
       </div>
     {/if}
-  {/if}
-  </div>
+        {/if}
+      </div>
+    </FilterWindow>
   {:else if selectedSourceUnsupportedKinds.length}
     <p id="unsupported-result-kinds" hidden>{@render unsupportedKindsNote()}</p>
   {/if}
@@ -2808,7 +2816,8 @@
     </div>
   {/if}
   {#if onOpenDiscovery && availableDestinations.length && kind === "all" && searchMode === "online" && !filtersOpen && !phoneStart}
-    <DiscoveryShortcuts destinations={availableDestinations} draft={text} idle={!submitted && !text.trim()} onOpen={onOpenDiscovery} />
+    <!-- The type tabs (a phone's start page) already list the places; this only offers one for what was typed. -->
+    <DiscoveryShortcuts destinations={availableDestinations} draft={text} idle={false} onOpen={onOpenDiscovery} />
   {/if}
   {#if !phone && showRecent}
     <section class="landing-recent-searches" aria-label="Recent searches">
@@ -3052,7 +3061,7 @@
   }
   :global(.app-shell.phone) .search-panel { --search-inline-inset:0px; }
   .more-results { align-self:center; min-height:44px; }
-  .phone-type-heading { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 44px; margin: 0; padding: 0; border: 0; background: none; box-shadow: none; color: inherit; font: inherit; }
+  .phone-type-heading { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 44px; margin: -7px 0; padding: 0; border: 0; background: none; box-shadow: none; color: inherit; font: inherit; }
   .source-group > header:has(.phone-type-heading) h3 { flex: 1; }
   /* The 44 px heading is its own spacing: no padding above or below it. */
   :global(.app-shell.phone) .search-panel .source-group:has(> header .phone-type-heading) { padding-top: 0; }

@@ -182,19 +182,20 @@ describe("SearchPanel on a phone", () => {
       searchSource: vi.fn(async () => ({ complete: false, nextCursor: "next", results: [{ id, sourceId: "bandcamp", kind: "track", title: track.title, track }] })),
     });
     await settle();
-    const toolbarIn = () => target.querySelector<HTMLElement>(".search-toolbar");
+    const toolbarIn = () => target.querySelector<HTMLElement>(".filter-window .search-toolbar");
+    const done = () => target.querySelector<HTMLButtonElement>(".phone-sheet .sheet-cancel")!;
     expect(toolbarIn()).toBeNull();
     await search(target, "night");
     const filters = target.querySelector<HTMLButtonElement>(".phone-filters-open")!;
     expect(filters.classList.contains("filters-active")).toBe(false);
     expect(filters.hasAttribute("aria-controls")).toBe(false);
+    filters.focus();
     filters.click();
     await settle();
     const toolbar = toolbarIn()!;
-    expect(toolbar.classList.contains("phone-sheet-open")).toBe(true);
+    expect(toolbar.closest("dialog")?.getAttribute("aria-label")).toBe("Filters");
     expect(toolbar.id).toBe(filters.getAttribute("aria-controls"));
-    expect(document.activeElement).toBe(toolbar.querySelector(".phone-sheet-head strong"));
-    expect(target.querySelector(".phone-sheet-scrim")).not.toBeNull();
+    expect(document.activeElement).toBe(toolbar.closest("dialog"));
     // Sources, source status, sort, filters and the queue choices share this window; types have their own button.
     expect(toolbar.querySelector('[aria-label="Search scope"]')).not.toBeNull();
     expect(toolbar.querySelector('[aria-label="Result type"]')).toBeNull();
@@ -207,9 +208,9 @@ describe("SearchPanel on a phone", () => {
     toolbar.querySelector<HTMLButtonElement>('[aria-label="Merged catalogs"]')!.click();
     await settle();
     expect(filters.classList.contains("filters-active")).toBe(true);
-    expect(filters.getAttribute("aria-label")).toBe("Search options, 1 active filter");
+    expect(filters.getAttribute("aria-label")).toBe("Filters, 1 active filter");
     expect(filters.querySelector(".phone-filters-badge")?.textContent).toBe("1");
-    toolbar.querySelector<HTMLButtonElement>(".phone-sheet-head button")!.click();
+    done().click();
     await settle();
     expect(toolbarIn()).toBeNull();
     expect(document.activeElement).toBe(filters);
@@ -217,7 +218,7 @@ describe("SearchPanel on a phone", () => {
     filters.click();
     await settle();
     expect(toolbarIn()?.querySelector('[aria-label="Merged catalogs"]')?.getAttribute("aria-pressed")).toBe("false");
-    toolbarIn()!.querySelector<HTMLButtonElement>(".phone-sheet-head button")!.click();
+    done().click();
     await settle();
     expect(target.querySelector(".source-results .more-results")?.textContent).toBe("Load more results");
     expect(toolbarIn()).toBeNull();
@@ -242,25 +243,30 @@ describe("SearchPanel on a phone", () => {
 
     text.value = "An unsubmitted title under 4 minutes";
     text.dispatchEvent(new Event("input", { bubbles: true }));
+    options.focus();
     options.click();
     await settle();
-    const sheet = () => target.querySelector<HTMLElement>('[role="dialog"][aria-label="Search options"]');
-    expect(document.activeElement).toBe(sheet()?.querySelector("strong"));
-    document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    const sheet = () => target.querySelector<HTMLElement>('dialog[aria-label="Filters"]');
+    expect(document.activeElement).toBe(sheet());
+    // Escape on the window itself is the dialog's own cancel.
+    sheet()!.dispatchEvent(new Event("cancel", { cancelable: true }));
     await settle();
     expect(document.activeElement).toBe(options);
     expect(sheet()).toBeNull();
 
     options.click();
     await settle();
-    sheet()!.querySelector<HTMLButtonElement>(".search-options-reset")!.click();
+    // One Reset, beside Done, only while something is set.
+    const reset = () => [...sheet()!.querySelectorAll<HTMLButtonElement>(".phone-sheet-footer button")].find(button => button.textContent === "Reset");
+    reset()!.click();
     await settle();
     expect(searchSource).toHaveBeenCalledTimes(2);
     expect(searchSource).toHaveBeenLastCalledWith(expect.objectContaining({ query: "The Submitted Song", sourceIds: ["bandcamp"] }));
     expect(text.value).toBe("An unsubmitted title under 4 minutes");
-    expect(options.getAttribute("aria-label")).toBe("Search options");
+    expect(options.getAttribute("aria-label")).toBe("Filters");
+    expect(reset()).toBeUndefined();
     expect(JSON.parse(storage.get("burrata.discovery.search-scope.v2")!)).toEqual({ mode: "online", sourceId: "all", merged: true });
-    sheet()!.querySelector<HTMLButtonElement>(".phone-sheet-head button")!.click();
+    sheet()!.querySelector<HTMLButtonElement>(".sheet-cancel")!.click();
     text.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
     expect(searchSource).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -280,6 +286,7 @@ describe("SearchPanel on a phone", () => {
     [...target.querySelectorAll<HTMLButtonElement>('[aria-label="Search only in"] button')].find(tile => tile.textContent === "Tracks")!.click();
     await settle();
     const options = target.querySelector<HTMLButtonElement>(".phone-filters-open")!;
+    options.focus();
     options.click();
     await settle();
     const sourceButton = target.querySelector<HTMLButtonElement>(".sources-toggle")!;
@@ -430,7 +437,7 @@ it("fills a track-only results page and keeps expanded source status inside the 
   details.open = true;
   details.dispatchEvent(new Event("toggle"));
   await settle();
-  target.querySelector<HTMLButtonElement>(".phone-sheet-head button")!.click();
+  target.querySelector<HTMLButtonElement>(".phone-sheet .sheet-cancel")!.click();
   await settle();
   expect(target.querySelector(".catalog-coverage")).toBeNull();
   options.click();
@@ -469,7 +476,7 @@ it.each([true, false])("uses provider order when switching from reversed All to 
   await settle();
   expect(titles()).toEqual(["artist3", "artist2", "artist1"]);
   if (phone) {
-    target.querySelector<HTMLButtonElement>(".phone-sheet-head button")!.click();
+    target.querySelector<HTMLButtonElement>(".phone-sheet .sheet-cancel")!.click();
     await chooseType(target, "Artists");
     await sheet();
     expect(sortRow(target, "sourceOrder")).toBeNull();
@@ -530,4 +537,19 @@ it("keeps one row after a search: no type bar and no results bar, and a failed s
   filters.click();
   await settle();
   expect(target.querySelector(".search-toolbar")!.textContent).toContain("Retry SoundCloud");
+});
+
+it("shows a guest only the searches kept in their own browser", async () => {
+  layout.phone = true;
+  const own = { query: "my own search", kind: "tracks", mode: "online", sourceChoice: "all", customSourceIds: [], savedAt: 1 };
+  storage.set(SEARCH_HISTORY_KEY, JSON.stringify({ version: 1, entries: [own] }));
+  const { target } = render({ guest: true });
+  await settle();
+  const recent = () => [...target.querySelectorAll(".phone-recent")].map(button => button.textContent);
+  expect(recent()).toEqual(["my own search"]);
+  await search(target, "second guest search");
+  const stored = JSON.parse(storage.get(SEARCH_HISTORY_KEY)!).entries.map((entry: { query: string }) => entry.query);
+  expect(stored).toEqual(["second guest search", "my own search"]);
+  // Nothing about recent searches is read from or sent to the host.
+  expect(apiCall.mock.calls.filter(([name]) => /history/i.test(String(name)))).toEqual([]);
 });

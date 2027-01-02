@@ -2,6 +2,8 @@
   import type { Snippet } from "svelte";
   export type PhoneSearchType = { id: string; label: string; count?: number; disabled?: boolean; title?: string; describedby?: string };
   /** What App hands a discovery page on a phone: its Back button, the party button and the type choice. */
+  /** The pages a destination is made of (Shows, Venues, Live songs): chosen in the type button, never as filters. */
+  export type PhoneSearchPages = { title: string; items: readonly PhoneSearchType[]; value: string; onPage: (id: string) => void };
   export type PhoneSearchNav = { back?: Snippet; party?: Snippet; types: readonly PhoneSearchType[]; type: string; onType: (id: string) => void };
 </script>
 
@@ -10,14 +12,18 @@
   // (which also names the page) and one filter button.
   import { tick } from "svelte";
   import PhoneSheet from "./PhoneSheet.svelte";
+  import FilterWindow from "./FilterWindow.svelte";
 
-  let { back, party, types, type, onType, field, typeButton = $bindable(), showType = true, filters, onFilter, filterExpanded = false, filterControls, filterButton = $bindable(), badge = 0, alert = false, filterLabel = "Filters", filtersOpen = $bindable(false) }: Partial<PhoneSearchNav> & {
+  let { back, party, types, type, onType, field, typeButton = $bindable(), showType = true, pages, filters, onReset, onFilter, filterExpanded = false, filterControls, filterButton = $bindable(), badge = 0, alert = false, filterLabel = "Filters", filtersOpen = $bindable(false) }: Partial<PhoneSearchNav> & {
     /** The field with its own controls (clear, submit, cancel). */
     field: Snippet;
     typeButton?: HTMLButtonElement;
     showType?: boolean;
-    /** Page choices for the filter window this row opens itself. */
+    pages?: PhoneSearchPages;
+    /** Filters for the window this row opens itself. */
     filters?: Snippet;
+    /** Resets that window; given only while something is set. */
+    onReset?: () => void;
     /** For a page that has its own filter window. */
     onFilter?: () => void;
     filterExpanded?: boolean;
@@ -31,7 +37,14 @@
   } = $props();
 
   let typesOpen = $state(false);
-  const current = $derived(types?.find(item => item.id === type));
+  const current = $derived(pages?.items.find(item => item.id === pages.value) ?? types?.find(item => item.id === type));
+  // With pages of its own, the destination is the group above rather than one of the other types.
+  const others = $derived(pages ? types?.filter(item => item.id !== type) : types);
+  async function choosePage(id: string) {
+    typesOpen = false;
+    await tick();
+    if (id !== pages?.value) pages?.onPage(id);
+  }
   const label = $derived(`${filterLabel}${badge ? `, ${badge} active filter${badge === 1 ? "" : "s"}` : ""}${alert ? ", a source is unavailable" : ""}`);
 
   async function choose(id: string) {
@@ -44,7 +57,7 @@
 <div class="phone-search-row">
   {@render back?.()}
   <div class="phone-search-field">{@render field()}</div>
-  {#if showType && types && types.length > 1}
+  {#if showType && types && (types.length > 1 || pages)}
     <button type="button" class="phone-search-type" aria-haspopup="dialog" aria-expanded={typesOpen} aria-label={`Show: ${current?.label ?? "All"}`}
       bind:this={typeButton} onclick={() => typesOpen = true}><span>{current?.label ?? "All"}</span><span aria-hidden="true">▾</span></button>
   {/if}
@@ -60,8 +73,17 @@
 
 {#if typesOpen && types}
   <PhoneSheet label="Show" title="Show" closeX onClose={() => typesOpen = false}>
+    {#if pages}
+      <h3 class="type-group">{pages.title}</h3>
+      <div class="type-sheet type-pages">
+        {#each pages.items as item (item.id)}
+          <button type="button" class="sheet-row" aria-pressed={item.id === pages.value} onclick={() => void choosePage(item.id)}><span>{item.label}</span></button>
+        {/each}
+      </div>
+      <hr />
+    {/if}
     <div class="type-sheet">
-      {#each types as item (item.id)}
+      {#each others ?? [] as item (item.id)}
         <button type="button" class="sheet-row" aria-pressed={item.id === type} disabled={item.disabled} title={item.title} aria-describedby={item.describedby} onclick={() => void choose(item.id)}>
           <span>{item.label}</span>{#if item.count !== undefined}<small>{item.count}</small>{/if}
         </button>
@@ -70,15 +92,15 @@
   </PhoneSheet>
 {/if}
 {#if filtersOpen && filters}
-  <PhoneSheet label="Filters" title="Filters" closeX closeLabel="Done" onClose={() => filtersOpen = false}>
-    <div class="phone-search-filters">{@render filters()}</div>
-  </PhoneSheet>
+  <FilterWindow {onReset} onClose={() => filtersOpen = false}>{@render filters()}</FilterWindow>
 {/if}
 
 <style>
   .phone-search-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
   .phone-search-field { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 4px; }
   .phone-search-row > button { flex: none; min-height: 44px; margin: 0; }
+  /* Back and page actions come from the shell: centre their glyphs on the row like the buttons here. */
+  .phone-search-row > :global(button) { display: inline-flex; align-items: center; justify-content: center; line-height: 1; }
   .phone-search-type { display: flex; align-items: center; gap: 4px; max-width: 8.5rem; padding: 0 8px; font-weight: 600; color: var(--accent); }
   .phone-search-type span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .phone-filters-open { position: relative; width: 44px; display: inline-grid; place-items: center; padding: 0; background: transparent; border: 0; box-shadow: none; }
@@ -89,6 +111,6 @@
   .type-sheet button.sheet-row { justify-content: space-between; padding-inline: 10px; font-weight: 600; }
   .type-sheet button[aria-pressed="true"] { background: var(--raised); color: var(--accent); }
   .type-sheet small { color: var(--muted); font-weight: 400; }
-  .phone-search-filters { display: grid; gap: 10px; min-width: 0; padding-block-start: 4px; }
-  .phone-search-filters :global(.section-switcher button) { width: auto; flex: 1 0 auto; }
+  .type-group { margin: 0; padding-inline: 10px; color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  hr { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--line); }
 </style>

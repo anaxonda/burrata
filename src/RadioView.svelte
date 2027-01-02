@@ -980,6 +980,8 @@
 <style>
   /* The type button names the page on a phone. */
   .radio-row-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  /* The directory page has no top padding of its own; the top row needs it like on the other pages. */
+  .radio-page.directory > :global(.phone-search-row) { margin-block-start: 8px; }
   .radio-heart { float: right; }
   .station-place-link { min-height: 44px; max-width: 100%; text-align: start; white-space: normal; }
   .radio-directory-options { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }

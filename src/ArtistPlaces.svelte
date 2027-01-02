@@ -17,7 +17,9 @@
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import PageError from "./PageError.svelte";
   import ListHeader from "./ListHeader.svelte";
+  import FilterPanel from "./FilterPanel.svelte";
   import { matchesListFilter } from "./lib/list-filter";
+  import { defaultState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
   import Tabs from "./Tabs.svelte";
   import RegionalSongChart from "./RegionalSongChart.svelte";
   import SortMenu from "./SortMenu.svelte";
@@ -72,6 +74,17 @@
   // Narrows what is loaded; it never asks the catalogs again.
   let loadedFilter = $state("");
   const shownRows = $derived(rows.filter(row => matchesListFilter(loadedFilter, row.item.name, ...(row.item.genres ?? []))));
+  const activeFilters = $derived([loadedFilter.trim(), browser.source !== "all", browser.relationship !== "any", Boolean(browser.genre), browser.sort === "popular"].filter(Boolean).length);
+  function resetFilters() {
+    loadedFilter = "";
+    browser = { ...browser, source: "all", sort: "name" };
+    applyFilters({ genre: "", genreDraft: "", relationship: "any" });
+  }
+  const GENRES = ["Folk", "Rock", "Pop", "Jazz", "Electronic", "Hip hop", "Metal", "Classical"];
+  const chosenGenre = $derived(GENRES.find(name => name.toLowerCase() === browser.genre.toLowerCase()) ?? browser.genre);
+  const genreSpec: ListFilterSpec = $derived({ id: "artist-places", extras: [{ id: "genre", label: "Genre", section: "type", none: "", chips: true,
+    choices: [{ id: "", label: "Any" }, ...GENRES.map(name => ({ id: name, label: name })), ...(chosenGenre && !GENRES.includes(chosenGenre) ? [{ id: chosenGenre, label: chosenGenre }] : [])] }] });
+  const genreView: ListFilterState = $derived({ ...defaultState(genreSpec), extras: { genre: chosenGenre } });
   const morePlaces = $derived(browser.places.some(place => Boolean(place.catalog.nextOffset) || Boolean(place.library.nextOffset)));
   const hasCatalog = $derived(browser.source === "all");
   const sortAvailable = $derived((!progress || progress.kind === "popularity") && browser.places.some(place => place.catalog.items.length));
@@ -321,7 +334,7 @@
 {/snippet}
 
 {#snippet modeTabs()}
-  <Tabs label="By place mode" value={activeMode} onchange={mode => { filtersOpen = false; chooseMode(mode); }}
+  <Tabs label="By place mode" value={activeMode} onchange={chooseMode}
     items={[{ id: "artists", label: "Artists" }, { id: "charts", label: "Chart songs" }]} />
 {/snippet}
 
@@ -371,8 +384,31 @@
   {/if}
 {/snippet}
 
+{#snippet placeSort()}
+  {#if hasCatalog && allowPopularity}
+    <SortMenu label="Sort artists" showOrder field={browser.sort} dir="asc" defaultField="name"
+      options={[{ id: "name", label: "A–Z", fixed: true, group: "Order" }, { id: "popular", label: "Popular", fixed: true, group: "Order" }]}
+      disabled={!sortAvailable}
+      onchange={order => { if (order === "name" || order === "popular") chooseSort(order); }} />
+  {/if}
+{/snippet}
+
+<!-- The genre choice of the shared filter panel: chips, with a field for any other genre. -->
+{#snippet genreChoice()}
+  <div class="genre">
+    <FilterPanel spec={genreSpec} noDefaults bind:filter={() => genreView, next => chooseGenre(next.extras.genre ?? "")} />
+    <form aria-label="Filter artists by genre" onsubmit={event => { event.preventDefault(); if (validGenre) chooseGenre(trimmedGenre); }}>
+      <input type="search" class="genre-other" maxlength={PLACE_GENRE_LIMIT * 2} value={browser.genreDraft} placeholder="Another genre" aria-label="Genre tag" enterkeyhint="search"
+        oninput={event => browser = { ...browser, genreDraft: Array.from(event.currentTarget.value).slice(0, PLACE_GENRE_LIMIT).join("") }} />
+      <button type="submit" class="sr-only" disabled={!validGenre || trimmedGenre.toLowerCase() === browser.genre.toLowerCase()}>Apply genre</button>
+    </form>
+  </div>
+{/snippet}
+
+<!-- Order: sort, filters, then the source. -->
 {#snippet placeFilters()}
   <div class="controls">
+    {@render placeSort()}
     <label>Place relationship
       <select value={browser.relationship} onchange={event => applyFilters({ relationship: event.currentTarget.value as PlaceRelationship })}>
         <option value="any">Any relationship</option>
@@ -380,26 +416,8 @@
         <option value="associated">Main association</option>
       </select>
     </label>
+    {@render genreChoice()}
     {@render artistSource()}
-    {#if hasCatalog && allowPopularity}
-      <SortMenu label="Sort artists" showOrder field={browser.sort} dir="asc" defaultField="name"
-        options={[{ id: "name", label: "A–Z", fixed: true, group: "Order" }, { id: "popular", label: "Popular", fixed: true, group: "Order" }]}
-        disabled={!sortAvailable}
-        onchange={order => { if (order === "name" || order === "popular") chooseSort(order); }} />
-    {/if}
-    <form class="genre" aria-label="Filter artists by genre" onsubmit={event => { event.preventDefault(); if (validGenre) chooseGenre(trimmedGenre); }}>
-      <label class="place-query">Genre tag
-        <input type="search" maxlength={PLACE_GENRE_LIMIT * 2} value={browser.genreDraft} placeholder="Enter a genre"
-          oninput={event => browser = { ...browser, genreDraft: Array.from(event.currentTarget.value).slice(0, PLACE_GENRE_LIMIT).join("") }} />
-      </label>
-      <button type="submit" aria-label="Apply genre" disabled={!validGenre || trimmedGenre.toLowerCase() === browser.genre.toLowerCase()}>Apply</button>
-      {#if browser.genre.toLowerCase() !== "folk"}
-        <button type="button" onclick={() => chooseGenre("Folk")}>Folk</button>
-      {/if}
-      {#if browser.genre}
-        <button type="button" aria-label="Clear genre" onclick={() => chooseGenre("")}>Clear</button>
-      {/if}
-    </form>
   </div>
 {/snippet}
 
@@ -426,7 +444,6 @@
 {/snippet}
 
 {#snippet phoneChoices()}
-  {#if allowChart}{@render modeTabs()}{/if}
   {#if activeMode === "artists"}
     {#if browser.places.length}{@render narrowLoaded()}{@render placeFilters()}{@render coverage()}{:else}{@render draftControls()}{/if}
   {/if}
@@ -435,9 +452,10 @@
 <section class="places" aria-label={activeMode === "charts" ? "Chart songs by place" : "Artists by place"} bind:this={section}>
   <div class="content">
     {#if phoneNav}
-      <PhoneSearchHeader {...phoneNav} field={phoneField} bind:filtersOpen
-        filters={allowChart || activeMode === "artists" && (allowLibrary || browser.places.length || browser.genre) ? phoneChoices : undefined}
-        badge={activeMode === "artists" ? [loadedFilter.trim(), browser.source !== "all", browser.relationship !== "any", Boolean(browser.genre), browser.sort === "popular"].filter(Boolean).length : 0} />
+      <PhoneSearchHeader {...phoneNav} field={phoneField} bind:filtersOpen onReset={activeMode === "artists" && activeFilters ? resetFilters : undefined}
+        pages={allowChart ? { title: "By place", value: activeMode, items: [{ id: "artists", label: "Artists" }, { id: "charts", label: "Chart songs" }], onPage: chooseMode } : undefined}
+        filters={activeMode === "artists" && (allowLibrary || browser.places.length || browser.genre) ? phoneChoices : undefined}
+        badge={activeMode === "artists" ? activeFilters : 0} />
     {/if}
     <div class="heading"><h1 tabindex="-1" bind:this={heading}>{activeMode === "charts" ? "Chart songs by place" : "Artists by place"}</h1></div>
     {#if allowChart && !phoneNav}{@render modeTabs()}{/if}
@@ -574,6 +592,10 @@
   </div>
 </section>
 <style>
+  .genre { display: grid; gap: 6px; min-width: 0; flex: 1 1 100%; }
+  /* One extra in the shared panel: its section heading and footer have nothing to add. */
+  .genre :global(:is(h3, .fp-footer)) { display: none; }
+  .genre-other { width: 100%; max-width: 20rem; min-height: 40px; box-sizing: border-box; }
   .loaded-only { margin: 0; color: var(--muted); font-size: 12px; }
   form.phone-field { display: flex; flex: 1; flex-wrap: nowrap; min-width: 0; margin: 0; }
   .phone-field .place-query { flex: 1; width: 100%; }
