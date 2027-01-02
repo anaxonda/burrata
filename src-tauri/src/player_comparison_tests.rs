@@ -95,30 +95,97 @@ fn seed(daemon: &RunningDaemon, root: &Path) {
     std::fs::create_dir_all(&music).unwrap();
     let mut settings = store.settings().unwrap();
     settings.music_directory = music.to_string_lossy().into_owned();
+    // Only the player watches the playlist folders here: with copies on, it would add
+    // playlists of its own while the two sides are being compared.
+    settings.playlist_mirroring_enabled = false;
     store.save_settings(&settings).unwrap();
+    let playlist = music.join("made-up.m3u8");
+    std::fs::write(&playlist, "#EXTM3U\none.wav\ntwo.wav\n").unwrap();
+    // A fixed time: both copies of the library must report the same one.
+    std::fs::File::options()
+        .write(true)
+        .open(&playlist)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000))
+        .unwrap();
+    std::fs::write(music.join("import.wav"), silent_wav()).unwrap();
     for (id, title) in [("one", "First Song"), ("two", "Second Song")] {
         let path = music.join(format!("{id}.wav"));
         std::fs::write(&path, b"made up").unwrap();
         store
             .save_track(&Track {
-                id: format!("local:{id}"),
-                provider: "local".into(),
-                provider_id: id.into(),
-                source_url: format!("https://example.test/{id}"),
-                artist: "Made Up Artist".into(),
-                title: title.into(),
-                duration_seconds: Some(4.0),
                 local_path: Some(path.to_string_lossy().into_owned()),
-                local_availability: "available".into(),
-                ..Default::default()
+                ..made_up(id, title)
             })
             .unwrap();
     }
 }
 
+/// A local track as a caller sends it. Its details count as just fetched, so nothing is looked up.
+fn made_up(id: &str, title: &str) -> Track {
+    Track {
+        id: format!("local:{id}"),
+        provider: "local".into(),
+        provider_id: id.into(),
+        source_url: format!("https://example.test/{id}"),
+        artist: "Made Up Artist".into(),
+        title: title.into(),
+        duration_seconds: Some(4.0),
+        local_availability: "available".into(),
+        date_added: Some(json!("2020-01-01T00:00:00+00:00")),
+        provenance: json!({"detailsFetchedAt": chrono::Utc::now().to_rfc3339()}),
+        ..Default::default()
+    }
+}
+
+/// A tenth of a second of silence.
+fn silent_wav() -> Vec<u8> {
+    let data = 1600_u32;
+    let mut bytes = b"RIFF".to_vec();
+    bytes.extend((36 + data).to_le_bytes());
+    bytes.extend(b"WAVEfmt ");
+    bytes.extend(16_u32.to_le_bytes());
+    for field in [1_u16, 1] {
+        bytes.extend(field.to_le_bytes());
+    }
+    bytes.extend(8000_u32.to_le_bytes());
+    bytes.extend(16000_u32.to_le_bytes());
+    for field in [2_u16, 16] {
+        bytes.extend(field.to_le_bytes());
+    }
+    bytes.extend(b"data");
+    bytes.extend(data.to_le_bytes());
+    bytes.resize(bytes.len() + data as usize, 0);
+    bytes
+}
+
+/// `$LIB` in a case's arguments names a file of the side that is asked.
+fn in_profile(value: &Value, root: &Path) -> Value {
+    match value {
+        Value::Object(object) => object
+            .iter()
+            .map(|(key, child)| (key.clone(), in_profile(child, root)))
+            .collect::<serde_json::Map<_, _>>()
+            .into(),
+        Value::Array(items) => items.iter().map(|child| in_profile(child, root)).collect(),
+        Value::String(text) => match text.strip_prefix("$LIB/") {
+            Some(rest) => root.join(rest).to_string_lossy().into_owned().into(),
+            None => value.clone(),
+        },
+        _ => value.clone(),
+    }
+}
+
 /// `$LIB` for the profile's own folder, times and build facts dropped, generated ids numbered by
-/// first appearance. Everything else, including which keys exist, must match.
-fn normalise(value: &mut Value, root: &str, ids: &mut Vec<String>) {
+/// first appearance. A track added while the test ran (an import) was added at another moment on
+/// each side: its `dateAdded` must be a time since `started`. Everything else, including which
+/// keys exist, must match.
+fn normalise(
+    value: &mut Value,
+    root: &str,
+    ids: &mut Vec<String>,
+    started: chrono::DateTime<chrono::Utc>,
+) {
     match value {
         Value::Object(object) => {
             object.retain(|key, _| {
@@ -135,13 +202,22 @@ fn normalise(value: &mut Value, root: &str, ids: &mut Vec<String>) {
                             | "buildId"
                     ))
             });
+            if let Some(added) = object.get_mut("dateAdded") {
+                if added
+                    .as_str()
+                    .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+                    .is_some_and(|time| time >= started)
+                {
+                    *added = json!("$DURING_THE_TEST");
+                }
+            }
             for child in object.values_mut() {
-                normalise(child, root, ids);
+                normalise(child, root, ids, started);
             }
         }
         Value::Array(items) => {
             for child in items {
-                normalise(child, root, ids);
+                normalise(child, root, ids, started);
             }
         }
         Value::String(text) => {
@@ -160,6 +236,7 @@ fn normalise(value: &mut Value, root: &str, ids: &mut Vec<String>) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_window_gets_the_answers_the_app_gets() {
+    let started = chrono::Utc::now();
     let dir = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(dir.path()).unwrap();
     let (app_root, player_root) = (root.join("app"), root.join("player"));
@@ -201,7 +278,12 @@ async fn the_window_gets_the_answers_the_app_gets() {
 
     // Nine reads and writes in order, then the write that is checked for its event. A write is
     // followed by the read that shows its effect.
-    let cases: [(&str, Value); 10] = [
+    // An imported file's track is named by the hash of its bytes.
+    let imported_id = format!(
+        "local:{:x}",
+        <sha2::Sha256 as sha2::Digest>::digest(silent_wav())
+    );
+    let cases = [
         ("count_assets", json!({})),
         ("list_assets", json!({})),
         ("get_settings", json!({})),
@@ -209,26 +291,46 @@ async fn the_window_gets_the_answers_the_app_gets() {
             "ui_list_tracks_page",
             json!({"view": "library", "limit": 50, "offset": 0}),
         ),
-        ("get_track_details", json!({"trackId": "local:one"})),
+        ("get_track_details", json!({"track": made_up("one", "One")})),
         ("list_favorite_track_ids", json!({})),
         ("list_radio_stations", json!({})),
         ("create_collection", json!({"name": "Made Up List"})),
         ("list_collections", json!({})),
         (
             "set_favorite",
-            json!({"trackId": "local:two", "value": true}),
+            json!({"track": made_up("two", "Two"), "value": true}),
         ),
+        // Window-only tools, group A.
+        ("list_jobs", json!({})),
+        ("get_diagnostics", json!({})),
+        ("scan_local_playlists", json!({})),
+        (
+            "list_assets_for_paths",
+            json!({"paths": ["$LIB/music/one.wav"]}),
+        ),
+        (
+            "get_analysis_status_for_assets",
+            json!({"assetIds": ["made-up-asset"]}),
+        ),
+        (
+            "import_local_file",
+            json!({"path": "$LIB/music/import.wav"}),
+        ),
+        ("get_tracks", json!({"ids": [imported_id]})),
     ];
     let mut differences = Vec::new();
     for (tool, arguments) in cases {
-        let mut app_answer =
-            burrata_service::handlers::call(&app.service_ctx_local(), tool, arguments.clone())
-                .await
-                .unwrap_or_else(|error| json!({"error": error.code.as_str()}));
+        let mut app_answer = burrata_service::handlers::call(
+            &app.service_ctx_local(),
+            tool,
+            in_profile(&arguments, &app_root),
+        )
+        .await
+        .unwrap_or_else(|error| json!({"error": error.code.as_str()}));
         let reply: Value = http
             .post(format!("{url}/v1/window/call"))
             .bearer_auth(&token)
-            .json(&json!({"name": tool, "arguments": arguments}))
+            .json(&json!({"name": tool, "arguments": in_profile(&arguments, &player_root)}))
             .send()
             .await
             .unwrap()
@@ -241,11 +343,13 @@ async fn the_window_gets_the_answers_the_app_gets() {
             &mut app_answer,
             &app_root.to_string_lossy(),
             &mut Vec::new(),
+            started,
         );
         normalise(
             &mut player_answer,
             &player_root.to_string_lossy(),
             &mut Vec::new(),
+            started,
         );
         if app_answer != player_answer {
             differences.push(format!(
@@ -254,6 +358,37 @@ async fn the_window_gets_the_answers_the_app_gets() {
         }
     }
     assert!(differences.is_empty(), "{}", differences.join("\n"));
+
+    // The assistant switches: the app's own answer and the player's, before and after a change.
+    for change in [None, Some((false, true, true))] {
+        let (tool, arguments) = match change {
+            None => ("get_automation_status", json!({})),
+            Some((control, manage, ui_control)) => {
+                app.set_permission_values(control, manage, Some(ui_control))
+                    .unwrap();
+                (
+                    "set_automation_permissions",
+                    json!({"control":control,"manage":manage,"uiControl":ui_control}),
+                )
+            }
+        };
+        let reply: Value = http
+            .post(format!("{url}/v1/window/call"))
+            .bearer_auth(&token)
+            .json(&json!({"name": tool, "arguments": arguments}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reply["isError"], false, "{tool}: {reply}");
+        assert_eq!(
+            reply["structuredContent"]["result"]["permissions"],
+            app.status()["permissions"],
+            "{tool}"
+        );
+    }
 
     // Events of the writes: the same names on both sides.
     let mut app_names = BTreeSet::new();

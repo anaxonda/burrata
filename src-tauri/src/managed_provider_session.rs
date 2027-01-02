@@ -10,6 +10,10 @@ mod native_credential_read;
 mod provider_key_migration;
 #[path = "verification_creation_intent.rs"]
 mod verification_creation_intent;
+/// The thin window's sign-in: the same login windows, the session handed to the player.
+#[cfg(not(target_os = "android"))]
+#[path = "player_window/sign_in.rs"]
+pub(crate) mod window_sign_in;
 use crate::{
     browser_bridge::{BrowserBridge, ProviderTransport},
     tools,
@@ -181,6 +185,133 @@ pub struct ManagedProviderSession {
     keeper: Option<Arc<SessionKeeper>>,
 }
 
+/// The label, address and profile folder of a provider's sign-in window.
+fn login_window(provider: &str) -> Result<(&'static str, &'static str, &'static str), String> {
+    match provider {
+        "spotify" => Ok((
+            NATIVE_LOGIN_LABEL,
+            NATIVE_LOGIN_URL,
+            "native-profile-spotify",
+        )),
+        "youtube" => Ok((
+            NATIVE_YOUTUBE_LOGIN_LABEL,
+            NATIVE_YOUTUBE_LOGIN_URL,
+            "native-profile-youtube",
+        )),
+        _ => Err("Choose Spotify or YouTube for the isolated sign-in".into()),
+    }
+}
+
+fn open_login_window(
+    app: &AppHandle,
+    data_dir: &std::path::Path,
+    provider: &str,
+) -> Result<WebviewWindow, String> {
+    let (label, login_url, profile) = login_window(provider)?;
+    let data_directory = data_dir.join(format!("managed-provider-session/{profile}"));
+    secure_create_dir(&data_directory)?;
+    let login_url = url::Url::parse(login_url).map_err(|_| "Provider sign-in URL is invalid")?;
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(login_url))
+        .title(if provider == "spotify" {
+            "Sign in to Spotify — Burrata"
+        } else {
+            "Sign in to YouTube — Burrata"
+        })
+        .inner_size(980.0, 760.0);
+    // On Linux, WebKitGTK's incognito mode ignores its WebContext. Keep each provider
+    // non-incognito inside its own app-owned 0700 data directory so pre-confirmation
+    // sign-in survives restarts without sharing provider cookies.
+    #[cfg(target_os = "linux")]
+    let builder = builder.incognito(false);
+    #[cfg(not(target_os = "linux"))]
+    let builder = builder.incognito(true);
+    builder
+        .data_directory(data_directory)
+        .build()
+        .map_err(|_| "Could not open the isolated provider sign-in window".to_owned())
+}
+
+/// A one-time code for the extension to send its YouTube session to this bridge.
+fn new_handoff_pairing(
+    base_url: &str,
+) -> Result<(YoutubeHandoffPairing, YoutubeHandoffPairingCode), String> {
+    let bridge_url =
+        url::Url::parse(base_url).map_err(|_| "The app loopback endpoint is unavailable")?;
+    if bridge_url.scheme() != "http"
+        || bridge_url.host_str() != Some("127.0.0.1")
+        || bridge_url.path() != "/"
+        || bridge_url.query().is_some()
+        || bridge_url.fragment().is_some()
+        || !bridge_url.username().is_empty()
+        || bridge_url.password().is_some()
+    {
+        return Err("The app loopback endpoint is unavailable".into());
+    }
+    let port = bridge_url
+        .port()
+        .ok_or("The app loopback endpoint is unavailable")?;
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let code = format!("{port}-{nonce}");
+    let nonce_hash: [u8; 32] = Sha256::digest(nonce.as_bytes()).into();
+    Ok((
+        YoutubeHandoffPairing {
+            port,
+            nonce_hash,
+            expires_at: Instant::now() + Duration::from_secs(120),
+        },
+        YoutubeHandoffPairingCode {
+            code,
+            expires_at: (chrono::Utc::now() + chrono::Duration::seconds(120)).to_rfc3339(),
+        },
+    ))
+}
+
+/// Use up the pairing if `pairing_code` is the one it was made for.
+fn take_handoff_pairing(
+    pairing: &Mutex<Option<YoutubeHandoffPairing>>,
+    pairing_code: &str,
+) -> Result<(), String> {
+    let (port_text, nonce) = pairing_code
+        .split_once('-')
+        .ok_or("YouTube session pairing code is invalid")?;
+    if port_text.is_empty()
+        || port_text.len() > 5
+        || !port_text.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Err("YouTube session pairing code is invalid".into());
+    }
+    let port = port_text
+        .parse::<u16>()
+        .ok()
+        .filter(|port| *port != 0)
+        .ok_or("YouTube session pairing code is invalid")?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("YouTube session pairing code is invalid".into());
+    }
+    let supplied_hash: [u8; 32] = Sha256::digest(nonce.as_bytes()).into();
+    let mut pairing = pairing
+        .lock()
+        .map_err(|_| "YouTube session pairing is unavailable")?;
+    let expected = pairing
+        .as_ref()
+        .ok_or("Create a new YouTube pairing code in Burrata first")?;
+    if Instant::now() >= expected.expires_at {
+        *pairing = None;
+        return Err("YouTube pairing code expired; create a new code in Burrata".into());
+    }
+    let diff = expected
+        .nonce_hash
+        .iter()
+        .zip(supplied_hash.iter())
+        .fold(0_u8, |diff, (left, right)| diff | (left ^ right));
+    if expected.port != port || diff != 0 {
+        return Err("YouTube pairing code does not match this Burrata instance".into());
+    }
+    // A matching code authorizes exactly one attempt, even if provider identity fails.
+    *pairing = None;
+    Ok(())
+}
+
 impl ManagedProviderSession {
     fn native_transport_enabled(&self) -> bool {
         self.native_enabled.load(Ordering::SeqCst)
@@ -205,19 +336,7 @@ impl ManagedProviderSession {
     }
 
     fn start_native_login(&self, provider: &str) -> Result<ManagedProviderSessionStatus, String> {
-        let (label, login_url, profile) = match provider {
-            "spotify" => (
-                NATIVE_LOGIN_LABEL,
-                NATIVE_LOGIN_URL,
-                "native-profile-spotify",
-            ),
-            "youtube" => (
-                NATIVE_YOUTUBE_LOGIN_LABEL,
-                NATIVE_YOUTUBE_LOGIN_URL,
-                "native-profile-youtube",
-            ),
-            _ => return Err("Choose Spotify or YouTube for the isolated sign-in".into()),
-        };
+        let label = login_window(provider)?.0;
         let _control = self
             .native_control
             .lock()
@@ -248,34 +367,9 @@ impl ManagedProviderSession {
                 *pending = None;
             }
         }
-        let data_directory = self
-            .data_dir
-            .join(format!("managed-provider-session/{profile}"));
-        secure_create_dir(&data_directory)?;
-        let login_url =
-            url::Url::parse(login_url).map_err(|_| "Provider sign-in URL is invalid")?;
-        let window = if let Some(window) = existing_window {
-            window
-        } else {
-            let builder =
-                WebviewWindowBuilder::new(&self.app, label, WebviewUrl::External(login_url))
-                    .title(if provider == "spotify" {
-                        "Sign in to Spotify — Burrata"
-                    } else {
-                        "Sign in to YouTube — Burrata"
-                    })
-                    .inner_size(980.0, 760.0);
-            // On Linux, WebKitGTK's incognito mode ignores its WebContext. Keep each provider
-            // non-incognito inside its own app-owned 0700 data directory so pre-confirmation
-            // sign-in survives restarts without sharing provider cookies.
-            #[cfg(target_os = "linux")]
-            let builder = builder.incognito(false);
-            #[cfg(not(target_os = "linux"))]
-            let builder = builder.incognito(true);
-            builder
-                .data_directory(data_directory)
-                .build()
-                .map_err(|_| "Could not open the isolated provider sign-in window".to_owned())?
+        let window = match existing_window {
+            Some(window) => window,
+            None => open_login_window(&self.app, &self.data_dir, provider)?,
         };
         Self::show_login_window(&window)?;
         self.persist_native_transport_opt_in()?;
@@ -549,36 +643,12 @@ impl ManagedProviderSession {
         if !native_runtime_open(&self.native_shutdown) {
             return Err("Managed provider session is shutting down".into());
         }
-        let bridge_url = url::Url::parse(&self.bridge.base_url())
-            .map_err(|_| "The app loopback endpoint is unavailable")?;
-        if bridge_url.scheme() != "http"
-            || bridge_url.host_str() != Some("127.0.0.1")
-            || bridge_url.path() != "/"
-            || bridge_url.query().is_some()
-            || bridge_url.fragment().is_some()
-            || !bridge_url.username().is_empty()
-            || bridge_url.password().is_some()
-        {
-            return Err("The app loopback endpoint is unavailable".into());
-        }
-        let port = bridge_url
-            .port()
-            .ok_or("The app loopback endpoint is unavailable")?;
-        let nonce = uuid::Uuid::new_v4().simple().to_string();
-        let code = format!("{port}-{nonce}");
-        let nonce_hash: [u8; 32] = Sha256::digest(nonce.as_bytes()).into();
+        let (pairing, code) = new_handoff_pairing(&self.bridge.base_url())?;
         *self
             .youtube_handoff_pairing
             .lock()
-            .map_err(|_| "YouTube session pairing is unavailable")? = Some(YoutubeHandoffPairing {
-            port,
-            nonce_hash,
-            expires_at: Instant::now() + Duration::from_secs(120),
-        });
-        Ok(YoutubeHandoffPairingCode {
-            code,
-            expires_at: (chrono::Utc::now() + chrono::Duration::seconds(120)).to_rfc3339(),
-        })
+            .map_err(|_| "YouTube session pairing is unavailable")? = Some(pairing);
+        Ok(code)
     }
 
     /// The confirmed YouTube session as one sealed-sync item: the stored session JSON and the
@@ -692,24 +762,6 @@ impl ManagedProviderSession {
         if !self.native_transport_enabled() {
             return Err("Native YouTube session handoff is unavailable in this build".into());
         }
-        let (port_text, nonce) = pairing_code
-            .split_once('-')
-            .ok_or("YouTube session pairing code is invalid")?;
-        if port_text.is_empty()
-            || port_text.len() > 5
-            || !port_text.bytes().all(|byte| byte.is_ascii_digit())
-        {
-            return Err("YouTube session pairing code is invalid".into());
-        }
-        let port = port_text
-            .parse::<u16>()
-            .ok()
-            .filter(|port| *port != 0)
-            .ok_or("YouTube session pairing code is invalid")?;
-        if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err("YouTube session pairing code is invalid".into());
-        }
-        let supplied_hash: [u8; 32] = Sha256::digest(nonce.as_bytes()).into();
         let generation;
         {
             let _control = self
@@ -720,27 +772,7 @@ impl ManagedProviderSession {
                 return Err("Managed provider session is shutting down".into());
             }
             generation = self.native_generation.load(Ordering::SeqCst);
-            let mut pairing = self
-                .youtube_handoff_pairing
-                .lock()
-                .map_err(|_| "YouTube session pairing is unavailable")?;
-            let expected = pairing
-                .as_ref()
-                .ok_or("Create a new YouTube pairing code in Burrata first")?;
-            if Instant::now() >= expected.expires_at {
-                *pairing = None;
-                return Err("YouTube pairing code expired; create a new code in Burrata".into());
-            }
-            let diff = expected
-                .nonce_hash
-                .iter()
-                .zip(supplied_hash.iter())
-                .fold(0_u8, |diff, (left, right)| diff | (left ^ right));
-            if expected.port != port || diff != 0 {
-                return Err("YouTube pairing code does not match this Burrata instance".into());
-            }
-            // A matching code authorizes exactly one attempt, even if provider identity fails.
-            *pairing = None;
+            take_handoff_pairing(&self.youtube_handoff_pairing, pairing_code)?;
         }
         let mut session: YoutubeSession = serde_json::from_value(value)
             .map_err(|_| "YouTube session handoff is malformed".to_owned())?;
@@ -1629,8 +1661,11 @@ impl ManagedProviderSession {
             }
         }
         #[cfg(target_os = "linux")]
-        let page_context =
-            Some(native_youtube_page_context(&window, &self.native_generation, generation).await?);
+        let page_context = Some(
+            native_youtube_page_context(&window, &self.native_generation, generation)
+                .await?
+                .1,
+        );
         #[cfg(not(target_os = "linux"))]
         let page_context: Option<YoutubePageContext> = None;
         let cookie = native_youtube_cookie(window).await?;
@@ -2193,7 +2228,7 @@ async fn native_youtube_page_context(
     window: &WebviewWindow,
     generation: &AtomicU64,
     expected_generation: u64,
-) -> Result<YoutubePageContext, String> {
+) -> Result<(String, YoutubePageContext), String> {
     if generation.load(Ordering::SeqCst) != expected_generation {
         return Err("YouTube account confirmation was cancelled".into());
     }
@@ -2246,7 +2281,7 @@ async fn native_youtube_page_context(
     if generation.load(Ordering::SeqCst) != expected_generation {
         return Err("YouTube account confirmation was cancelled".into());
     }
-    Ok(context)
+    Ok((raw, context))
 }
 
 #[cfg(target_os = "linux")]

@@ -11,13 +11,13 @@ const KEPT_KEY: &str = "nativePlaybackQueue.v1.unreadable";
 #[derive(Debug)]
 pub(super) struct Unread;
 
-pub(super) fn unread_state() -> State {
+pub(super) fn unread_state(store: &Arc<Store>) -> State {
     eprintln!(
         "burrata: the saved playback queue cannot be read yet; nothing is saved until it can"
     );
     State {
         saved_queue_note: Some(json!({"notReadYet": true})),
-        ..State::default()
+        ..State::for_store(store)
     }
 }
 
@@ -31,13 +31,13 @@ enum Saved {
 }
 
 /// The state to start from. Anything not taken into it has been kept first.
-pub(super) fn load(store: &Store) -> Result<State, Unread> {
+pub(super) fn load(store: &Arc<Store>) -> Result<State, Unread> {
     load_keeping(store, KEPT_LIMIT)
 }
 
-fn load_keeping(store: &Store, limit: u64) -> Result<State, Unread> {
+fn load_keeping(store: &Arc<Store>, limit: u64) -> Result<State, Unread> {
     let (state, note) = match read(store)? {
-        Saved::Nothing => return Ok(State::default()),
+        Saved::Nothing => return Ok(State::for_store(store)),
         Saved::Whole(state) => return Ok(*state),
         Saved::Partly(state, left_out) => (
             *state,
@@ -46,7 +46,7 @@ fn load_keeping(store: &Store, limit: u64) -> Result<State, Unread> {
         Saved::Unreadable => (
             State {
                 message: "Saved playback state could not be restored".into(),
-                ..State::default()
+                ..State::for_store(store)
             },
             json!({"unreadable": true, "originalKeptUnder": KEPT_KEY}),
         ),
@@ -59,7 +59,7 @@ fn load_keeping(store: &Store, limit: u64) -> Result<State, Unread> {
     })
 }
 
-fn read(store: &Store) -> Result<Saved, Unread> {
+fn read(store: &Arc<Store>) -> Result<Saved, Unread> {
     let [session, queue] = store.saved_playback_text().map_err(|_| Unread)?;
     let parse = |raw: &Option<Vec<u8>>| -> Result<Value, serde_json::Error> {
         raw.as_deref()
@@ -94,7 +94,7 @@ fn read(store: &Store) -> Result<Saved, Unread> {
             }
         }
     }
-    let mut state = State::default();
+    let mut state = State::for_store(store);
     Ok(match restore_view_state(&mut state, &saved, store) {
         Err(_) => Saved::Unreadable,
         Ok(()) if left_out > 0 => Saved::Partly(Box::new(state), left_out),

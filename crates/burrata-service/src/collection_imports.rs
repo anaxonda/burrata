@@ -2,11 +2,11 @@
 //! the headless daemon and the Android app, and by the browser companion bridge.
 use burrata_core::{
     browser_import::{BrowserEntry, BrowserImportResult, BrowserSnapshot},
-    models::Chart,
+    models::{Chart, Track},
 };
 use burrata_store::storage::Store;
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::HashSet;
 
 pub use burrata_core::chart_changes::changes;
 
@@ -64,6 +64,73 @@ fn apply_inner(store: &Store, preview_id: &str) -> Result<BrowserImportResult, S
     let mut chart = burrata_providers::browser_snapshot::validate_snapshot(&snapshot)?;
     chart.id = preview_id.to_owned();
     store.import_browser_chart_reviewed(&chart, &snapshot, Some(cached["baseId"].as_str()))
+}
+
+/// What the browser companion does with the library. The app calls the store in its own process;
+/// a window with a separate player asks the player, whose window tools run the same functions.
+pub trait CompanionLibrary: Send + Sync {
+    fn preview(&self, snapshot: BrowserSnapshot) -> Result<Value, String>;
+    fn apply(&self, preview_id: &str) -> Result<BrowserImportResult, String>;
+    fn import_snapshot(&self, snapshot: &BrowserSnapshot) -> Result<BrowserImportResult, String>;
+    /// The playlists a track can be added to.
+    fn target_playlists(&self) -> Result<Value, String>;
+    fn append_track(&self, collection_id: &str, track: &Track) -> Result<Value, String>;
+}
+
+impl CompanionLibrary for Store {
+    fn preview(&self, snapshot: BrowserSnapshot) -> Result<Value, String> {
+        preview(self, snapshot)
+    }
+    fn apply(&self, preview_id: &str) -> Result<BrowserImportResult, String> {
+        apply(self, preview_id)
+    }
+    fn import_snapshot(&self, snapshot: &BrowserSnapshot) -> Result<BrowserImportResult, String> {
+        import_snapshot(self, snapshot)
+    }
+    fn target_playlists(&self) -> Result<Value, String> {
+        target_playlists(self)
+    }
+    fn append_track(&self, collection_id: &str, track: &Track) -> Result<Value, String> {
+        append_track(self, collection_id, track)
+    }
+}
+
+/// Import what the companion captured, without a review step.
+pub fn import_snapshot(
+    store: &Store,
+    snapshot: &BrowserSnapshot,
+) -> Result<BrowserImportResult, String> {
+    let chart = burrata_providers::browser_snapshot::validate_snapshot(snapshot)?;
+    store
+        .import_browser_chart(&chart, snapshot)
+        .map_err(|error| error.to_string())
+}
+
+pub fn target_playlists(store: &Store) -> Result<Value, String> {
+    let playlists: Vec<_> = store
+        .list_collections()?
+        .into_iter()
+        .filter(|collection| collection.id != burrata_store::storage::DOWNLOADS_COLLECTION_ID)
+        .collect();
+    serde_json::to_value(playlists).map_err(|error| error.to_string())
+}
+
+/// Add one captured track to a playlist, making an editable copy of a synced one first.
+pub fn append_track(store: &Store, collection_id: &str, track: &Track) -> Result<Value, String> {
+    let _library_write = store.try_library_write()?;
+    let target = burrata_engine::playlist_sync::ensure_editable_collection(store, collection_id)?;
+    store.add_to_collection(&target, std::slice::from_ref(track))?;
+    burrata_providers::playlist_preferences::resync_favorite_flags_after_collection_change(
+        store, &target,
+    )?;
+    let name = store
+        .list_collections()
+        .ok()
+        .and_then(|all| all.into_iter().find(|item| item.id == target))
+        .map(|collection| collection.name)
+        .unwrap_or_else(|| "playlist".into());
+    Ok(json!({"collectionId": target, "collectionName": name,
+        "trackTitle": track.title, "artist": track.artist}))
 }
 
 /// Apply an import preview and optionally append its reviewed tracks to a chosen playlist.

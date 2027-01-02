@@ -158,6 +158,8 @@ fn quiet_too_long(quiet_since: &mut Option<Instant>, in_use: bool, now: Instant)
 /// This computer plays, or a guest is listening to it.
 fn someone_listens(app: &AppHandle) -> bool {
     burrata_daemon::guest_activity::listening()
+        // A stream that is still being sent, however long ago it was asked for.
+        || burrata_daemon::guest_activity::open_streams() > 0
         || app.try_state::<crate::AppState>().is_some_and(|state| {
             state.playback.snapshot()["status"]
                 .as_str()

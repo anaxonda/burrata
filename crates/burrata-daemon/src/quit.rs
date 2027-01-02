@@ -12,16 +12,17 @@ use axum::{
 use serde_json::json;
 use tokio::sync::Notify;
 
-static LAST_REQUEST: Mutex<Option<Instant>> = Mutex::new(None);
+/// When the player was last wanted: a request, or sound or work seen by the idle check.
+static LAST_ACTIVITY: Mutex<Option<Instant>> = Mutex::new(None);
 
-pub(crate) fn note_request() {
-    *LAST_REQUEST
+pub(crate) fn note_activity() {
+    *LAST_ACTIVITY
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
 }
 
-pub(crate) fn requested_within(limit: Duration) -> bool {
-    LAST_REQUEST
+pub(crate) fn active_within(limit: Duration) -> bool {
+    LAST_ACTIVITY
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .is_some_and(|last| last.elapsed() < limit)

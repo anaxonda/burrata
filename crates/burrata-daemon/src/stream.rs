@@ -56,6 +56,8 @@
 //!   session also mints short-lived signed links with `POST /v1/stream/sign`
 //!   (see [`StreamSigner`]): HMAC over track, device, kind and expiry, valid
 //!   for one hour and only while the device token is still live.
+#[cfg(test)]
+mod concert_tests;
 mod converted;
 mod input;
 mod lookups;
@@ -424,7 +426,9 @@ impl StreamLimits {
         guest_listener: Option<String>,
     ) {
         let keep = match (&stamp, &plan.origin) {
-            _ if track.provenance["temporaryRadioDirectory"] == true => Duration::from_secs(15),
+            _ if burrata_store::storage::is_temporary_station(&track.provenance) => {
+                Duration::from_secs(15)
+            }
             (Some(_), Origin::Http(Remote::Web { url, radio, .. })) if !radio => {
                 address_ttl(url, chrono::Utc::now().timestamp())
             }
@@ -1435,13 +1439,7 @@ pub(crate) async fn authorize_stream(
     if !crate::guest_access::is_online_stream_id(id) || !guest_online_budget(&guest.id, signing) {
         return Err(Refused::NotAllowed);
     }
-    let store = ctx.store.clone();
-    let key = id.to_owned();
-    let track = tokio::task::spawn_blocking(move || store.public_catalog_track(&key))
-        .await
-        .map_err(|_| Refused::NotAllowed)?
-        .map_err(|_| Refused::NotAllowed)?
-        .ok_or(Refused::NotAllowed)?;
+    let track = public_online_track(ctx, id).await?;
     Ok(StreamGrant {
         track: Some(track),
         public_only: true,
@@ -1529,16 +1527,10 @@ pub(crate) async fn authorize_guest_stream(
                     Refused::NotAllowed
                 });
             }
-            let store = ctx.store.clone();
-            let key = id.to_owned();
             let track = if spotify_online {
                 public_spotify_track(ctx, &device.id, id).await?
             } else {
-                tokio::task::spawn_blocking(move || store.public_catalog_track(&key))
-                    .await
-                    .map_err(|_| Refused::NotAllowed)?
-                    .map_err(|_| Refused::NotAllowed)?
-                    .ok_or(Refused::NotAllowed)?
+                public_online_track(ctx, id).await?
             };
             (track, true)
         }
@@ -1551,6 +1543,40 @@ pub(crate) async fn authorize_guest_stream(
         track: Some(track),
         public_only,
     })
+}
+
+/// The public listing of an online song. A concert song the guest list does not have yet is
+/// asked from the concert archive, so the answer does not depend on the owner's library.
+async fn public_online_track(
+    ctx: &burrata_service::ServiceCtx,
+    id: &str,
+) -> Result<Track, Refused> {
+    use burrata_providers::relisten::{playback, Relisten, PROVIDER};
+    let read = || async {
+        let (store, key) = (ctx.store.clone(), id.to_owned());
+        tokio::task::spawn_blocking(move || store.public_catalog_track(&key))
+            .await
+            .map_err(|_| Refused::NotAllowed)?
+            .map_err(|_| Refused::NotAllowed)
+    };
+    if let Some(track) = read().await? {
+        return Ok(track);
+    }
+    let provider_id = id
+        .split_once(':')
+        .filter(|(provider, _)| *provider == PROVIDER)
+        .ok_or(Refused::NotAllowed)?
+        .1;
+    let relisten = Relisten::shared().map_err(|_| Refused::NotAllowed)?;
+    let track = playback::public_track(relisten, provider_id)
+        .await
+        .ok_or(Refused::NotAllowed)?;
+    let store = ctx.store.clone();
+    tokio::task::spawn_blocking(move || store.remember_guest_concert_track(&track))
+        .await
+        .map_err(|_| Refused::NotAllowed)?
+        .map_err(|_| Refused::NotAllowed)?;
+    read().await?.ok_or(Refused::NotAllowed)
 }
 
 /// A directory station as a guest's track: its ID and nothing of the host's.
@@ -1887,7 +1913,7 @@ async fn plan_for(
     if let Some(hit) = kept_plan(service, &key, id, entitled, public_only, guest_listener).await {
         // What only plays is looked up again for a download. A verified source found then takes
         // its place, for listening too.
-        let temporary_station = hit.0.provenance["temporaryRadioDirectory"] == true;
+        let temporary_station = burrata_store::storage::is_temporary_station(&hit.0.provenance);
         if (!temporary_station || owner_directory.is_some())
             && (purpose != Purpose::Download || !hit.1.playback_only())
         {
@@ -2198,7 +2224,13 @@ fn unverified_facts(candidate: &burrata_core::models::Candidate) -> Option<serde
     use burrata_providers::{album_fallback, playback_sources::ai_match, radio_song};
     let short = |text: &str| text.chars().take(300).collect::<String>();
     let mut origin = serde_json::json!({ radio_song::PLAYBACK_ONLY_KEY: true });
-    if ai_match::is_ai_match(candidate) {
+    let other_version = candidate
+        .source_metadata
+        .as_ref()
+        .and_then(|metadata| burrata_core::other_version::guest_notice(&metadata["matching"]));
+    if let Some(notice) = other_version {
+        origin["matching"] = notice;
+    } else if ai_match::is_ai_match(candidate) {
         origin["aiMatched"] = serde_json::json!(true);
     } else {
         let source = album_fallback::album_source(candidate)?;
@@ -2387,7 +2419,7 @@ async fn plan_uncached(
             let settings = ctx.store.playback_settings().map_err(|_| unavailable())?;
             let ffmpeg = burrata_providers::tools::executable(&settings.ffmpeg_path, "ffmpeg");
             let mut track = burrata_service::support::radio_station_track(&station);
-            track.provenance["temporaryRadioDirectory"] = true.into();
+            track.provenance["temporaryRadio"] = true.into();
             let plan = directory_station_plan(&service.stream.policy, station, ffmpeg);
             return Ok((track, plan));
         }
@@ -2516,6 +2548,7 @@ async fn plan_uncached(
     let evidence = Arc::new(Mutex::new(
         playback_failure::PlaybackStartupEvidence::default(),
     ));
+    let mut archive_refused = false;
     let resolved = tokio::time::timeout(
         budget.unwrap_or(RESOLVE_TIMEOUT),
         burrata_providers::playback_sources::resolve_for_stream(
@@ -2535,8 +2568,21 @@ async fn plan_uncached(
     )
     .await
     .map_err(|_| FailureCategory::Timeout)
-    .and_then(|result| result.map_err(|reason| playback_failure::classify(&reason).category))
+    .and_then(|result| {
+        result.map_err(|reason| {
+            archive_refused = purpose == Purpose::Download
+                && reason == burrata_providers::relisten::playback::AUDIO_FORBIDDEN;
+            playback_failure::classify(&reason).category
+        })
+    })
     .map_err(|reason| {
+        if archive_refused {
+            return PlanError::new(
+                StatusCode::FORBIDDEN,
+                "ARCHIVE_REFUSED",
+                burrata_providers::relisten::playback::ARCHIVE_REFUSED,
+            );
+        }
         let attempts = attempts.lock().unwrap_or_else(|e| e.into_inner());
         let error = resolution_error(owner, reason, &attempts);
         if evidence.lock().is_ok_and(|e| e.ai_matching_unavailable) {
@@ -2638,7 +2684,16 @@ async fn plan_uncached(
     }
 
     let (origin, direct) = if source.is_http() {
-        let direct = classify_hint(hint.and_then(|h| h.mime_type.as_deref()), codec.as_deref());
+        // A concert tape comes without a content type; its codec names the file, which is
+        // then passed on as it is and not converted.
+        let tape = match codec.as_deref() {
+            Some("flac") => Some("audio/flac"),
+            Some("mp3") => Some("audio/mpeg"),
+            _ => None,
+        }
+        .filter(|_| track.provider == "relisten");
+        let mime = hint.and_then(|h| h.mime_type.as_deref()).or(tape);
+        let direct = classify_hint(mime, codec.as_deref());
         let remote = if resolved.origin
             == burrata_providers::resolved_source::ResolvedSourceOrigin::MediaServer
         {
@@ -2663,11 +2718,7 @@ async fn plan_uncached(
                 .filter(|s| s.stream_url == source.input);
             let policy = match station {
                 Some(station) => station_policy(&service.stream.policy, station),
-                // A concert tape is a public archive: never anything on this network.
-                None if track.provider == burrata_providers::relisten::PROVIDER => {
-                    service.stream.policy.clone().public_only()
-                }
-                None => service.stream.policy.clone(),
+                None => service.stream.policy.clone().for_source(source.transport),
             };
             Remote::Web {
                 url: source.input.clone(),
@@ -2744,7 +2795,7 @@ fn directory_station_plan(
             policy: if station.id.starts_with("shared:") {
                 policy.clone().shared_station()
             } else {
-                policy.clone().public_only()
+                policy.clone().directory_station()
             },
             radio: true,
             hls: false,

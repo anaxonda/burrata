@@ -134,13 +134,15 @@ describe("SearchPanel on a phone", () => {
     await settle();
     expect(target.querySelector('[aria-label="Browse music"]')).toBeNull();
     const shortcut = [...target.querySelectorAll("button")].find(node => node.textContent?.includes("Browse radio stations in Canada"));
+    // One ordinary result row among the results, not a block above them.
+    expect(shortcut!.closest(".source-results .phone-row.intent")).not.toBeNull();
     shortcut!.click();
     expect(onOpenDiscovery).toHaveBeenCalledWith("radio", "", { country: "CA" });
     expect(input.value).toBe("Radio stations in Canada");
     expect(searchSource).not.toHaveBeenCalled();
   });
 
-  it("shows saved recent searches on the idle desktop, without submitting or changing history", async () => {
+  it("leaves the idle desktop page calm: no recent block and no place buttons", async () => {
     layout.phone = false;
     const history = JSON.stringify({ version: 1, entries: [
       { query: "A recent search", kind: "all", mode: "online", sourceChoice: "all", customSourceIds: [], savedAt: 1 },
@@ -148,7 +150,7 @@ describe("SearchPanel on a phone", () => {
     storage.set(SEARCH_HISTORY_KEY, history);
     const { target, searchSource } = render({ discoveryDestinations: ["places"], onOpenDiscovery: vi.fn() });
     await settle();
-    expect(target.querySelector('section[aria-label="Recent searches"] button')?.textContent).toBe("A recent search");
+    expect(target.querySelector('section[aria-label="Recent searches"], [aria-label="Browse music"]')).toBeNull();
     expect(searchSource).not.toHaveBeenCalled();
     expect(storage.get(SEARCH_HISTORY_KEY)).toBe(history);
   });
@@ -233,7 +235,7 @@ describe("SearchPanel on a phone", () => {
     });
     await settle();
     const options = target.querySelector<HTMLButtonElement>(".phone-filters-open")!;
-    expect(target.querySelector('[aria-label="Remove filter: My library"]')).not.toBeNull();
+    expect(options.getAttribute("aria-label")).toBe("Filters, 1 active filter");
     const text = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     text.value = "The Submitted Song";
     text.dispatchEvent(new Event("input", { bubbles: true }));
@@ -331,8 +333,8 @@ describe("SearchPanel on a phone", () => {
     }));
     // The type button shows the type, so it is not repeated as a filter.
     expect(typeButton(target).getAttribute("aria-label")).toBe("Show: Videos");
-    expect(target.querySelector('[aria-label="Remove filter: Type: Videos"]')).toBeNull();
-    expect(target.querySelector('[aria-label="Remove filter: Sources: YouTube"]')).not.toBeNull();
+    // The source is the one thing that differs from normal.
+    expect(target.querySelector(".phone-filters-open")!.getAttribute("aria-label")).toBe("Filters, 1 active filter");
   });
 
   it("lists recent searches on the start page, once, and clears them there", async () => {

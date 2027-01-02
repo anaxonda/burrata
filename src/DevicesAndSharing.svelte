@@ -506,7 +506,7 @@
     </div>
   {/if}
 
-  <div class="setting-row">
+  <div class="setting-row devices-title-row">
     <h3 class="devices-heading">Your devices</h3>
     <button type="button" class="primary" data-testid="add-device" disabled={busy} onclick={() => void openAdd()}>+ Add a device</button>
   </div>
@@ -582,8 +582,8 @@
         </details>
       {/if}
       <label class="devices-connections-switch"><input type="checkbox" class="setting-switch" role="switch" checked={sync?.connectionsEnabled !== false} disabled={busy} onchange={(event) => void run("start_device_sync", { action: "setConnections", enabled: event.currentTarget.checked }, "Could not change connection sharing.")} /> Share and receive sign-ins on this device</label>
-      <label class="devices-connections-switch"><input id="sync-ai-key" type="checkbox" class="setting-switch" role="switch" aria-describedby="sync-ai-key-hint" checked={sync?.syncAiKey === true} disabled={busy || !sync || sync.connectionsEnabled === false} onchange={(event) => void run("start_device_sync", { action: "setAiKey", enabled: event.currentTarget.checked }, "Could not change AI key sync.")} /> Sync AI key</label>
-      <p id="sync-ai-key-hint" class="settings-group-hint">Shares the AI key, service address and models with your own devices. AI features stay off there until you turn them on. A hub that already has the key can still forward it until it learns you turned sharing off.</p>
+      <label class="devices-connections-switch"><input id="sync-ai-key" type="checkbox" class="setting-switch" role="switch" aria-describedby="sync-ai-key-hint" checked={sync?.syncAiKey === true} disabled={busy || !sync || sync.connectionsEnabled === false} onchange={(event) => void run("start_device_sync", { action: "setAiKey", enabled: event.currentTarget.checked }, "Could not change key sync.")} /> Sync AI and setlist.fm keys</label>
+      <p id="sync-ai-key-hint" class="settings-group-hint">Shares the AI key, service address and models, and the setlist.fm key, with your own devices. AI features stay off there until you turn them on. A hub that already has the key can still forward it until it learns you turned sharing off.</p>
       {#if sync && !sync.hub && sync.connectionsEnabled !== false}
         <details>
           <summary>Receive sign-ins on this device</summary>
@@ -860,7 +860,8 @@
   .devices-tailnet { display: grid; gap: 0.3rem; margin: 0.4rem 0; }
   .devices-group { border-top: 1px solid var(--line); padding: 0.6rem 0; }
   .devices-group h4 { margin: 0 0 0.2rem; font-size: 0.95rem; }
-  .devices-heading { margin: 0.8rem 0 0.3rem; font-size: 1rem; }
+  .devices-title-row { margin: 0.8rem 0 0.3rem; align-items: center; }
+  .devices-heading { margin: 0; font-size: 1rem; }
   .devices-list, .devices-outcomes { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
   .devices-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.4rem; align-items: center; position: relative; }
   .devices-info { display: grid; min-width: 0; }

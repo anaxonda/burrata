@@ -16,6 +16,7 @@ x...xxxxxxx.. accept_enrichment_suggestion
 ............. ack_backup_frontend_preferences
 ............. ack_backup_playback_restore
 ............. ack_factory_reset
+............. add_browser_track_to_playlist
 x...xxxxxxx.. add_custom_radio_station
 x.....xxxxx.. add_directory_root
 x.....xxxxx.. add_managed_slskd_share
@@ -28,11 +29,19 @@ x...xxxxxxx.. append_playlist_entries
 x.....xxxxx.. apply_autotag_review
 ............. apply_backup_settings
 x.....xxxxx.. apply_collection_import
+............. apply_local_audio_import
 x.....xxxxx.. apply_playlist_sync_preview
 x.....xxxxx.. apply_portable_playlist_import
 x.....xxxxx.. apply_selected_analysis
 x.....xxxxx.. apply_verification_playlist_intent
 xxxxxxxxxxxx. assess_download_source
+............. automation_layout_complete
+............. automation_playback_complete
+............. automation_player_panel_complete
+............. automation_queued_playback_update
+............. automation_search_controls_complete
+............. automation_search_ui_complete
+............. automation_ui_navigation_complete
 xxxxxxxxxxx.. browse_directory
 xxxxxxxxxxx.. browse_jellyfin
 xxxxxxxxxxxx. browse_remote_artist_tracks
@@ -50,9 +59,11 @@ x...xxxxxxx.. cancel_download_operation
 x...xxxxxxx.. cancel_loudness_analysis
 x.....xxxxx.. cancel_organize_downloads
 x...xxxxxxx.. cancel_playback_operation
+............. cancel_playback_resolution
 x...xxxxxxx.. cancel_playing_track_identification
 x...xxxxxxx.. cancel_public_spotify_duration_repair
 x...xxxxxxx.. cancel_remote_playlist_import
+............. cancel_remote_read
 x...xxxxxxx.. cancel_selected_analysis
 xxxxxxxxxxx.. cancel_slskd_search
 x...xxxxxxx.. cancel_waveform_analysis
@@ -122,6 +133,8 @@ xxxxxxxxxxx.. explain_playback_failure
 x.....xxxxx.. export_lyrics
 x.....xxxxx.. export_mixxx_playlist
 x.....xxxxx.. export_mp3
+............. export_playback_diagnostics
+............. export_portable_playlist
 x............ factory_reset
 xxxxxxxxxxx.. filter_owned_for_download
 x.....xxxxx.. find_album_sources
@@ -130,6 +143,7 @@ xxxxxxxxxxx.. find_server_candidates
 xxxxxxxxxxx.. find_soulseek_album_candidates
 xxxxxxxxxxx.. get_acquisition_preferences
 xxxxxxxxxxx.. get_album_loudness
+............. get_analysis_status_for_assets
 xxxxxxxxxxx.. get_app_status
 xxxxxxxxxxxx. get_artist_ai_text
 xxxxxxxxxxxxx get_artist_artwork
@@ -143,6 +157,7 @@ xxxxxxxxxxxxx get_artist_top_tracks
 xxxxxxxxxxxxx get_artist_tracks
 xxxxxxxxxxxx. get_asset_by_id
 xxxxxxxxxxx.. get_automation_audit
+............. get_automation_status
 xxxxxxxxxxx.. get_autotag_settings
 xxxxxxxxxxx.. get_autotag_status
 ............. get_backup_frontend_preferences
@@ -162,6 +177,7 @@ xxxxxxxxxxxx. get_chart_memberships
 xxxxxxxxxxx.. get_connections
 xxxxxxxxxxx.. get_device_name
 x.....xxxxx.. get_device_sync_status
+............. get_diagnostics
 xxxxxxxxxxx.. get_directory_scan
 xxxxxxxxxxx.. get_directory_sort_availability
 xxxxxxxxxxxx. get_discogs_master_versions
@@ -245,6 +261,8 @@ xxxxxxxxxxx.. get_youtube_transcript
 x.....xxxxx.. give_guest_lasting_access
 x...xxxxxxx.. identify_playing_track
 xxxxxxxxxxx.. identify_radio_station
+............. import_browser_snapshot
+............. import_local_file
 x.....xxxxx.. import_local_playlist
 x.....xxxxx.. import_onetagger_discogs
 x.....xxxxx.. import_provider_session
@@ -267,8 +285,10 @@ xxxxxxxxxxx.. lidarr_album_status
 x.....xxxxx.. link_server
 xxxxxxxxxxx.. list_artist_local_assets_page
 xxxxxxxxxxxx. list_artists_by_area
+............. list_asset_presence_for_paths
 xxxxxxxxxxxx. list_assets
 xxxxxxxxxxxx. list_assets_by_ids
+............. list_assets_for_paths
 xxxxxxxxxxx.. list_backups
 xxxxxxxxxxx.. list_browser_imports
 xxxxxxxxxxxxx list_collections
@@ -282,6 +302,7 @@ xxxxxxxxxxx.. list_download_watches
 xxxxxxxxxxxx. list_enrichment_suggestions
 xxxxxxxxxxxx. list_favorite_track_ids
 xxxxxxxxxxxx. list_genres
+............. list_jobs
 xxxxxxxxxxxx. list_library_albums_for_track
 xxxxxxxxxxxx. list_library_entities
 xxxxxxxxxxxxx list_library_entity_tracks
@@ -351,6 +372,7 @@ x...xxxxxxx.. play_tracks
 x...xxxxxxx.. play_tracks_queued
 x...xxxxxxx.. playback_command
 xxxxxxxxxxxxx playback_state
+............. playlist_watcher_running
 xxxxxxxxxxx.. poll_music_search
 xxxxxxxxxxx.. poll_radio_station
 xxxxxxxxxxx.. poll_search_source
@@ -365,6 +387,7 @@ x...xxxxxxx.. preview_browser_snapshot
 x...xxxxxxx.. preview_collection_import
 xxxxxxxxxxx.. preview_history_playlist_export
 xxxxxxxxxxx.. preview_import_tracks
+............. preview_local_audio_import
 xxxxxxxxxxx.. preview_organize_downloads
 xxxxxxxxxxx.. preview_portable_playlist_export
 x...xxxxxxx.. preview_portable_playlist_import
@@ -398,6 +421,7 @@ x.......xxx.. remove_library_entity_save
 x.......xxx.. remove_managed_slskd_share
 x.......xxx.. remove_missing_downloads
 x.......xxx.. remove_missing_track_file_record
+............. remove_playback_history_entry
 x.......xxx.. remove_playlist_entries
 x.......xxx.. remove_radio_station
 x.......xxx.. remove_saf_library_folder
@@ -450,6 +474,7 @@ x.....xxxxx.. revoke_paired_device
 x.....xxxxx.. rollback_youtube_support
 x.....xxxxx.. save_autotag_settings
 x.....xxxxx.. save_connections
+............. save_current_track_lyrics_to_file
 x...xxxxxxx.. save_library_album
 x...xxxxxxx.. save_library_artist
 x.....xxxxx.. save_library_connectors
@@ -475,12 +500,15 @@ xxxxxxxxxxx.. search_remote_playlists
 xxxxxxxxxxxxx search_source
 xxxxxxxxxxxxx search_tracks
 ............. search_ui
+............. seed_subsonic
 x...xxxxxxx.. seek_playback
 x...xxxxxxx.x select_lyric_candidate
 x...xxxxxxx.. session_get
 x...xxxxxxx.. session_save
 x.....xxxxx.. set_album_source
 x.....xxxxx.. set_artist_override
+............. set_automation_frontend_ready
+............. set_automation_permissions
 x.....xxxxx.. set_backup_schedule
 x.....xxxxx.. set_beat_correction
 x...xxxxxxx.. set_device_name
@@ -556,6 +584,9 @@ x.....xxxxx.. update_track_bookmark
 x.....xxxxx.. update_youtube_support
 xxxxxxxxxxx.. verify_spotify_album_membership
 xxxxxxxxxxxx. wait_for
+............. window_closing
+............. window_companion
+............. window_reply
 x...xxxxxxx.. write_analysis_cache_record
 xxxxxxxxxxxx. youtube_upload_dates
 # preview of the tools no remote client may run: caller tool answer

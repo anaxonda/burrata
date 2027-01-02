@@ -261,19 +261,34 @@ mod tests {
         let file = profile.path().join("automation-read.json");
         fs::write(&file, b"malformed").unwrap();
         assert!(daemon.wait_for_endpoint(true).is_err());
-        for url in ["http://127.0.0.1:1/other", "http://localhost:1/automation"] {
-            fs::write(
-                &file,
-                serde_json::json!({"url":url,"token":"test-token"}).to_string(),
-            )
-            .unwrap();
-            assert!(daemon.wait_for_endpoint(true).is_err());
-        }
+        // An older player's record holds a lasting token: refused at once, never sent.
         fs::write(
             &file,
             br#"{"url":"http://127.0.0.1:1/automation","token":"test-token"}"#,
         )
         .unwrap();
+        let refused = daemon.wait_for_endpoint(true).err().unwrap();
+        assert!(
+            refused
+                .message()
+                .contains(burrata_core::safe_file::OUTDATED),
+            "{refused:?}"
+        );
+        // The player's own writer: private files, which later writes here keep private.
+        let tokens = burrata_daemon::http::Tokens {
+            full: "a".repeat(64),
+            read_only: "b".repeat(64),
+        };
+        let address = "127.0.0.1:1".parse().unwrap();
+        burrata_daemon::discovery::write(profile.path(), address, &tokens, "server", None).unwrap();
+        let record: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        for url in ["http://127.0.0.1:1/other", "http://localhost:1/automation"] {
+            let mut wrong = record.clone();
+            wrong["url"] = url.into();
+            fs::write(&file, wrong.to_string()).unwrap();
+            assert!(daemon.wait_for_endpoint(true).is_err());
+        }
+        fs::write(&file, record.to_string()).unwrap();
         assert!(daemon.wait_for_endpoint(true).is_ok());
         drop(daemon);
         assert_eq!(

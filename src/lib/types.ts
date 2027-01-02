@@ -86,7 +86,7 @@ export interface CandidatePreviewStatus {
   sessionId: string; sourceId: string; provider: string; paused: boolean; position: number; duration: number; canSeek: boolean; canVolume: boolean; error?: string | null; closed?: boolean;
 }
 export interface Preview {
-  matching?: {evaluatorVersion:string;level:"exact"|"balanced"|"flexible";assessment:{relationship:"exact"|"probable"|"alternative"|"unresolved";dimensions?:{title?:"agree"|"unknown"|"conflict";artists?:"agree"|"unknown"|"conflict"}};resolvedRecording:{title:string;artist?:string|null;version?:string|null;sourceId:string};requestedRecording?:{title?:string|null;artist?:string|null}};
+  matching?: {evaluatorVersion:string;level:"exact"|"balanced"|"flexible";assessment:{relationship:"exact"|"probable"|"alternative"|"unresolved";dimensions?:{title?:"agree"|"unknown"|"conflict";artists?:"agree"|"unknown"|"conflict"}};resolvedRecording:{title:string;artist?:string|null;version?:string|null;sourceId:string};requestedRecording?:{title?:string|null;artist?:string|null};otherVersion?:{live?:boolean;releasedYear?:string|null}};
   approximateExcerpt?: Pick<ApproximateExcerptProvenance, "label" | "source"> | null;
   sourceTransport?: string;
   sourceHeaderPolicy?: {headerCount:number;authorization:boolean;cookie:boolean;referer:boolean;origin:boolean;userAgent:boolean;other:boolean};
@@ -125,6 +125,10 @@ export interface NativePlaybackSnapshot {
   revision: number;
   naturalQueueEnd?: boolean;
   pauseAfterEntryId?: string | null;
+  /** The song is fading out towards a pause. */
+  fading?: boolean;
+  /** False where this device cannot turn its sound down. */
+  canFade?: boolean;
   /** Only needed when browser shuffle plays upcoming entries outside queue row order. */
   pauseAfterUpcomingEntryIds?: string[];
   diagnostics?: {
@@ -228,6 +232,12 @@ export interface PlayAnywayOffer {
   uploader?: string | null;
   durationSeconds?: number | null;
   reasons?: string[];
+  /** How the offered upload differs, as far as its source says. */
+  performer?: string | null;
+  album?: string | null;
+  /** Year of release ("released 1978"), not of the recording. */
+  releasedYear?: string | null;
+  reasonKind?: "otherRecordingSamePerformer" | null;
 }
 export interface NativePlaybackFailure {
   trackId: string | null;
@@ -414,6 +424,7 @@ export interface Settings {
   radioLyricsTiming?: boolean;
   matchingLevel?: "exact" | "balanced" | "flexible";
   flexibleMatching?: FlexibleMatching;
+  ifExactRecordingNotFound?: "play" | "offer";
   flexibleMatchingNoticePending?: boolean;
   /** Kept per device: neither synced nor backed up. */
   aiMatching?: AiMatching;
@@ -421,6 +432,8 @@ export interface Settings {
   softNextEnabled?: boolean;
   softTrackSelectionEnabled?: boolean;
   crossfadeSeconds?: number;
+  fadeOnPause?: boolean;
+  fadePauseSeconds?: number;
   downloadAudioVerificationEnabled?: boolean;
   embedLyricsOnDownload?: boolean;
   downloadLayout?: DownloadLayout;

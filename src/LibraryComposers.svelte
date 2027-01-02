@@ -18,6 +18,7 @@ import { compareTrackText } from "./lib/track-sort";
   import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
   import EntityCard from "./EntityCard.svelte";
   import ListStatusLine from "./ListStatusLine.svelte";
+  import ListCount from "./ListCount.svelte";
   import { defaultState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
   import { restoreSavedOnce } from "./lib/list-filter-bridge";
   import NoteCard from "./NoteCard.svelte";
@@ -444,7 +445,7 @@ import { compareTrackText } from "./lib/track-sort";
     {#if membershipUnavailable}
       {@render membershipStatus()}
     {:else if visibleComposers.length}
-      <small>{visibleComposers.length} {visibleComposers.length === 1 ? "composer" : "composers"}</small>
+      {#if !phone || browserState.query}<ListCount shown={visibleComposers.length} noun="composer" />{/if}
       <div class="entity-grid" style:--grid-card-min={`${gridCardPrefs.minWidth}px`} class:entity-list={layout === "list"}>
         {#each visibleComposers as entry (entry.key)}
           {@const artwork = composerArtwork(entry)}

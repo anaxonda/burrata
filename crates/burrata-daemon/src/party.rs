@@ -1199,28 +1199,44 @@ fn removed() -> CommandError {
     )
 }
 
-/// Stop the server's own playback and take every song out of its queue.
+/// Stop the server's own playback and take every song out of its queue. The owner's temporary
+/// station does not belong to the party: it stays, and plays on if it is playing.
 async fn empty_queue(
     playback: &burrata_engine::playback::PlaybackService,
 ) -> Result<(), CommandError> {
-    let entries = playback.queue_position().0;
-    if entries.is_empty() {
+    let songs = playback.party_queue_identity();
+    if songs.is_empty() {
         return Ok(());
     }
-    playback
-        .execute(json!({"action": "stop"}))
-        .await
-        .map_err(CommandError::failed)?;
-    // An idle queue drops its head one occurrence at a time.
-    for _ in 0..entries.len() {
-        let (left, index, _) = playback.queue_position();
-        let Some(entry) = left.get(index) else { break };
+    let (entries, index, _) = playback.queue_position();
+    if songs
+        .iter()
+        .any(|(entry, _)| entries.get(index) == Some(entry))
+    {
         playback
-            .execute(json!({
-                "action": "remove_many",
-                "indices": [index],
-                "expectedEntryId": entry,
-            }))
+            .execute(json!({"action": "stop", "skipTemporary": true}))
+            .await
+            .map_err(CommandError::failed)?;
+    }
+    // One occurrence at a time: an idle queue only drops its current row.
+    for _ in 0..songs.len() {
+        let songs = playback.party_queue_identity();
+        let (entries, index, _) = playback.queue_position();
+        let song = |entry: &String| songs.iter().any(|(id, _)| id == entry);
+        let Some((at, entry)) = entries
+            .get(index)
+            .filter(|entry| song(entry))
+            .map(|entry| (index, entry))
+            .or_else(|| entries.iter().enumerate().find(|(_, entry)| song(entry)))
+        else {
+            break;
+        };
+        let mut command = json!({"action": "remove_many", "indices": [at], "skipTemporary": true});
+        if at == index {
+            command["expectedEntryId"] = json!(entry);
+        }
+        playback
+            .execute(command)
             .await
             .map_err(CommandError::failed)?;
     }
@@ -1773,11 +1789,25 @@ impl Party {
             *value = json!({});
             return;
         }
-        // Every guest gets the listed fields only, whatever the library setting.
+        // Before anything drops the provenance that says which row it is.
+        if CALLER.try_with(Device::is_party_guest).unwrap_or(false) {
+            hide_temporary_station(value);
+        }
+        // Every guest gets the listed fields only, whatever the library setting,
+        // and of the matching only that another version is playing.
+        let notice = [
+            &value["candidate"]["sourceMetadata"]["matching"],
+            &value["quality"]["matching"],
+        ]
+        .into_iter()
+        .find_map(burrata_core::other_version::guest_notice);
         let Some(object) = value.as_object_mut() else {
             return;
         };
         object.retain(|key, _| GUEST_PLAYBACK_FIELDS.contains(&key.as_str()));
+        if let Some(notice) = notice {
+            object.insert("quality".into(), json!({"matching": notice}));
+        }
         // Saved music decides whether a party also sees queue rows as they are.
         let settings = current_settings(ctx);
         if !CALLER.try_with(Device::is_party_guest).unwrap_or(false)
@@ -1868,6 +1898,7 @@ impl Party {
         let offset = if entries.is_empty() { 0 } else { index };
         let mut snapshot = playback.snapshot_page(offset, QUEUE_PAGE);
         burrata_service::tracks::strip_native_playback_fields(&mut snapshot);
+        let hidden_current = hide_temporary_station(&mut snapshot);
         let tracks = snapshot["queue"].as_array().cloned().unwrap_or_default();
         let ids = snapshot["queueEntryIds"]
             .as_array()
@@ -1903,7 +1934,7 @@ impl Party {
                 view
             })
             .collect();
-        let playing = !entries.is_empty() && !matches!(status.as_str(), "idle");
+        let playing = !entries.is_empty() && !matches!(status.as_str(), "idle") && !hidden_current;
         let total = snapshot["queueTotal"].as_u64().unwrap_or(0) as usize;
         let upcoming = upcoming_total(total, offset, playing);
         let mut items = items.into_iter();
@@ -2832,7 +2863,7 @@ impl Party {
         let is_paused = status == "paused";
         if is_paused != paused {
             playback
-                .execute(json!({"action": if paused { "pause" } else { "resume" }}))
+                .execute(json!({"action": if paused { "pause" } else { "resume" }, "skipTemporary": true}))
                 .await
                 .map_err(CommandError::failed)?;
         }
@@ -2897,7 +2928,9 @@ impl Party {
             #[cfg(test)]
             tokio::task::yield_now().await;
             playback
-                .execute(json!({"action": "next", "expectedEntryId": current}))
+                .execute(
+                    json!({"action": "next", "expectedEntryId": current, "skipTemporary": true}),
+                )
                 .await
                 .map_err(CommandError::failed)?;
             if let Some(active) = self.lock().as_mut() {
@@ -2976,11 +3009,12 @@ impl Party {
             .iter()
             .position(|e| e == entry)
             .ok_or_else(|| err(ErrorCode::NotFound, "That item is no longer in the queue"))?;
-        let command = if position == index && status != "idle" {
+        let mut command = if position == index && status != "idle" {
             json!({"action": "next", "expectedEntryId": entry})
         } else {
             json!({"action": "remove_many", "indices": [position], "expectedEntryId": entry})
         };
+        command["skipTemporary"] = true.into();
         playback
             .execute(command)
             .await
@@ -3014,6 +3048,52 @@ impl Party {
 /// already behind the current one and the one playing now.
 fn upcoming_total(total: usize, offset: usize, playing: bool) -> usize {
     total.saturating_sub(offset + usize::from(playing))
+}
+
+/// The owner's temporary station is not part of a party. Every playback answer a party reads goes
+/// through here first: its rows leave the queue, and when it is the current one the party hears
+/// that nothing is playing. Returns whether that was so.
+fn hide_temporary_station(value: &mut Value) -> bool {
+    let temporary =
+        |track: &Value| burrata_store::storage::is_temporary_station(&track["provenance"]);
+    let Some(object) = value.as_object_mut() else {
+        return false;
+    };
+    let keep: Vec<bool> = object
+        .get("queue")
+        .and_then(Value::as_array)
+        .map(|rows| rows.iter().map(|row| !temporary(row)).collect())
+        .unwrap_or_default();
+    let left_out = keep.iter().filter(|keep| !**keep).count() as u64;
+    if left_out > 0 {
+        for key in ["queue", "queueEntryIds"] {
+            if let Some(rows) = object.get_mut(key).and_then(Value::as_array_mut) {
+                let mut keep = keep.iter();
+                rows.retain(|_| keep.next().copied().unwrap_or(true));
+            }
+        }
+        if let Some(total) = object.get("queueTotal").and_then(Value::as_u64) {
+            object.insert("queueTotal".into(), json!(total.saturating_sub(left_out)));
+        }
+    }
+    let current = object.get("track").is_some_and(temporary);
+    if current {
+        for (key, nothing) in [
+            ("track", Value::Null),
+            ("trackId", Value::Null),
+            ("entryId", Value::Null),
+            ("status", json!("idle")),
+            ("paused", json!(true)),
+            ("position", json!(0)),
+            ("duration", json!(0)),
+            ("currentIndex", json!(-1)),
+        ] {
+            if object.contains_key(key) {
+                object.insert(key.into(), nothing);
+            }
+        }
+    }
+    current
 }
 
 pub(crate) const GUEST_PLAYBACK_FIELDS: &[&str] = &[
@@ -3093,7 +3173,9 @@ fn start_after_add(before: &[String], index: usize, status: &str, added: &str) -
     } else {
         return None;
     };
-    Some(json!({"action": action, "expectedEntryId": current, "expectedStatus": status}))
+    Some(
+        json!({"action": action, "expectedEntryId": current, "expectedStatus": status, "skipTemporary": true}),
+    )
 }
 
 #[cfg(test)]
@@ -3208,6 +3290,147 @@ mod tests {
         assert!(current_settings(ctx).lyrics);
         assert!(!library_shared(&current_settings(ctx)));
         assert!(p.tool(ctx, "set_party_settings", &change).await.is_err());
+        host.shutdown().await;
+    }
+
+    const STATION: &str = "rb:960e57c5-0601-11e8-ae97-52543be04c81";
+
+    /// The owner tunes a directory station without saving it, then pauses. The `.invalid` name
+    /// resolves nowhere, so no station audio is fetched.
+    async fn tune_unsaved_station(host: &crate::RunningDaemon) {
+        let station: burrata_core::radio_types::RadioStation = serde_json::from_value(json!({
+            "id": STATION, "name": "Fixture", "provider": "radio_browser",
+            "streamUrl": "https://stream.example.invalid/live", "sourceUrl": "",
+        }))
+        .unwrap();
+        let playback = engine(&host.service.ctx).unwrap();
+        playback.remember_directory_radio("desktop", [&station].into_iter());
+        playback
+            .execute_directory_radio(
+                "desktop".into(),
+                json!({"action": "play_directory_radio", "stationId": STATION}),
+            )
+            .await
+            .unwrap();
+        playback.execute(json!({"action": "pause"})).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn only_the_owners_devices_resume_or_select_a_temporary_station() {
+        burrata_engine::native_output::use_null_output_for_tests();
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = crate::DaemonConfig::new(dir.path().to_owned());
+        config.secrets_file = Some(dir.path().join("test-secrets"));
+        let host = crate::start(config).await.unwrap();
+        tune_unsaved_station(&host).await;
+        let (_, tablet) = host
+            .devices
+            .create("tablet", crate::tokens::Tier::Control)
+            .unwrap();
+        let (_, owner) = host
+            .devices
+            .create("laptop", crate::tokens::Tier::Manage)
+            .unwrap();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://{}/v1/call", host.addr);
+        let call = |token: &str, arguments: Value| {
+            let request = http
+                .post(&url)
+                .bearer_auth(token)
+                .json(&json!({"name": "playback_command", "arguments": {"command": arguments}}));
+            async move { request.send().await.unwrap().text().await.unwrap() }
+        };
+        const REFUSAL: &str = "Only the owner can play this station.";
+        let done = |body: &str| body.contains("\"isError\":false");
+
+        for command in [
+            json!({"action": "resume"}),
+            json!({"action": "select", "index": 0}),
+        ] {
+            let body = call(&tablet, command.clone()).await;
+            assert!(body.contains(REFUSAL), "{command}: {body}");
+        }
+        let body = call(&tablet, json!({"action": "pause"})).await;
+        assert!(done(&body), "{body}");
+        for command in [
+            json!({"action": "resume"}),
+            json!({"action": "pause"}),
+            json!({"action": "select", "index": 0}),
+            json!({"action": "pause"}),
+        ] {
+            let body = call(&owner, command.clone()).await;
+            assert!(done(&body), "{command}: {body}");
+        }
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn the_windows_calls_open_a_temporary_station_as_the_owner() {
+        burrata_engine::native_output::use_null_output_for_tests();
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = crate::DaemonConfig::new(dir.path().to_owned());
+        config.secrets_file = Some(dir.path().join("test-secrets"));
+        config.window_access = true;
+        let host = crate::start(config).await.unwrap();
+        tune_unsaved_station(&host).await;
+        let (url, value) = burrata_service::discovery::read_window(dir.path()).unwrap();
+        let (_, tablet) = host
+            .devices
+            .create("tablet", crate::tokens::Tier::Control)
+            .unwrap();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let call = |url: String, token: String, command: Value| {
+            let request = http
+                .post(url)
+                .bearer_auth(token)
+                .json(&json!({"name": "playback_command", "arguments": {"command": command}}));
+            async move { request.send().await.unwrap().text().await.unwrap() }
+        };
+        let tune = json!({"action": "play_directory_radio", "stationId": STATION});
+        let refused = call(
+            format!("http://{}/v1/call", host.addr),
+            tablet,
+            tune.clone(),
+        )
+        .await;
+        assert!(refused.contains("requires the owner"), "{refused}");
+        for command in [
+            json!({"action": "resume"}),
+            json!({"action": "pause"}),
+            json!({"action": "select", "index": 0}),
+            tune,
+            json!({"action": "pause"}),
+        ] {
+            let body = call(
+                format!("{url}/v1/window/call"),
+                value.expose().to_owned(),
+                command.clone(),
+            )
+            .await;
+            assert!(body.contains("\"isError\":false"), "{command}: {body}");
+        }
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_party_guest_cannot_stream_a_directory_station() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        tune_unsaved_station(&host).await;
+        let party = &host.service.party;
+        let ((_, session, _), _) = party
+            .join(party.generation().as_deref(), None, None)
+            .unwrap();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let response = http
+            .get(format!("http://{}/v1/stream/radio:{STATION}", host.addr))
+            .header("Cookie", format!("{}={session}", crate::web::COOKIE))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 403);
+        let body = response.text().await.unwrap();
+        assert!(body.contains("party queue only"), "{body}");
         host.shutdown().await;
     }
 
@@ -3427,11 +3650,15 @@ mod tests {
         let queue = ["a".to_owned(), "b".to_owned()];
         assert_eq!(
             start_after_add(&[], 0, "idle", "new"),
-            Some(json!({"action": "resume", "expectedEntryId": "new", "expectedStatus": "idle"}))
+            Some(
+                json!({"action": "resume", "expectedEntryId": "new", "expectedStatus": "idle", "skipTemporary": true})
+            )
         );
         assert_eq!(
             start_after_add(&queue, 1, "ended", "new"),
-            Some(json!({"action": "next", "expectedEntryId": "b", "expectedStatus": "ended"}))
+            Some(
+                json!({"action": "next", "expectedEntryId": "b", "expectedStatus": "ended", "skipTemporary": true})
+            )
         );
         for status in [
             "idle",
@@ -4505,6 +4732,135 @@ mod tests {
             p.lock().as_ref().unwrap().speaker.as_deref(),
             Some("server")
         );
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn no_party_answer_names_the_owners_temporary_station() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let p = &host.service.party;
+        let ctx = &host.service.ctx;
+        let id = p.generation().unwrap();
+        let guest = p.join(Some(&id), None, None).unwrap().0 .0;
+        let playback = engine(ctx).unwrap();
+        let station: burrata_core::radio_types::RadioStation = serde_json::from_value(json!({
+            "id":"rb:960e57c5-0601-11e8-ae97-52543be04c81","name":"Harbour Jazz",
+            "streamUrl":"https://stream.example.invalid/live","sourceUrl":"",
+            "provider":"radio_browser","isCustom":false
+        }))
+        .unwrap();
+        playback.remember_directory_radio("desktop", [station.clone()].iter());
+        // The name never resolves, so nothing is fetched; the row is the station either way.
+        playback
+            .execute_directory_radio(
+                "desktop".into(),
+                json!({"action":"play_directory_radio","stationId":station.id}),
+            )
+            .await
+            .unwrap();
+        playback
+            .execute(json!({"action":"queue","mode":"append","tracks":[test_track()]}))
+            .await
+            .unwrap();
+        for shared in [false, true] {
+            p.tool(
+                ctx,
+                "set_party_settings",
+                &json!({"partyId":id,"shareLibrary":shared}),
+            )
+            .await
+            .unwrap();
+            for (offset, limit) in [(0, 50), (0, 1)] {
+                let mut answer = playback.snapshot_page(offset, limit);
+                CALLER
+                    .scope(guest.clone(), async {
+                        p.redact_for_guest(ctx, &mut answer)
+                    })
+                    .await;
+                let text = answer.to_string();
+                assert!(!text.contains("Harbour Jazz"), "shared {shared}: {text}");
+                assert!(!text.contains("960e57c5"), "shared {shared}: {text}");
+            }
+            let view = CALLER
+                .scope(guest.clone(), p.tool(ctx, "get_party_state", &json!({})))
+                .await
+                .unwrap();
+            assert!(!view.to_string().contains("Harbour Jazz"), "{view}");
+            assert!(playback.paused_party_queue("station").is_none());
+        }
+        host.shutdown().await;
+    }
+
+    /// A browser's saved queue and an offer to another device keep a directory station only once
+    /// it is saved, also when the row carries no mark, and also for rows stored earlier.
+    #[tokio::test]
+    async fn a_browser_session_keeps_only_saved_stations() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let ctx = &host.service.ctx;
+        let call = |name: &'static str, args: Value| async move {
+            burrata_service::handlers::call(ctx, name, args)
+                .await
+                .unwrap()
+        };
+        let id = "rb:960e57c5-0601-11e8-ae97-52543be04c81";
+        let station = json!({"id":format!("radio:{id}"),"provider":"radio","providerId":id,
+            "title":"Harbour Jazz","artist":"Internet radio"});
+        let mut marked = station.clone();
+        marked["provenance"] = json!({"temporaryRadio":true});
+        let song = serde_json::to_value(test_track()).unwrap();
+        let queued = |result: &Value| -> Vec<String> {
+            result["session"]["queue"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let save = |rows: Vec<Value>| {
+            call(
+                "session_save",
+                json!({"deviceId":"tab","session":{"queue":rows,"index":1,"position":30,"queueRef":"a"}}),
+            )
+        };
+        let read = || call("session_get", json!({"deviceId":"tab"}));
+        for row in [&station, &marked] {
+            let saved = save(vec![row.clone(), song.clone()]).await;
+            assert!(saved["positionUpdates"] != true, "{saved}");
+            let stored = read().await;
+            assert_eq!(queued(&stored), ["local:fixture"]);
+            assert_eq!(stored["session"]["index"], 0);
+            // Positions counted the dropped row, so the queue has to come again.
+            let update = call(
+                "session_save",
+                json!({"deviceId":"tab","session":{"index":1,"position":31,"queueRef":"a"}}),
+            )
+            .await;
+            assert_eq!(update["needQueue"], true);
+        }
+        // A row an earlier version stored is not handed out.
+        ctx.store
+            .change_json_preferences(
+                &[(
+                    "clientSessionQueue.v2.tab".into(),
+                    json!([station.clone(), song.clone()]),
+                )],
+                &[],
+            )
+            .unwrap();
+        assert_eq!(queued(&read().await), ["local:fixture"]);
+        // Saved, it is the owner's like any other row; unsaved again, it goes.
+        let radio: burrata_core::radio_types::RadioStation = serde_json::from_value(json!({
+            "id":id,"name":"Harbour Jazz","streamUrl":"https://stream.example.invalid/live",
+            "sourceUrl":"","provider":"radio_browser","isCustom":false
+        }))
+        .unwrap();
+        burrata_providers::radio::add_radio_station(radio, &ctx.store).unwrap();
+        save(vec![station.clone(), song.clone()]).await;
+        assert_eq!(queued(&read().await).len(), 2);
+        burrata_providers::radio::remove_radio_station(id.into(), &ctx.store).unwrap();
+        assert_eq!(queued(&read().await), ["local:fixture"]);
         host.shutdown().await;
     }
 

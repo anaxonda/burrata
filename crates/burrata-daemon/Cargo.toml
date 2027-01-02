@@ -31,6 +31,7 @@ instant-acme = { version = "0.8", default-features = false, features = ["ring", 
 reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"], default-features = false }
 axum = { version = "0.8", features = ["ws"] }
 chrono.workspace = true
+dirs = "7"
 futures-util = "0.3"
 hyper = { version = "1", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio", "service", "server-auto", "http1", "http2"] }

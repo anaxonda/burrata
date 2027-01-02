@@ -15,6 +15,42 @@ pub struct AudioSource {
     /// Ephemeral key for an explicitly resolved encrypted MP4. This is never
     /// serialized or included in diagnostics; normal sources leave it unset.
     pub cenc: Option<EncryptedMp4Audio>,
+    /// Where an HTTP input may be read from. Everything that fetches the
+    /// input keeps this rule at every hop.
+    pub transport: TransportPolicy,
+}
+
+/// The one rule for the addresses of a source, carried with it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TransportPolicy {
+    #[default]
+    Open,
+    /// HTTPS on archive.org or one of its servers, at every hop, resolved to
+    /// public addresses only. No program that follows addresses on its own
+    /// (FFmpeg, a web view) is given such a URL.
+    ArchiveOnly,
+}
+
+impl TransportPolicy {
+    pub fn allows(self, url: &url::Url) -> bool {
+        match self {
+            Self::Open => true,
+            Self::ArchiveOnly => {
+                url.scheme() == "https"
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.port().is_none()
+                    && url
+                        .host_str()
+                        .is_some_and(|host| host == "archive.org" || host.ends_with(".archive.org"))
+            }
+        }
+    }
+
+    /// Whether the input may be handed to a program that does its own requests.
+    pub fn allows_external_reader(self) -> bool {
+        self == Self::Open
+    }
 }
 
 impl AudioSource {
@@ -32,6 +68,7 @@ impl std::fmt::Debug for AudioSource {
             .field("headers", &"[REDACTED]")
             .field("decoder_hint", &self.decoder_hint)
             .field("cenc", &self.cenc.as_ref().map(|_| "[REDACTED]"))
+            .field("transport", &self.transport)
             .finish()
     }
 }
@@ -184,4 +221,6 @@ pub enum AudioSourceDecodePolicy {
     Automatic,
     /// FFmpeg applies the binary OpusHead output gain once while decoding.
     FfmpegOggOpusHeadGain,
+    /// A temporary directory tune always uses the public-only native reader.
+    PublicDirectoryRadio,
 }

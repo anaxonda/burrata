@@ -149,7 +149,7 @@ fn run(
             })
     };
     let store = &ctx.store;
-    let progress = &policy::no_enrichment_progress;
+    let progress = &crate::playlist_enrichment::progress;
     let result = match name {
         "preview_restored_playlist_sync" => store
             .settings()
@@ -209,6 +209,9 @@ fn run(
                 }
                 if resume.background_source_preparation {
                     burrata_providers::source_preparation::schedule_saved(ctx.acquisition.clone());
+                }
+                if resume.playlist_enrichment {
+                    crate::playlist_enrichment::wake();
                 }
                 answer(reviewed)
             })

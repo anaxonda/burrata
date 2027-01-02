@@ -37,7 +37,7 @@ it("opens with the 2020s worldwide, and a decade chip asks again while the old l
   let answer!: (value: unknown) => void;
   const call = vi.fn().mockResolvedValueOnce(page([album(1), album(2)])).mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
   await view(call);
-  expect(call).toHaveBeenCalledWith("get_period_popularity", { fromYear: 2020, toYear: 2029, type: "album", includeCompilations: false, offset: 0, limit: 50 });
+  expect(call).toHaveBeenCalledWith("get_period_popularity", { fromYear: 2020, toYear: Math.min(2029, new Date().getFullYear()), type: "album", includeCompilations: false, offset: 0, limit: 50 });
   expect(titles()).toEqual(["Record 1", "Record 2"]);
   await press("1970s");
   expect(call).toHaveBeenLastCalledWith("get_period_popularity", expect.objectContaining({ fromYear: 1970, toYear: 1979 }));

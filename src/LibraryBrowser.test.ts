@@ -608,6 +608,16 @@ describe('saved library views', () => {
     expect(call.mock.calls.every(([command]) => command === 'list_library_entity_tracks')).toBe(true);
   });
 
+  it('plays all saved tracks from the artist header while its albums are listed', async () => {
+    const call = vi.fn(async (command: string) => command === 'list_library_entity_tracks' ? { tracks: [saved], total: 1 } : { items: [], total: 0 });
+    const browserState = { ...initialLibraryBrowserState(), tab: 'artists' as const, entity: { ...artist, trackCount: 1 }, section: 'albums' as const, query: 'unrelated album' };
+    const { target, props } = render({ browserState, call }); await settle();
+    target.querySelector<HTMLButtonElement>('.entity-header .collection-play')!.click();
+    await settle();
+    expect(props.onPlay).toHaveBeenCalledWith(saved, [saved], 0);
+    expect(call).toHaveBeenCalledWith('list_library_entity_tracks', expect.objectContaining({ id: artist.id, query: '' }));
+  });
+
   it('loads every matching page before queueing all saved tracks', async () => {
     const all = Array.from({ length: 401 }, (_, index): Track => ({ ...saved, id: `fixture:saved-${index}`, providerId: `saved-${index}`, title: `Saved song ${index}` }));
     const call = vi.fn(async (_command: string, args?: Record<string, unknown>) => {
@@ -765,7 +775,7 @@ describe('saved library views', () => {
     const rows = () => [...document.querySelectorAll<HTMLButtonElement>('dialog button.sheet-row')];
     const call = vi.fn(async () => ({ items: [], total: 0 }));
     const header = render({ browserState: { ...initialLibraryBrowserState(), tab: 'artists', entity: artist }, call }); await settle();
-    expect([...header.target.querySelectorAll('.artist-banner .artist-actions button')].map(button => button.getAttribute('aria-label'))).toEqual(['More actions for Artist']);
+    expect([...header.target.querySelectorAll('.artist-banner .artist-actions button')].map(button => button.getAttribute('aria-label'))).toEqual(['Play Artist', 'More actions for Artist']);
     header.target.querySelector<HTMLButtonElement>('[aria-label="More actions for Artist"]')!.click(); await settle();
     expect(rows()[0]!.textContent).toBe('Browse catalog');
     clearRendered();

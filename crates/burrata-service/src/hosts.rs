@@ -193,6 +193,23 @@ pub trait PlaylistExportHost: Send + Sync {
     ) -> Result<Value, String>;
 }
 
+/// Playlist export through the engine.
+pub struct MixxxExport;
+impl PlaylistExportHost for MixxxExport {
+    fn export_mixxx_playlist(
+        &self,
+        store: &burrata_store::storage::Store,
+        settings: &burrata_core::models::Settings,
+        playlist_id: &str,
+    ) -> Result<Value, String> {
+        let result =
+            burrata_engine::playlist_sync::export_mixxx_playlist(store, settings, playlist_id)?;
+        Ok(
+            serde_json::json!({"path":result.path,"exported":result.exported,"missing":result.missing,"total":result.total}),
+        )
+    }
+}
+
 /// Maps a playlist to the one that may be edited: synced or protected
 /// playlists are edited through a personal copy (the app's playlist sync owns
 /// that rule).

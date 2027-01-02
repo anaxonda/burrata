@@ -1165,6 +1165,74 @@ async fn withdrawal_reaches_the_relay_before_first_delivery_and_survives_restart
     assert!(keys.get(AI).unwrap().is_some());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_setlist_key_follows_the_ai_key_switch_between_owner_devices() {
+    use burrata_daemon::sync_peers::CredentialSecrets;
+    use burrata_providers::connections::ConnectionManager;
+    use burrata_store::{hooks::NoopStoreHooks, storage::Store};
+    const KEY: &str = "fixture-setlist-key-7310";
+    let hub = node("Hub", true).await;
+    let client = |name: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = Arc::new(MemoryKeyring::default());
+        let peers = Arc::new(StoredPeerDirectory::new(dir.path(), keys.clone()));
+        let token = hub.daemon.devices.create(name, Tier::Manage).unwrap().1;
+        hub.add_to(&peers, &token);
+        let store = Arc::new(
+            Store::open(&dir.path().join("local.sqlite"), Arc::new(NoopStoreHooks)).unwrap(),
+        );
+        let manager = Arc::new(ConnectionManager::with_keyring(store.clone(), keys.clone()));
+        let sync = DeviceSyncService::new(
+            store.clone(),
+            peers,
+            Arc::new(CredentialSecrets(keys.clone())),
+            Arc::new(BuiltinConnections {
+                store,
+                manager: manager.clone(),
+                sign_ins: None,
+            }),
+            name,
+            false,
+        );
+        (dir, manager, sync, keys)
+    };
+    let (_d, source, desktop, _) = client("Desktop");
+    let (_p, target, phone, _) = client("Phone");
+    join_service(&desktop, &hub, all()).await;
+    join_service(&phone, &hub, all()).await;
+    desktop.sync_now(None).await.unwrap();
+    phone.sync_now(None).await.unwrap();
+    desktop.sync_now(None).await.unwrap();
+    desktop.approve_device("Phone").await.unwrap();
+    phone.approve_device("Desktop").await.unwrap();
+    source.set_credential("setlistfm", KEY, false).unwrap();
+    let round = || async {
+        phone.sync_now(None).await.unwrap();
+        desktop.sync_now(None).await.unwrap();
+        desktop.reseal(false).await.unwrap();
+        desktop.sync_now(None).await.unwrap();
+        phone.sync_now(None).await.unwrap();
+    };
+    let received = || target.credential("setlistfm").unwrap();
+
+    // Off, as for the AI key: it stays on this device.
+    round().await;
+    assert_eq!(received(), None);
+    // On at the sender only: the other device has not agreed to receive keys.
+    desktop.set_ai_key_enabled(true).unwrap();
+    round().await;
+    assert_eq!(received(), None);
+    phone.set_ai_key_enabled(true).unwrap();
+    round().await;
+    assert_eq!(received().as_deref(), Some(KEY));
+    // No status read gives it back.
+    for status in [desktop.status().unwrap(), phone.status().unwrap()] {
+        assert!(!status.to_string().contains(KEY), "{status}");
+    }
+    assert!(!format!("{:?}", source.settings().unwrap()).contains(KEY));
+    hub.daemon.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn connection_secrets_are_sealed_for_the_phone_and_unreadable_by_the_hub() {
     const SECRET: &str = "slskd-super-secret-key-0451";
@@ -2045,6 +2113,9 @@ async fn a_hub_cannot_flip_its_role_opt_itself_in_or_endorse_a_device() {
     sync_all(&[&desktop, &hub]).await;
     let hub_id = hub.sync().device_id().unwrap();
     let hub_keys = keys_of(&hub);
+    // No exchange after this: a hub that saw the forged record would publish its real one again,
+    // which the desktop, having seen the forged record's higher number, ignores as a replay.
+    hub.daemon.shutdown().await;
     // The hub publishes a fresh record: hub:false, wants every connection.
     let flipped = record_with(
         &hub_id,

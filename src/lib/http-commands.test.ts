@@ -38,6 +38,25 @@ type Schema = {
 };
 const registry = new Map((commands as Entry[]).map((entry) => [entry.name, entry]));
 
+const handlerSources = import.meta.glob("../../crates/burrata-service/src/handlers/*.rs", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+}) as Record<string, string>;
+
+/** The registry's tools of the desktop window alone, read from the service's own `window_only`. No browser is offered them. */
+function windowOnlyTools(): Set<string> {
+  const source = (module: string) => handlerSources[`../../crates/burrata-service/src/handlers/${module}.rs`];
+  const groups = /pub fn window_only\([\s\S]*?\n}/.exec(source("mod"))![0];
+  return new Set(
+    [...groups.matchAll(/(\w+)::NAMES/g)].flatMap(([, module]) => {
+      const names = /const NAMES: &\[&str\] = &\[([\s\S]*?)\];/.exec(source(module))![1];
+      return [...names.matchAll(/"(\w+)"/g)].map((match) => match[1]);
+    }),
+  );
+}
+const windowOnly = windowOnlyTools();
+
 /** The subset of JSON Schema the catalog uses; returns the first violation or null. */
 function violation(value: unknown, schema: Schema, at = "$"): string | null {
   if (schema.anyOf) {
@@ -180,6 +199,7 @@ describe("command to tool table", () => {
   it("only maps to tools that exist in the daemon registry", () => {
     const unknown = Object.entries(COMMAND_TOOLS).filter(([, mapping]) => !registry.has(mapping.tool));
     expect(unknown).toEqual([]);
+    expect(Object.values(COMMAND_TOOLS).filter((mapping) => windowOnly.has(mapping.tool))).toEqual([]);
   });
 
   it("has a recorded UI request for every mapped command", () => {
@@ -318,7 +338,8 @@ describe("web parity: every UI command is supported on the web or explicitly des
   it("does not hide a working server tool behind an empty answer", () => {
     // Read at startup and in Settings; a server's own tool check is not shown there.
     const byChoice = ["check_dependencies"];
-    expect(Object.keys(WEB_EMPTY_RESULTS).filter((command) => registry.has(command))).toEqual(byChoice);
+    expect(windowOnly).toContain("get_diagnostics");
+    expect(Object.keys(WEB_EMPTY_RESULTS).filter((command) => registry.has(command) && !windowOnly.has(command))).toEqual(byChoice);
   });
 
   it("never answers a desktop-only command with a tool or an empty result", () => {

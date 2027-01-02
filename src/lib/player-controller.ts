@@ -86,6 +86,7 @@ export class LocalPlayerController implements PlayerController {
     }
     if (page.add) {
       actions.play = actions.select = { label: "Play" };
+      if (page.profile === "owner" && page.hostTools) actions.play_directory_radio = { label: "Play" };
       actions.append = { label: "Add to queue" };
       if (page.playNext) actions.playNext = { label: "Play next" };
       actions.replace = { label: "Replace queue" };

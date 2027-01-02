@@ -16,6 +16,10 @@
       "reason": "",
       "status": "supported"
     },
+    "add_browser_track_to_playlist": {
+      "reason": "",
+      "status": "supported"
+    },
     "add_custom_radio_station": {
       "reason": "",
       "status": "supported"
@@ -921,6 +925,10 @@
       "status": "supported"
     },
     "identify_radio_station": {
+      "reason": "",
+      "status": "supported"
+    },
+    "import_browser_snapshot": {
       "reason": "",
       "status": "supported"
     },
@@ -2181,6 +2189,122 @@
       "status": "supported"
     },
     "explain_lyrics_word": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_jobs": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_diagnostics": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_assets_for_paths": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_asset_presence_for_paths": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_analysis_status_for_assets": {
+      "reason": "",
+      "status": "supported"
+    },
+    "cancel_playback_resolution": {
+      "reason": "",
+      "status": "supported"
+    },
+    "remove_playback_history_entry": {
+      "reason": "",
+      "status": "supported"
+    },
+    "export_playback_diagnostics": {
+      "reason": "",
+      "status": "supported"
+    },
+    "export_portable_playlist": {
+      "reason": "",
+      "status": "supported"
+    },
+    "playlist_watcher_running": {
+      "reason": "",
+      "status": "supported"
+    },
+    "cancel_remote_read": {
+      "reason": "",
+      "status": "supported"
+    },
+    "preview_local_audio_import": {
+      "reason": "",
+      "status": "supported"
+    },
+    "apply_local_audio_import": {
+      "reason": "",
+      "status": "supported"
+    },
+    "import_local_file": {
+      "reason": "",
+      "status": "supported"
+    },
+    "seed_subsonic": {
+      "reason": "",
+      "status": "supported"
+    },
+    "save_current_track_lyrics_to_file": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_automation_status": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_automation_permissions": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_automation_frontend_ready": {
+      "reason": "",
+      "status": "supported"
+    },
+    "automation_playback_complete": {
+      "reason": "",
+      "status": "supported"
+    },
+    "automation_queued_playback_update": {
+      "reason": "",
+      "status": "supported"
+    },
+    "automation_layout_complete": {
+      "reason": "",
+      "status": "supported"
+    },
+    "automation_search_ui_complete": {
+      "reason": "",
+      "status": "supported"
+    },
+    "automation_search_controls_complete": {
+      "reason": "",
+      "status": "supported"
+    },
+    "automation_player_panel_complete": {
+      "reason": "",
+      "status": "supported"
+    },
+    "automation_ui_navigation_complete": {
+      "reason": "",
+      "status": "supported"
+    },
+    "window_closing": {
+      "reason": "",
+      "status": "supported"
+    },
+    "window_companion": {
+      "reason": "",
+      "status": "supported"
+    },
+    "window_reply": {
       "reason": "",
       "status": "supported"
     }

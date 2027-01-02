@@ -8,12 +8,52 @@ use std::sync::Arc;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use serde_json::Value as JsonValue;
 use tauri::AppHandle;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use tauri::Manager;
 
 use crate::playback::PlaybackService;
+
+/// What these controls act on: the engine here, or the separate player behind the window.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+pub trait MediaPlayer: Send + Sync + 'static {
+    /// Whether the controls may act at all.
+    fn enabled(&self) -> bool;
+    fn snapshot(&self) -> JsonValue;
+    fn subscribe(&self) -> tokio::sync::watch::Receiver<JsonValue>;
+    fn execute(
+        &self,
+        action: &'static str,
+        position: Option<f64>,
+        volume: Option<f64>,
+    ) -> BoxFuture<'_, Result<(), String>>;
+}
+
+impl MediaPlayer for PlaybackService {
+    fn enabled(&self) -> bool {
+        self.native_enabled()
+    }
+    fn snapshot(&self) -> JsonValue {
+        PlaybackService::snapshot(self)
+    }
+    fn subscribe(&self) -> tokio::sync::watch::Receiver<JsonValue> {
+        PlaybackService::subscribe(self)
+    }
+    fn execute(
+        &self,
+        action: &'static str,
+        position: Option<f64>,
+        volume: Option<f64>,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.execute_ids(action, Vec::new(), None, position, volume)
+                .await
+                .map(|_| ())
+        })
+    }
+}
 
 /// Keeps the OS media session alive while the Tauri application is running.
 pub struct SystemMediaService {
@@ -27,7 +67,7 @@ impl SystemMediaService {
     /// Call during Tauri setup, while the main window and its native handle are
     /// available. On Linux this is deliberately a no-op; Linux MPRIS remains
     /// owned by the existing `MprisService`.
-    pub fn start(app: AppHandle, playback: Arc<PlaybackService>) -> Result<Self, String> {
+    pub fn start(app: AppHandle, playback: Arc<dyn MediaPlayer>) -> Result<Self, String> {
         #[cfg(target_os = "macos")]
         {
             start_native(app, playback)
@@ -61,7 +101,7 @@ impl Drop for SystemMediaService {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn start_native(
     app: AppHandle,
-    playback: Arc<PlaybackService>,
+    playback: Arc<dyn MediaPlayer>,
 ) -> Result<SystemMediaService, String> {
     use souvlaki::{MediaControlEvent, MediaControls, PlatformConfig};
     // Tauri's setup callback is entered after its main native event loop and
@@ -122,6 +162,94 @@ fn start_native(
     })
 }
 
+/// The controls of a player without a window (Windows), held only while `wanted`: one thread
+/// owns the hidden window, serves its messages and updates what is shown. Dropping this ends it.
+#[cfg(target_os = "windows")]
+pub struct WindowlessControls(Arc<std::sync::atomic::AtomicBool>);
+
+#[cfg(target_os = "windows")]
+impl Drop for WindowlessControls {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn hold_while(
+    playback: Arc<dyn MediaPlayer>,
+    wanted: impl Fn() -> bool + Send + 'static,
+    runtime: tokio::runtime::Handle,
+) -> std::io::Result<WindowlessControls> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = stop.clone();
+    std::thread::Builder::new()
+        .name("burrata-media-controls".into())
+        .spawn(move || {
+            let hwnd = match controls_window() {
+                Ok(hwnd) => hwnd,
+                Err(error) => return log::warn!("System media controls unavailable: {error}"),
+            };
+            let mut held = None;
+            let mut shown = std::time::Instant::now();
+            while !stopped.load(Ordering::Acquire) {
+                let wanted = wanted();
+                if !wanted {
+                    held = None;
+                } else if held.is_none() {
+                    held = controls_for(Some(hwnd), &playback, &runtime)
+                        .map_err(|error| log::warn!("{error}"))
+                        .ok();
+                }
+                if shown.elapsed() >= Duration::from_secs(1) {
+                    shown = std::time::Instant::now();
+                    if let Some(controls) = held.as_mut() {
+                        update_controls(controls, playback.snapshot());
+                    }
+                }
+                // SAFETY: a plain message loop for this thread's own window; `message` is
+                // written by PeekMessageW before it is read.
+                unsafe {
+                    let mut message: MSG = std::mem::zeroed();
+                    while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        TranslateMessage(&message);
+                        DispatchMessageW(&message);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        })?;
+    Ok(WindowlessControls(stop))
+}
+
+#[cfg(target_os = "windows")]
+fn controls_for(
+    hwnd: Option<*mut std::ffi::c_void>,
+    playback: &Arc<dyn MediaPlayer>,
+    runtime: &tokio::runtime::Handle,
+) -> Result<souvlaki::MediaControls, String> {
+    use souvlaki::{MediaControls, PlatformConfig};
+    let mut controls = MediaControls::new(PlatformConfig {
+        display_name: "Burrata",
+        dbus_name: "org.burrata.player",
+        hwnd,
+    })
+    .map_err(|error| format!("cannot initialize system media controls: {error}"))?;
+    let (playback, runtime) = (playback.clone(), runtime.clone());
+    controls
+        .attach(move |event| {
+            let playback = playback.clone();
+            runtime.spawn(async move {
+                let _ = dispatch_event(playback, event).await;
+            });
+        })
+        .map_err(|error| format!("cannot attach system media controls: {error}"))?;
+    Ok(controls)
+}
+
 /// A hidden top-level window that lives as long as the app. It is made on the setup thread,
 /// whose event loop serves it.
 #[cfg(target_os = "windows")]
@@ -155,11 +283,11 @@ fn controls_window() -> Result<*mut std::ffi::c_void, String> {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 async fn dispatch_event(
-    playback: Arc<PlaybackService>,
+    playback: Arc<dyn MediaPlayer>,
     event: souvlaki::MediaControlEvent,
 ) -> Result<(), String> {
     use souvlaki::{MediaControlEvent as Event, SeekDirection};
-    if !playback.native_enabled() {
+    if !playback.enabled() {
         return Ok(());
     }
     let snapshot = playback.snapshot();
@@ -219,15 +347,12 @@ async fn dispatch_event(
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 async fn execute(
-    playback: Arc<PlaybackService>,
-    action: &str,
+    playback: Arc<dyn MediaPlayer>,
+    action: &'static str,
     position: Option<f64>,
     volume: Option<f64>,
 ) -> Result<(), String> {
-    playback
-        .execute_ids(action, Vec::new(), None, position, volume)
-        .await
-        .map(|_| ())
+    playback.execute(action, position, volume).await
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]

@@ -7,7 +7,7 @@
 //! * These routes are mounted on the loopback listener only, and only when the player is started
 //!   for a window.
 //! * The scope is decided here, once: every call runs as [`CallerScope::LocalApp`].
-use crate::service::DaemonService;
+use crate::{service::DaemonService, window_host::DaemonWindow};
 use axum::{
     extract::{DefaultBodyLimit, Request as HttpRequest, State},
     http::StatusCode,
@@ -31,8 +31,9 @@ use serde_json::{json, Value};
 use std::{net::SocketAddr, sync::Arc};
 use tokio::sync::{broadcast, watch};
 
-/// A window call carries what the app's own commands carry (lists of ids, queue edits).
-const BODY_LIMIT: usize = 4 * 1024 * 1024;
+/// A window call carries what the app's own commands carry (lists of ids, queue edits). The
+/// largest is the window's picture of itself: a PNG of up to 8 MiB, as text.
+const BODY_LIMIT: usize = 12 * 1024 * 1024;
 
 /// Playback events before they are cleaned for other clients; the window alone receives these.
 pub type RawPlayback = broadcast::Sender<Arc<(String, Value)>>;
@@ -51,6 +52,8 @@ struct WindowState {
     host: Arc<str>,
     /// Its own: a replayed answer holds file paths and must never reach another caller.
     idempotency: Arc<IdempotencyCache>,
+    /// Requests for the window itself; each event stream counts as a window.
+    window: Option<Arc<DaemonWindow>>,
 }
 
 /// The routes to merge into the listener bound to `addr`. Refuses any address but a loopback one.
@@ -60,6 +63,7 @@ pub(crate) fn router(
     playback: RawPlayback,
     stop: watch::Receiver<bool>,
     credential: LocalCredential,
+    window: Option<Arc<DaemonWindow>>,
     addr: SocketAddr,
 ) -> Result<Router, String> {
     if !addr.ip().is_loopback() {
@@ -73,6 +77,7 @@ pub(crate) fn router(
         credential,
         host: addr.to_string().into(),
         idempotency: Arc::new(IdempotencyCache::new()),
+        window,
     };
     Ok(Router::new()
         .route("/v1/window/tools", get(tools))
@@ -94,6 +99,7 @@ async fn guard(State(state): State<WindowState>, request: HttpRequest, next: Nex
         )
             .into_response();
     }
+    crate::quit::note_activity();
     next.run(request).await
 }
 
@@ -106,7 +112,8 @@ async fn tools(State(state): State<WindowState>) -> Json<Value> {
             .map(burrata_service::CommandSpec::tool_definition)
             .collect()
     });
-    Json(json!({"tools": tools}))
+    // The build too: a window of another one replaces this player, or says so.
+    Json(json!({"tools": tools, "server": crate::version::server_json()}))
 }
 
 async fn call(State(state): State<WindowState>, Json(call): Json<ToolCall>) -> Json<Value> {
@@ -141,10 +148,11 @@ async fn events(State(state): State<WindowState>) -> impl IntoResponse {
         state.bus.subscribe(None, NameFilter::parse(None)),
         state.playback.subscribe(),
         state.stop.clone(),
+        state.window.as_ref().map(DaemonWindow::attach),
     );
     let stream = futures_util::stream::unfold(
         feed,
-        |(mut bus, mut playback, mut stop)| async move {
+        |(mut bus, mut playback, mut stop, mut attached)| async move {
             let message = loop {
                 tokio::select! {
                     message = bus.next() => match message? {
@@ -159,6 +167,12 @@ async fn events(State(state): State<WindowState>) -> impl IntoResponse {
                         }
                         Err(broadcast::error::RecvError::Closed) => return None,
                     },
+                    Some(request) = async {
+                        match attached.as_mut() {
+                            Some(attached) => attached.requests.recv().await,
+                            None => None,
+                        }
+                    } => break request,
                     // The guard `wait_for` returns must not live into the stream's state.
                     _ = async { let _ = stop.wait_for(|stopped| *stopped).await; } => return None,
                 }
@@ -166,9 +180,10 @@ async fn events(State(state): State<WindowState>) -> impl IntoResponse {
             let event = Event::default().data(message.to_string());
             Some((
                 Ok::<_, std::convert::Infallible>(event),
-                (bus, playback, stop),
+                (bus, playback, stop, attached),
             ))
         },
     );
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    // Often, so that a window that is gone is noticed soon: its requests end with its stream.
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(2)))
 }

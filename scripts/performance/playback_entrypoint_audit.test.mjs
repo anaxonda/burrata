@@ -9,7 +9,7 @@ const spec = {
 };
 
 test('audit search enums conform to the native renderer API contract', async () => {
-  const native = await readFile(new URL('../../src-tauri/src/automation.rs', import.meta.url), 'utf8');
+  const native = await readFile(new URL('../../crates/burrata-service/src/page_requests/navigation.rs', import.meta.url), 'utf8');
   const helper = await readFile(new URL('./playback_entrypoint_audit.mjs', import.meta.url), 'utf8');
   for (const [nativeName, helperName] of [['SEARCH_UI_KINDS', 'SEARCH_KINDS'], ['SEARCH_UI_SOURCE_IDS', 'SEARCH_SOURCES']]) {
     const nativeArray = native.match(new RegExp(`const ${nativeName}[^=]*=\\s*&\\[([\\s\\S]*?)\\];`));

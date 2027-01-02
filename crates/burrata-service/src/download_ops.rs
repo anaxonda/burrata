@@ -954,8 +954,15 @@ impl DownloadService {
             ctx
         };
         workers.1.retain(|handle| !handle.is_finished());
+        // The worker acts for whoever asked; a restored job has only what its songs recorded.
+        let marks = crate::handlers::CallerMarks::capture();
         workers.1.push(tokio::spawn(async move {
-            service.run(ctx, op, indices, rx).await;
+            let _ = marks
+                .scope(Box::pin(async move {
+                    service.run(ctx, op, indices, rx).await;
+                    Ok(Value::Null)
+                }))
+                .await;
         }));
     }
 
@@ -1058,12 +1065,11 @@ impl DownloadService {
                 self.emit(&ctx, &op, Some(index));
 
                 let outcome = match pick {
-                    // Skipped with its reason; the other songs download as usual.
-                    _ if track.provider == burrata_providers::relisten::PROVIDER => {
-                        Err(Outcome::Skipped(
-                            burrata_providers::relisten::playback::DOWNLOAD_REFUSED.into(),
-                        ))
-                    }
+                    // Its own tape is the only source; nothing is searched.
+                    _ if track.provider == burrata_providers::relisten::PROVIDER => Ok((
+                        burrata_providers::relisten::download::candidate(&track),
+                        true,
+                    )),
                     Some(candidate) => Ok((candidate, true)),
                     None if !op.params.auto => Err(Outcome::Skipped(
                         "A source choice is required for this track".into(),
@@ -1762,6 +1768,10 @@ impl DownloadService {
             }
             inner.cancelled = false;
             inner.matching = true;
+            // A retry by someone who may not spend keeps it so; the mark only ever adds.
+            for entry in &mut inner.tracks {
+                entry.track = download_caller(std::mem::take(&mut entry.track));
+            }
             if let Some(tx) = &inner.cancel {
                 tx.send_replace(true);
             }
@@ -2374,6 +2384,7 @@ impl CtxSourceOps {
 /// Keep the caller's spending restrictions when the download moves to a worker.
 pub(crate) fn download_caller(mut track: Track) -> Track {
     if !crate::dispatch::may_spend()
+        || burrata_store::storage::is_non_owner_call()
         || !crate::device_sync::CALLER
             .try_with(|caller| caller.owner)
             .unwrap_or(true)
@@ -2634,8 +2645,10 @@ pub async fn enqueue_job(
     options: EnqueueOptions<'_>,
 ) -> Result<DownloadJob, String> {
     // Any other file would be a different recording from the tape.
-    if track.provider == burrata_providers::relisten::PROVIDER {
-        return Err(burrata_providers::relisten::playback::DOWNLOAD_REFUSED.into());
+    if track.provider == burrata_providers::relisten::PROVIDER
+        && candidate.provider != burrata_providers::relisten::PROVIDER
+    {
+        return Err(burrata_providers::relisten::playback::NOT_A_SOURCE.into());
     }
     if !track.provenance.is_object() {
         track.provenance = json!({});

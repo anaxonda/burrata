@@ -21,6 +21,7 @@
     filterActive = false,
     collapseByDefault = false,
     rowMenu = false,
+    moveInMenu = false,
     assignments,
     collections,
     activeCollectionId,
@@ -39,6 +40,8 @@
     collapseByDefault?: boolean;
     /** A visible ⋯ on each playlist row, opening the same menu as right click. */
     rowMenu?: boolean;
+    /** Phones: "Move to section" is in the row's ⋯ menu, so the row draws no list of its own. */
+    moveInMenu?: boolean;
     assignments: PlaylistSectionAssignments;
     collections: PlaylistCollection[];
     activeCollectionId: string;
@@ -161,11 +164,11 @@
             <button class="playlist-title" onclick={() => onPlaylist(playlist.id)} oncontextmenu={(event) => { event.preventDefault(); onPlaylistContext(playlist.id, event); }}>
               <span class="playlist-cover" aria-hidden="true"><PlaylistArtwork coverUrl={playlist.artworkUrl} urls={artworkById[playlist.id] ?? []} /></span><span class="playlist-copy"><strong>{playlist.name}</strong><small>{playlist.trackCount} {playlist.trackCount === 1 ? "track" : "tracks"}</small></span>
             </button>
-            <label class="move-control"><span class="visually-hidden">Move {playlist.name} to section</span>
+            {#if !moveInMenu}<label class="move-control"><span class="visually-hidden">Move {playlist.name} to section</span>
               <select aria-label={`Move ${playlist.name}`} value={section && assignments[playlist.id] === section.id ? section.id : ""} onchange={(event) => moveFromSelector(playlist.id, event.currentTarget.value)}>
                 <option value="">Unsorted</option>{#each sections as target (target.id)}<option value={target.id}>{target.name}</option>{/each}
               </select>
-            </label>
+            </label>{/if}
             {#if rowMenu}
               <button type="button" class="playlist-row-menu" aria-label={`More actions for ${playlist.name}`} aria-haspopup="dialog" title="More actions"
                 onclick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); onPlaylistContext(playlist.id, new MouseEvent("contextmenu", { clientX: rect.right, clientY: rect.bottom })); }}><MenuIcon name="more" size="1.2em" /></button>

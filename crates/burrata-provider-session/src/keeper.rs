@@ -383,7 +383,7 @@ fn check_shape(provider: Provider, credential: &SecretString) -> Result<(), Keep
 
 /// A YouTube login becomes the session JSON the verifier and the sync format use: the
 /// captured cookies plus the page context, with the identity left pending until verified.
-fn youtube_credential(
+pub fn youtube_credential(
     captured: &crate::traits::CapturedLogin,
 ) -> Result<SecretString, KeeperError> {
     let context = match &captured.page_context {

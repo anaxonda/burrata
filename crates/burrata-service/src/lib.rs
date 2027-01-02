@@ -40,16 +40,22 @@ pub mod keeper_host;
 pub mod keeper_transport;
 pub mod legacy_chapters;
 pub mod local_credential;
+pub mod local_files;
 pub mod local_import;
+pub mod lyrics_file;
 pub mod media_server;
 pub mod notes;
 pub mod ownership;
+pub mod page_requests;
 pub mod play_view;
+pub mod playback_report;
+pub mod playlist_enrichment;
 pub mod policy;
 pub mod radio_song;
 mod registry;
 pub mod saf_library;
 pub mod secrets;
+pub mod server_link;
 pub mod session_http;
 pub mod share_sync;
 pub mod shared;
@@ -75,9 +81,9 @@ pub use events::{
 pub use frontend::{PauseAfterTarget, PlaybackFrontend, SpeakerInfo};
 pub use hosts::{
     ArtistLinkHost, AutoTagHost, BrowserHost, CollectionImportHost, LibraryBackfillHost,
-    LocalPlaybackGuard, PlaylistEdit, PlaylistEditHost, PlaylistEnrichmentHost, PlaylistExportHost,
-    ProviderSessionHost, ReleaseDownloadHost, ServerLibraryHost, SourceSliceHost,
-    StoreSortBackfill, UiBridge, YouTubeSupportHost,
+    LocalPlaybackGuard, MixxxExport, PlaylistEdit, PlaylistEditHost, PlaylistEnrichmentHost,
+    PlaylistExportHost, ProviderSessionHost, ReleaseDownloadHost, ServerLibraryHost,
+    SourceSliceHost, StoreSortBackfill, UiBridge, YouTubeSupportHost,
 };
 pub use registry::{Registry, RegistryError};
 pub use spec::{CommandSpec, Scope, Surfaces, DEFAULT_TIMEOUT_MS, UI_CONTROL_PREFIX};

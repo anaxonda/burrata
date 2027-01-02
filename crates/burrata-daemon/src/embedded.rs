@@ -1467,8 +1467,11 @@ fn serve_extra(
 }
 
 /// The addresses of this machine that a "Visible on" choice picks from.
-fn machine_addresses() -> (Option<IpAddr>, Option<IpAddr>) {
-    (tailscale::own_ipv4(), visibility::local_network_ip())
+async fn machine_addresses() -> (Option<IpAddr>, Option<IpAddr>) {
+    (
+        tailscale::own_ipv4_to_bind().await,
+        visibility::local_network_ip(),
+    )
 }
 
 /// What an embedded host's "Visible on" status shows: the same answer as a headless server's.
@@ -1536,12 +1539,14 @@ pub async fn start_embedded(
     let chosen = match config.visible {
         Some(visible) => {
             let (tailscale_ip, lan_ip) = if config.physical_lan_only {
-                (
-                    visible.tailscale.then(tailscale::own_ipv4).flatten(),
-                    visibility::desktop_lan_ip(),
-                )
+                let tailscale_ip = if visible.tailscale {
+                    tailscale::own_ipv4_to_bind().await
+                } else {
+                    None
+                };
+                (tailscale_ip, visibility::desktop_lan_ip())
             } else {
-                machine_addresses()
+                machine_addresses().await
             };
             if cfg!(windows)
                 && config.physical_lan_only
@@ -1892,7 +1897,7 @@ impl ShareManager {
             shown["visibleOn"] = json!(self.visible_when_off(&saved));
             shown
         };
-        let (tailscale_ip, lan_ip) = machine_addresses();
+        let (tailscale_ip, lan_ip) = machine_addresses().await;
         let running = visibility::Running {
             https: Vec::new(),
             guest: None,
@@ -1957,7 +1962,7 @@ impl ShareManager {
         if active.is_some() {
             return Ok(self.status());
         }
-        let (tailscale_ip, lan_ip) = machine_addresses();
+        let (tailscale_ip, lan_ip) = machine_addresses().await;
         let chosen = listening(self.visible(), tailscale_ip, lan_ip)?;
         let chosen = Some(chosen);
         let bind_ip = chosen

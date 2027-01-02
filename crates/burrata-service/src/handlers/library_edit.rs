@@ -3,7 +3,7 @@
 use crate::{
     args::{str_arg, string_array},
     support::{dry_run_requested, planned_change},
-    tracks::{required_track, safe_track},
+    tracks::{required_track, track_for},
     BoxFuture, CommandError, ErrorCode, ServiceCtx,
 };
 use burrata_providers::artists::ArtistRef;
@@ -212,7 +212,7 @@ pub(super) fn call<'a>(
                 if fields.is_empty() && credits.is_none() && edited_row.is_some() {
                     // Nothing differs: the edit is already in place.
                     return Ok(
-                        json!({"track": safe_track(required_track(&ctx.store, &track_id)?), "changes": []}),
+                        json!({"track": track_for(ctx.caller, required_track(&ctx.store, &track_id)?), "changes": []}),
                     );
                 }
                 if fields.is_empty() && credits.is_none() {
@@ -276,7 +276,7 @@ pub(super) fn call<'a>(
                         .map_err(fail)?;
                 }
                 ctx.notify_library();
-                Ok(json!({"track": safe_track(updated), "changes": changes}))
+                Ok(json!({"track": track_for(ctx.caller, updated), "changes": changes}))
             }
             "save_library_tracks" => {
                 // The app sends its own track rows (catalog, radio or saved); `trackIds` names saved ones.

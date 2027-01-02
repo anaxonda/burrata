@@ -100,7 +100,7 @@ These stay for guests and paired devices and must never apply to the window: all
 | `record_radio_song_playback` | SAME | same name |  |  |  | T/lib.rs:4087; S/handlers/ui_gaps.rs:780 |
 | `search_playback_history` | SAME (P) | same name |  |  |  | T/lib.rs:2115; S/handlers/history.rs:26 |
 | `clear_playback_history` | MISSING | same name | B/S |  | As above. | T/lib.rs:2136; S/handlers/destructive.rs:145 |
-| `remove_playback_history_entry` | MISSING |  | A/S |  | No tool. | T/lib.rs:2141 |
+| `remove_playback_history_entry` | MISSING |  | A/S |  | No tool. Wiring: two calls, dryRun then confirmationToken. | T/lib.rs:2141 |
 | `set_loudness_album_context` | UNUSED |  |  |  | No caller in the interface. | T/lib.rs:9604 |
 | `get_loudness_decision_for_asset` | UNUSED |  |  |  | No caller in the interface. | T/lib.rs:9592 |
 | `get_loudness_settings` | SAME | same name |  |  |  | T/lib.rs:9574; S/handlers/webui.rs:1141 |
@@ -112,8 +112,8 @@ These stay for guests and paired devices and must never apply to the window: all
 | `get_playback_diagnostics_status` | SAME | same name |  |  |  | T/lib.rs:8441; S/handlers/diagnostics.rs:40 |
 | `set_playback_diagnostics_enabled` | SAME | same name |  |  | Same service function. | T/lib.rs:8452; S/handlers/settings.rs:323 |
 | `clear_playback_diagnostics` | SAME | same name |  |  |  | T/lib.rs:8459; S/handlers/diagnostics.rs:63 |
-| `export_playback_diagnostics` | MISSING |  | A/M | LWM | Report is assembled in the app (T/lib.rs:8727-8830); move to service, window only saves. | T/lib.rs:8727 |
-| `get_diagnostics` | MISSING |  | A/S |  | Startup problems of the player; web returns []. | T/lib.rs:8433 |
+| `export_playback_diagnostics` | MISSING |  | A/M | LWM | Report is assembled in the app (T/lib.rs:8727-8830); move to service, window only saves. Wiring: the tool returns {report, eventCount}; the window saves the file. | T/lib.rs:8727 |
+| `get_diagnostics` | MISSING |  | A/S |  | Startup problems of the player; web returns []. Wiring: the restore-cleanup warning of server libraries is not included. | T/lib.rs:8433 |
 
 ### Library, tracks and notes (44)
 
@@ -204,9 +204,9 @@ These stay for guests and paired devices and must never apply to the window: all
 | `set_playlist_shortcut_binding` | SAME | same name |  |  |  | T/lib.rs:2010; S/handlers/extras.rs:123 |
 | `set_favorites_playlist` | SAME | same name |  |  |  | T/lib.rs:1965; S/handlers/extras.rs:136 |
 | `scan_local_playlists` | MISSING | same name | A/S |  | Tool hides paths and answers ids; interface expects paths. | T/lib.rs:1840; S/handlers/portable.rs:332 |
-| `sync_playlists` | MISSING (P) | same name | A/M |  | App asks Replace / Keep both / Cancel for changed DJ files (T/lib.rs:1892); tool forces without asking. | T/lib.rs:1892; S/handlers/portable.rs:471 |
+| `sync_playlists` | MISSING (P) | same name | A/M |  | App asks Replace / Keep both / Cancel for changed DJ files (T/lib.rs:1892); tool forces without asking. Wiring: a DJ file another app changed comes back as djConflict; call again with djChoice "replace" or "keepBoth". | T/lib.rs:1892; S/handlers/portable.rs:471 |
 | `playlist_watcher_running` | MISSING |  | A/M | LWM | Playlist folder watcher (T/playlist_watch.rs) runs only in the app, with event playlist-sync. | T/lib.rs:1874 |
-| `import_local_playlist` | MISSING (P) | same name | A/S |  | Tool takes a playlist id, app takes a path (also needs asset grant in window). | T/lib.rs:1929; S/handlers/portable.rs:354 |
+| `import_local_playlist` | MISSING (P) | same name | A/S |  | Tool takes a playlist id, app takes a path (also needs asset grant in window). Wiring: the window passes `path` (other callers pass playlistId), then grants asset access itself. | T/lib.rs:1929; S/handlers/portable.rs:354 |
 | `redownload_legacy_chapters` | SAME | same name |  |  |  | T/lib.rs:7351; S/handlers/library_maintenance.rs:44 |
 
 ### Remote playlists, accounts and sign-in (38)
@@ -278,8 +278,8 @@ These stay for guests and paired devices and must never apply to the window: all
 | `preview_import_tracks` | SAME (P) | same name |  |  |  | T/lib.rs:7526; S/handlers/ui_gaps.rs:830 |
 | `pick_import_audio_sources` | UI ONLY |  |  |  | Folder/file dialog; the window only passes the path on. | T/lib.rs:7539 |
 | `preview_local_audio_import` | MISSING |  | A/M |  | No tool; needs file seals. | T/lib.rs:7605 |
-| `apply_local_audio_import` | MISSING |  | A/S |  | No tool; seals re-checked. | T/lib.rs:7641 |
-| `import_local_file` | MISSING |  | A/M |  | No tool; service local_import::import_file exists. | T/lib.rs:9769 |
+| `apply_local_audio_import` | MISSING |  | A/S |  | No tool; seals re-checked. Wiring: after the call the window grants the webview access to the imported files itself; the player cannot. | T/lib.rs:7641 |
+| `import_local_file` | MISSING |  | A/M |  | No tool; service local_import::import_file exists. Wiring: after the call the window grants the webview access to the imported files itself; the player cannot. | T/lib.rs:9769 |
 | `import_onetagger_discogs` | SAME | same name |  |  |  | T/lib.rs:1614; S/handlers/connections.rs:239 |
 | `take_launch_spotify_link` | UI ONLY |  |  | LWM | Single instance and launch link stay with the window; with no window, the launcher must start one. | T/lib.rs:540 |
 | `get_playlist_enrichment_status` | MISSING | same name | A/M |  | Tool exists but daemon has no enrichment host (D/lib.rs:942) and never starts the job. | T/lib.rs:8255; S/handlers/enrichment.rs:27 |
@@ -564,7 +564,7 @@ These stay for guests and paired devices and must never apply to the window: all
 | `remote_audio_control` | UI ONLY |  |  |  | Remote mode plays in this process: the window must keep a native player (built only in remote mode) or hand it to the daemon. Decision needed. | T/remote_mode.rs:719 |
 | `remote_proxy_base` | UI ONLY |  |  |  | Client of ANOTHER server; stays in the window as today. | T/remote_mode.rs:688 |
 | `get_network_share` | SAME | same name |  |  |  | T/network_share.rs:804 |
-| `set_network_share` | ADAPTED | same name |  |  | Daemon answers only when its runtime share switch is on (D/lib.rs:1028-1045); the player must set it. | T/network_share.rs:816 |
+| `set_network_share` | ADAPTED | same name |  |  | A player behind a window runs the app's own sharing (D/app_share.rs): same saved file, same answers, party included. It is the only listener on the network; the window has none. | T/network_share.rs:816 |
 | `create_share_invite` | SAME | same name |  |  |  | T/network_share.rs:829 |
 | `party_start` | ADAPTED | same name |  |  | Same party tools; app wraps them in {arguments} (src/lib/party.ts:193). | T/network_share.rs:842 |
 | `party_end` | ADAPTED | same name |  |  | Same party tools; app wraps them in {arguments} (src/lib/party.ts:193). | T/network_share.rs:853 |
@@ -572,19 +572,19 @@ These stay for guests and paired devices and must never apply to the window: all
 | `set_party_settings` | ADAPTED | same name |  |  | Same party tools; app wraps them in {arguments} (src/lib/party.ts:193). | T/network_share.rs:875 |
 | `party_block_guest` | ADAPTED | same name |  |  | Same party tools; app wraps them in {arguments} (src/lib/party.ts:193). | T/network_share.rs:886 |
 | `party_remove_queue_item` | UNUSED | same name |  |  | No caller in the interface. | T/network_share.rs:897 |
-| `get_automation_status` | MISSING |  | D/S |  | No tool (server state + UI switch). | T/lib.rs:4192 |
-| `set_automation_permissions` | MISSING |  | D/S |  | No tool sets the switches. | T/lib.rs:4201 |
+| `get_automation_status` | MISSING |  | D/S |  | No tool (server state + UI switch). Wiring: only running, permissions, playback and startupTimings; the app's other status fields are not there. | T/lib.rs:4192 |
+| `set_automation_permissions` | MISSING |  | D/S |  | No tool sets the switches. Wiring: the window alone may call it. | T/lib.rs:4201 |
 | `automation_playback_state` | UI ONLY |  |  |  | Only for the old WebView engine (native_enabled() is always true, E/playback.rs:3689); no-op in the split. | T/lib.rs:4339 |
-| `automation_playback_complete` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). | T/lib.rs:4496 |
-| `automation_queued_playback_update` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). | T/lib.rs:4484 |
+| `automation_playback_complete` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). Wiring: ignored by the player (old WebView engine). | T/lib.rs:4496 |
+| `automation_queued_playback_update` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). Wiring: ignored by the player (old WebView engine). | T/lib.rs:4484 |
 | `automation_identify_complete` | UI ONLY |  |  |  | Only for the old WebView engine (native_enabled() is always true, E/playback.rs:3689); no-op in the split. | T/lib.rs:4472 |
-| `set_automation_frontend_ready` | MISSING |  | D/L |  | UI bridge: daemon has no ui_bridge (D/lib.rs:949), so UI tools are unsupported. One channel daemon<->window replaces all these; also startup timings. | T/lib.rs:4368 |
-| `automation_layout_complete` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). | T/lib.rs:4392 |
+| `set_automation_frontend_ready` | MISSING |  | D/L |  | UI bridge: daemon has no ui_bridge (D/lib.rs:949), so UI tools are unsupported. One channel daemon<->window replaces all these; also startup timings. Wiring: send it again after the event stream reconnects; the player forgets it when the last window goes. Requests arrive as events on /v1/window/events with the app's names. | T/lib.rs:4368 |
+| `automation_layout_complete` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). Wiring: the layout report lacks nativeArtwork and artworkResource, which only a native window can add. capture_main_ui and resize_app_window are not answered by the player yet. | T/lib.rs:4392 |
 | `automation_search_ui_complete` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). | T/lib.rs:4439 |
 | `automation_search_controls_complete` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). | T/lib.rs:4461 |
 | `automation_player_panel_complete` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). | T/lib.rs:4403 |
 | `automation_ui_navigation_complete` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). | T/lib.rs:4415 |
-| `closed_window_report` | UI ONLY |  |  |  | What the closed window's page says (playing, busy), for the window's close handling. It must keep working when the player is a separate process. | T/background_window.rs:222 |
+| `closed_window_report` | UI ONLY |  |  |  | What the closed window's page says (playing, busy), for the window's close handling. It must keep working when the player is a separate process. In the split window it hides, and ends alone when the page may go (player_window/lifecycle.rs); the player stops the sound of a window that vanished with the setting off (D/window_life.rs). Leaving, it hands the page's preferences to the player (memory only) for backups made while there is no window; a player no window ever reached backs up without them, as a server does. Scheduled backups of the app's library run in the player from the first window on (the page hands its preferences over when ready); pruning keeps the newest archive that holds preferences. | T/background_window.rs:222 |
 | `set_now_playing_fullscreen` | UI ONLY |  |  |  | The window itself / its artwork cache. | T/lib.rs:3046 |
 | `open_external_url` | UI ONLY |  |  | LWM | xdg-open / open / rundll32. | T/lib.rs:10018 |
 
@@ -652,3 +652,96 @@ Shared files that every group appends to: `commands.json`, the golden fixture (r
 6. **Guard**: every SAME and ADAPTED row needs a case or a written reason ("needs network", "needs a sign-in"); the test reads this file and `--check` runs with it. A mock window command test covers the ADAPTED commands whose body does more than one call.
 
 Limit: commands whose app body does not go through a service function cannot be compared until their group moves it there; moving is therefore part of each group's definition of done. Network, sign-in and system items need real-system checks (Windows and macOS runners).
+
+## Group C: what stays in the window, and what it needs from the player
+
+Sign-in and confirm windows, YouTube pairing, the Monochrome check and the browser
+companion stay native in the window process (they need a person and a window; the
+companion and Monochrome only work while it is open; with it closed the companion
+says "Open Burrata"). That process then has no store, playback, settings or
+keyring of its own. Only the player writes the keyring. Lines are under
+`src-tauri/src/` at `a9bd1b8c1`. In single-program mode the same calls go through
+one small trait with the in-process implementation.
+
+| Access today | Where | In the separate player |
+| --- | --- | --- |
+| Sign-in: keyring write (Spotify cookie per account, YouTube session) and read-back | managed_provider_session.rs:485-540 | Window captures, calls `import_provider_session` (existing), keeps nothing; player verifies and writes |
+| Keyring read for playback, legacy key migration, sync export/import | managed_provider_session.rs:421-470, 586-680 | Player only (keeper, device sync); not in the window |
+| Keyring delete on sign-out and reset | managed_provider_session.rs:3290-3305 | Player (`stop_managed_provider_session`, factory reset) |
+| `managed-provider-session/session.json` (accounts, opt-ins) | managed_provider_session.rs:3307-3342, record_account 3237 | Player writes (same file since a9bd1b8c1); window reads status by tool |
+| Playback caches invalidated on account change (acquisition, previews, native sources) | lib.rs:4518-4537, 4569-4589; managed_provider_session.rs:3229 | Inside the player after import/stop; window does nothing |
+| Confirm account, restore remote playlist connection | lib.rs:4657-4684 | `confirm_managed_provider_account` (existing, player) after the import |
+| YouTube handoff code and session from the extension | managed_provider_session.rs:541, 687; browser_bridge.rs:950-987 | Window keeps code and check; the accepted session goes to `import_provider_session` |
+| Monochrome check: proof and session held in memory, events | monochrome_check.rs:103-175; lib.rs:10450-10465 | The player plays Monochrome and asks the open window for the proof or session each time (D/window_monochrome.rs, player_window/monochrome.rs); with no window, silently the next source |
+| Companion: import preview and apply | browser_bridge.rs:654, 717 | Player commands (window tools over collection_imports) |
+| Companion: chart import | browser_bridge.rs:726 | Player command |
+| Companion: list target playlists | browser_bridge.rs:753 | `list_collections` |
+| Companion: add one track to a playlist (write lock, editable copy, favorites) | browser_bridge.rs:828-850 | One player command doing all four steps |
+| Companion: import status events, main window | browser_bridge.rs:551, 580, 656, 731, 839, 923-940, 1100 | Window's own events; the player announces library changes itself |
+| Companion: provider operations for remote playlists (the player asks, the extension answers) | browser_bridge.rs:359, 607; lib.rs:10589 | Not available in the player: native sign-in transport only |
+| `request_browser_import`, `get_browser_status` | lib.rs:4509, 4695 | Window native (the bridge is there) |
+| Browser host registration (manifest files) | lib.rs:589-596 | Window native, no player data |
+| Library and download server link: files in the profile, token in keyring, reads settings, stops playback | remote_mode.rs:82, 143, 291, 353, 530, 616 | Move to service code as player commands (no window needed) |
+
+Companion commands in the player: `preview_browser_snapshot` and
+`apply_collection_import` (existing), `import_browser_snapshot` and
+`add_browser_track_to_playlist` (window only). The bridge calls them through
+`CompanionLibrary` (the store itself in single-program mode; the window supplies
+its own).
+
+| Functions lost in split mode | State |
+| --- | --- |
+| Monochrome and the browser companion need an open window | Agreed |
+| Remote playlist operations through the extension | Player asks the window (`companion.providerOperation`, claude-69-split-c-remote); the window must answer it |
+| Library and download server linking, linked downloads | Moved to service code (claude-69-split-c-remote) |
+
+Left for whoever wires the window:
+
+- On `window-app-request` of kind `companion.providerOperation`, call
+  `provider_operation(provider, operation, args)` on the app's
+  `ManagedProviderSession` and answer with `window_reply`.
+- Give the browser bridge a `CompanionLibrary` that calls the four tools.
+- Hand a finished sign-in to `import_provider_session` and keep nothing: the
+  player alone writes the keyring.
+- Without a window the companion's native host answers "Open Burrata".
+
+## The window so far (claude-69-thin-window)
+
+`src-tauri/src/player_window/`, only with `BURRATA_SEPARATE_PLAYER=1`. It attaches to the library's
+player or starts one (`player_command` is the one place that names the program) and answers every
+page command in one of these ways; `player_split_functions.py --check` fails on a row that none
+answers:
+
+| How | Where |
+| --- | --- |
+| Passed on unchanged, and `call_shared_tool` | forwarded.rs (written by the script) |
+| Reshaped as the app's own command does it | adapted.rs |
+| Dialogs, dropped files, file manager, mpv, browser host, remote switch | native.rs |
+| Sign-in windows, browser extension, YouTube handoff | companion.rs, sign_in.rs |
+| The app's own commands that need no library | mod.rs `SHARED` |
+| Not yet: `set_network_share` | script `PENDING` |
+
+Pictures: the page gets the same cache file paths as from the app and reads them through the
+app's asset protocol, which the window opens for the library's `artwork` folder alone. No address
+carries the window value.
+
+It also answers the player's `window-app-request` (companion operations, picture, size) and reports
+with `window_companion` whether an extension is connected.
+
+### Functions lost or different in split mode
+
+| Difference | State |
+| --- | --- |
+| Monochrome lossless is not played yet: the player has to ask an open window for the audio, and take the next source silently without one or after a short wait | **To do** after step 4, before the default switches |
+| Sign-in operations that only the app's webview session could do are not asked of the window; it asks the extension | Open: the player's own clients have not been compared operation by operation |
+| Monochrome check and browser extension need an open window | Agreed |
+| `search_artists` ignores `pageSize`; a candidate search cannot be cancelled by generation | Small |
+| Webview playback capture and identification reports are accepted and unused | Native playback only |
+| Closing the window ends the player when idle rules allow; tray, media keys, artwork, network sharing | Steps 2, 4, 5 |
+| Media keys: Linux in the player (with or without a window; Quit there ends both, Raise opens the window). Windows and macOS: in the window, so not there once "keep playing" has closed the window process | To do for keep playing; no tray exists |
+
+## Before shipped programs drop their symbols
+
+Agreed 2 Jan 2027: `strip = "symbols"` with the unstripped programs kept as a build artifact. The
+slow-query log's `callers=` (`burrata-store` `list_tracks`) reads function names from a backtrace,
+which will then be empty: give each caller a short static name first.

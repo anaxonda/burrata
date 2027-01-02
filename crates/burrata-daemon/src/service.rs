@@ -25,6 +25,12 @@ const LOGIN_WINDOW_TOOL: &str = "start_managed_provider_login";
 
 const GUIDANCE: &str = "Headless Burrata daemon: data tools and playback control (audio plays on the daemon machine's default output device; unless started with --no-playback). Commands that need the desktop window (UI tools) answer UNSUPPORTED. From a shell, use burrata-cli with --data-dir pointing at the daemon's data directory.";
 
+tokio::task_local! {
+    /// Set while a call or a listing arrives with an assistant credential of this computer. Never
+    /// for paired devices, guests, browser sessions or network clients.
+    pub(crate) static LOCAL_ASSISTANT: ();
+}
+
 pub struct DaemonService {
     pub ctx: ServiceCtx,
     pub(crate) writers: tokio::sync::watch::Sender<bool>,
@@ -39,6 +45,8 @@ pub struct DaemonService {
     /// "Share on network" control, set by the desktop's embedded host only.
     pub share: std::sync::OnceLock<Arc<dyn crate::embedded::ShareControl>>,
     /// Runtime on/off for the daemon's own network listener (the Android app).
+    /// "Share on network" as the desktop app does it, on a player behind a window.
+    pub(crate) app_share: std::sync::OnceLock<Arc<crate::app_share::AppShare>>,
     pub share_manager: std::sync::OnceLock<Arc<crate::embedded::ShareManager>>,
     /// The paired-device tools on a daemon without an embedded share host.
     pub device_tools: std::sync::OnceLock<Arc<dyn crate::embedded::ShareControl>>,
@@ -46,6 +54,11 @@ pub struct DaemonService {
     pub visibility: std::sync::OnceLock<crate::visibility::Running>,
     pub restart_signal: std::sync::OnceLock<Arc<crate::backups::RestartSignal>>,
     data_dir: std::path::PathBuf,
+    /// Set on the app's library: where its links to other servers are kept.
+    pub server_links: std::sync::OnceLock<(
+        std::path::PathBuf,
+        Arc<dyn burrata_providers::connections::CredentialStore>,
+    )>,
     /// Party mode (item 73c): state and tools of the shared party.
     pub party: Arc<crate::party::Party>,
 }
@@ -58,6 +71,15 @@ fn unsupported(what: &str) -> CommandError {
 }
 
 impl DaemonService {
+    /// What runs now; an address Tailscale reported after start-up is filled in.
+    fn running_visibility(&self) -> crate::visibility::Running {
+        let mut running = self.visibility.get().cloned().unwrap_or_default();
+        if running.tailscale_ip.is_none() {
+            running.tailscale_ip = crate::tailscale::known_ipv4();
+        }
+        running
+    }
+
     pub fn new(ctx: ServiceCtx, bus: Arc<EventBus>, data_dir: &std::path::Path) -> Arc<Self> {
         Arc::new(Self {
             ctx,
@@ -70,10 +92,12 @@ impl DaemonService {
             bus,
             share: std::sync::OnceLock::new(),
             share_manager: std::sync::OnceLock::new(),
+            app_share: std::sync::OnceLock::new(),
             device_tools: std::sync::OnceLock::new(),
             visibility: std::sync::OnceLock::new(),
             restart_signal: std::sync::OnceLock::new(),
             data_dir: data_dir.to_path_buf(),
+            server_links: std::sync::OnceLock::new(),
             party: crate::party::Party::new(),
         })
     }
@@ -124,14 +148,17 @@ impl DaemonService {
             .list()
             .iter()
             // A network client's copy is narrowed again (`narrow_capabilities`).
-            .filter(|spec| self.lists(spec, true))
+            .filter(|spec| self.offers(spec, true))
             .map(|spec| json!({"name":spec.name,"scope":spec.scope.as_str()}))
             .collect();
         Ok(json!({
             "contractVersion":burrata_core::api_version::CONTRACT_VERSION,"schemaVersion":1,
             "server":crate::version::server_json(),
             "tools":tools,"guidance":GUIDANCE,
-            "features":{"headless":true,"uiControl":false,"playbackEngine":self.ctx.playback.is_some()}
+            "features":{"headless":true,
+                "uiControl":LOCAL_ASSISTANT.try_with(|_| ()).is_ok()
+                    && self.ctx.window_bridge.is_some()
+                    && self.ui_control(),"playbackEngine":self.ctx.playback.is_some()}
         }))
     }
 
@@ -146,6 +173,24 @@ impl DaemonService {
         }
         !spec.drives_ui()
             || (own_credential && spec.name == LOGIN_WINDOW_TOOL && self.opens_login_window())
+            || self.asks_page(spec)
+    }
+
+    /// Whether this call is an assistant of this computer asking the window's page.
+    fn asks_page(&self, spec: &CommandSpec) -> bool {
+        LOCAL_ASSISTANT.try_with(|_| ()).is_ok()
+            && self.ctx.window_bridge.is_some()
+            && handlers::PAGE_TOOLS.contains(&spec.name.as_str())
+    }
+
+    /// What a listing shows: `lists`, and page tools only while the user allows them.
+    pub(crate) fn offers(&self, spec: &CommandSpec, own_credential: bool) -> bool {
+        self.lists(spec, own_credential) && (!self.asks_page(spec) || self.ui_control())
+    }
+
+    /// The user's "Allow agents to drive the UI" switch.
+    fn ui_control(&self) -> bool {
+        crate::off_worker(|| burrata_service::policy::ui_control_enabled(&self.ctx.store))
     }
 
     fn opens_login_window(&self) -> bool {
@@ -275,7 +320,11 @@ impl Handler for DaemonService {
         // Host availability applies to the embedded window too.
         // Anything `lists` offers to the host itself may be called. A host with no login window also
         // takes the sign-in call: its handler answers with a hint to sign in on a device and sync.
-        let login_hint = spec.name == LOGIN_WINDOW_TOOL && self.ctx.provider_session.is_some();
+        // An assistant of a player with a window is not one of them: it is refused like every
+        // other tool that drives the window, before its arguments are looked at.
+        let login_hint = spec.name == LOGIN_WINDOW_TOOL
+            && self.ctx.provider_session.is_some()
+            && !(LOCAL_ASSISTANT.try_with(|_| ()).is_ok() && self.ctx.window_bridge.is_some());
         if !self.lists(spec, true) && !login_hint {
             return Err(unsupported(&format!(
                 "{} (it drives the desktop window)",
@@ -286,7 +335,11 @@ impl Handler for DaemonService {
     }
 
     fn check_permission(&self, spec: &CommandSpec) -> Result<(), CommandError> {
-        Self::check_tool_permission(spec, self.permissions()?)
+        let permissions = self.permissions()?;
+        if self.asks_page(spec) {
+            return permissions.check_assistant(spec, || self.ui_control());
+        }
+        Self::check_tool_permission(spec, permissions)
     }
 
     fn check_sync_wait_permission<'a>(
@@ -324,6 +377,12 @@ impl Handler for DaemonService {
                     object.insert("dryRun".into(), json!(true));
                 }
             }
+            // The window shows a brief notice while an assistant acts on it.
+            if self.asks_page(spec) {
+                if let Some(bridge) = &self.ctx.window_bridge {
+                    bridge.notify_page("automation-ui-control", json!({"tool":spec.name}));
+                }
+            }
             // The queue belongs to the party while one runs: a device takes control of it as it is.
             if spec.name == "speakers_take" && self.party.is_active() {
                 return handlers::take_speakers_as_they_are(&self.ctx, &arguments);
@@ -352,9 +411,13 @@ impl Handler for DaemonService {
                         return Err(CommandError::failed("Daemon is stopping"));
                     }
                     let name = spec.name.clone();
+                    // Who is calling stays behind on this task unless it is taken along.
+                    let marks = handlers::CallerMarks::capture();
                     tokio::spawn(async move {
                         let _admission = admission;
-                        handlers::call(&ctx, &name, arguments).await
+                        marks
+                            .scope(Box::pin(handlers::call(&ctx, &name, arguments)))
+                            .await
                     })
                     .await
                     .map_err(|_| CommandError::failed("File worker stopped"))??
@@ -381,6 +444,15 @@ impl Handler for DaemonService {
                     self.stream.beats.guest_answer(&arguments, &store).await;
                     self.stream.beats.command(arguments, call.principal, store)
                 }
+                name if self.app_share.get().is_some()
+                    && crate::app_share::AppShare::handles(name) =>
+                {
+                    self.app_share
+                        .get()
+                        .unwrap()
+                        .call(name, arguments)
+                        .await
+                }
                 name if crate::party::TOOLS.contains(&name) => {
                     self.party.tool(&self.ctx, name, &arguments).await
                 }
@@ -398,11 +470,11 @@ impl Handler for DaemonService {
                         .await
                 }
                 "get_server_visibility" => {
-                    let running = self.visibility.get().cloned().unwrap_or_default();
+                    let running = self.running_visibility();
                     crate::visibility::status(&self.data_dir, &running).map_err(CommandError::failed)
                 }
                 "set_server_visibility" => {
-                    let running = self.visibility.get().cloned().unwrap_or_default();
+                    let running = self.running_visibility();
                     let tier = crate::party::CALLER.try_with(|device| device.tier).ok();
                     let (result, restart) =
                         crate::visibility::set(&self.data_dir, &running, &arguments, tier)
@@ -469,6 +541,7 @@ impl Handler for DaemonService {
                         // Without a kind the status asks for every kind this host has; a server
                         // host only has device links, so that is the answer.
                         || (spec.name == "get_server_link_status"
+                            && self.server_links.get().is_none()
                             && arguments.get("kind").map_or(true, Value::is_null)) =>
                 {
                     let mut arguments = arguments.clone();
@@ -484,6 +557,37 @@ impl Handler for DaemonService {
                         .require_local_then()?
                         .server_link_tool(&spec.name, &arguments)
                         .await
+                }
+                // The app's library keeps its links to other servers; only this machine's
+                // own programs may change them.
+                "get_server_link_status" | "link_server" | "unlink_server"
+                    if self.server_links.get().is_some() =>
+                {
+                    let (dir, secrets) = self.server_links.get().expect("checked");
+                    let sync = self
+                        .ctx
+                        .device_sync
+                        .clone()
+                        .ok_or_else(|| {
+                            CommandError::new(ErrorCode::Unsupported, "Device sync is not available")
+                        })?
+                        .require_local_then()?;
+                    let mut value = burrata_service::server_link::server_link_tool(
+                        dir,
+                        secrets.clone(),
+                        &spec.name,
+                        arguments.clone(),
+                    )
+                    .await
+                    .map_err(CommandError::failed)?;
+                    let every_kind = arguments.get("kind").map_or(true, Value::is_null);
+                    if spec.name == "get_server_link_status" && every_kind {
+                        value["devices"] = json!(sync.linked_devices());
+                        if let Some(error) = sync.pairing_error() {
+                            value["pairingError"] = json!(error);
+                        }
+                    }
+                    Ok(value)
                 }
                 "get_server_link_status" | "link_server" | "unlink_server" => {
                     Err(CommandError::new(

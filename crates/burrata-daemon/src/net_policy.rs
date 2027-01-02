@@ -18,11 +18,13 @@
 //! ffmpeg never receives a URL: the daemon fetches through this policy and
 //! supplies an anonymous seekable file or a live pipe (see `stream.rs`).
 
-use crate::own_networks;
 use async_trait::async_trait;
+use burrata_core::audio_source::TransportPolicy;
+use burrata_engine::own_networks;
+pub use burrata_engine::own_networks::is_public_address;
 use std::{
     io,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, SocketAddr},
     sync::Arc,
     time::Duration,
 };
@@ -59,49 +61,6 @@ impl Resolve for SystemResolver {
     }
 }
 
-/// True for globally routable unicast addresses only.
-pub fn is_public_address(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(ip) => public_v4(ip),
-        IpAddr::V6(ip) => public_v6(ip),
-    }
-}
-
-fn public_v4(ip: Ipv4Addr) -> bool {
-    let o = ip.octets();
-    !(ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_multicast()
-        || ip.is_broadcast()
-        || ip.is_unspecified()
-        || ip.is_documentation()
-        || o[0] == 0
-        || o[0] >= 240
-        || (o[0] == 100 && (64..=127).contains(&o[1]))
-        || (o[0] == 198 && matches!(o[1], 18 | 19))
-        || (o[0] == 192 && o[1] == 0 && o[2] == 0))
-}
-
-fn public_v6(ip: Ipv6Addr) -> bool {
-    if let Some(mapped) = ip.to_ipv4_mapped() {
-        return public_v4(mapped);
-    }
-    let s = ip.segments();
-    // Only global unicast 2000::/3.
-    if (s[0] & 0xe000) != 0x2000 || (s[0] == 0x2001 && s[1] == 0x0db8) {
-        return false;
-    }
-    let embedded =
-        |hi: u16, lo: u16| Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8);
-    // 6to4 (2002::/16) and NAT64 (64:ff9b::/96 is outside 2000::/3 already)
-    // carry an IPv4 address that must itself be public.
-    if s[0] == 0x2002 {
-        return public_v4(embedded(s[1], s[2]));
-    }
-    true
-}
-
 #[derive(Clone)]
 pub struct NetPolicy {
     resolver: Arc<dyn Resolve>,
@@ -114,6 +73,9 @@ pub struct NetPolicy {
     /// Also refuse this machine's own networks, whose devices can have public addresses.
     public_only: bool,
     shared_station: bool,
+    directory_station: bool,
+    /// The rule of the source being fetched, applied to every hop.
+    source: TransportPolicy,
     networks: fn() -> Option<Vec<own_networks::Network>>,
 }
 
@@ -131,6 +93,14 @@ impl Default for NetPolicy {
     }
 }
 
+/// A synthetic file server for tests: one made-up archive host, where it listens and its
+/// certificate. The source's address rule still applies to that host.
+#[cfg(test)]
+pub(crate) const TEST_HOST: &str = "synthetic.us.archive.org";
+#[cfg(test)]
+pub(crate) static TEST_SERVER: std::sync::Mutex<Option<(SocketAddr, Vec<u8>)>> =
+    std::sync::Mutex::new(None);
+
 fn host_key(host: &str) -> String {
     host.trim_end_matches('.').to_ascii_lowercase()
 }
@@ -144,6 +114,8 @@ impl NetPolicy {
             catalog: None,
             public_only: false,
             shared_station: false,
+            directory_station: false,
+            source: TransportPolicy::Open,
             networks: own_networks::read,
         }
     }
@@ -173,6 +145,23 @@ impl NetPolicy {
         self.public_only()
     }
 
+    /// A station of the public directory: public only, and refused when this machine's
+    /// networks are unknown.
+    pub(crate) fn directory_station(mut self) -> Self {
+        self.directory_station = true;
+        self.public_only()
+    }
+
+    /// Keep a source's own address rule. A restricted source is also public only.
+    pub fn for_source(mut self, source: TransportPolicy) -> Self {
+        self.source = source;
+        if source == TransportPolicy::Open {
+            self
+        } else {
+            self.public_only()
+        }
+    }
+
     pub(crate) fn public_only(mut self) -> Self {
         self.trusted_hosts.clear();
         self.station = None;
@@ -181,30 +170,21 @@ impl NetPolicy {
         self
     }
 
-    /// Whether a public-only fetch must not reach one of `addresses`.
-    fn near(&self, addresses: &[SocketAddr]) -> bool {
-        let own = (self.networks)();
-        addresses.iter().any(|address| match (address.ip(), &own) {
-            // Teredo carries the address of a device behind a home router.
-            (IpAddr::V6(ip), _) if ip.segments()[..2] == [0x2001, 0] => true,
-            // Without the list a neighbour cannot be told from the internet.
-            (IpAddr::V6(_), None) => true,
-            (IpAddr::V4(_), None) => false,
-            (ip, Some(own)) => {
-                own_networks::contains(own, ip)
-                    || matches!(ip, IpAddr::V6(v6) if own_networks::embedded_v4(v6)
-                        .is_some_and(|v4| own_networks::contains(own, v4)))
-            }
-        })
-    }
-
     /// Vet one URL and return the addresses a connection may use.
     pub async fn vet(&self, url: &url::Url) -> Result<Vec<SocketAddr>, Refusal> {
         if self.shared_station && !burrata_providers::radio::guest_url(url.as_str()) {
             return Err(Refusal::Credentials);
         }
+        if !self.source.allows(url) {
+            return Err(Refusal::Destination);
+        }
         let addresses = self.vet_destination(url).await?;
-        if self.public_only && self.near(&addresses) {
+        let near = if self.directory_station {
+            own_networks::near_station
+        } else {
+            own_networks::near
+        };
+        if self.public_only && near((self.networks)(), &addresses) {
             return Err(Refusal::Destination);
         }
         Ok(addresses)
@@ -226,6 +206,10 @@ impl NetPolicy {
             url::Host::Ipv6(ip) => self.literal(IpAddr::V6(ip), port, configured),
             url::Host::Domain(domain) => {
                 let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+                #[cfg(test)]
+                if domain == TEST_HOST && TEST_SERVER.lock().unwrap().is_some() {
+                    return Ok(vec![SocketAddr::from(([8, 8, 8, 8], port))]);
+                }
                 let addresses = self
                     .resolver
                     .resolve(&domain, port)
@@ -270,6 +254,15 @@ impl NetPolicy {
                 .no_proxy();
             if let Some(domain) = current.domain() {
                 builder = builder.resolve_to_addrs(domain, &addresses);
+            }
+            #[cfg(test)]
+            if current.domain() == Some(TEST_HOST) {
+                if let Some((address, certificate)) = TEST_SERVER.lock().unwrap().clone() {
+                    let root = reqwest::Certificate::from_pem(&certificate);
+                    builder = builder
+                        .resolve(TEST_HOST, address)
+                        .add_root_certificate(root.map_err(|_| Refusal::Upstream)?);
+                }
             }
             let client = builder.build().map_err(|_| Refusal::Upstream)?;
             let mut request = client.get(current.clone());
@@ -542,6 +535,10 @@ mod tests {
         assert!(vet(home, true, far).await);
         assert!(!vet(|| None, true, far).await, "the networks are unknown");
         assert!(vet(|| None, true, "http://8.8.8.8/").await);
+        let mut station = policy(near, &[]);
+        station.networks = || None;
+        let url = url::Url::parse("http://8.8.8.8/").unwrap();
+        assert!(station.directory_station().vet(&url).await.is_err());
     }
 
     #[tokio::test]
@@ -561,5 +558,105 @@ mod tests {
                     .is_err());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn an_archive_source_stays_on_archive_org_at_every_hop() {
+        let policy = policy(
+            &[
+                ("archive.org", &["8.8.8.8"]),
+                ("ia801.us.archive.org", &["8.8.8.8"]),
+                ("inside.archive.org", &["127.0.0.1"]),
+                ("archive.org.example.com", &["8.8.8.8"]),
+                ("example.com", &["8.8.8.8"]),
+            ],
+            &["inside.archive.org"],
+        )
+        .for_source(TransportPolicy::ArchiveOnly);
+        for url in [
+            "https://archive.org/download/a.mp3",
+            "https://ia801.us.archive.org/1/a.mp3",
+        ] {
+            assert!(policy.vet(&url.parse().unwrap()).await.is_ok(), "{url}");
+        }
+        for url in [
+            "http://ia801.us.archive.org/1/a.mp3",
+            "https://ia801.us.archive.org:8443/1/a.mp3",
+            "https://user@ia801.us.archive.org/1/a.mp3",
+            "https://example.com/a.mp3",
+            "https://archive.org.example.com/a.mp3",
+            "https://8.8.8.8/a.mp3",
+            "https://inside.archive.org/a.mp3",
+        ] {
+            assert!(policy.vet(&url.parse().unwrap()).await.is_err(), "{url}");
+        }
+    }
+
+    /// The client the native engine uses: a first answer that looks fine must
+    /// not let a later request of the same source leave archive.org.
+    #[tokio::test]
+    async fn a_restricted_client_does_not_follow_a_later_request_elsewhere() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (away_port, away) =
+            server("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi".into()).await;
+        let host = "ia801.us.archive.org";
+        let certified = rcgen::generate_simple_self_signed(vec![host.to_owned()]).unwrap();
+        let config = tokio_rustls::rustls::ServerConfig::builder_with_provider(Arc::new(
+            tokio_rustls::rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![certified.cert.der().clone()],
+            tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer::from(
+                certified.key_pair.serialize_der(),
+            )
+            .into(),
+        )
+        .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let Ok(mut tls) = acceptor.accept(socket).await else {
+                    continue;
+                };
+                let mut request = [0u8; 2048];
+                let read = tls.read(&mut request).await.unwrap_or(0);
+                // The first request is answered; a byte range is sent elsewhere.
+                let ranged = String::from_utf8_lossy(&request[..read])
+                    .to_ascii_lowercase()
+                    .contains("\r\nrange:");
+                let answer = if ranged {
+                    format!("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{away_port}/s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".into()
+                };
+                let _ = tls.write_all(answer.as_bytes()).await;
+                let _ = tls.shutdown().await;
+            }
+        });
+        let client = burrata_providers::restrict_client!(
+            reqwest,
+            TransportPolicy::ArchiveOnly,
+            reqwest::Client::builder()
+        )
+        .resolve(host, address)
+        .add_root_certificate(
+            reqwest::Certificate::from_pem(certified.cert.pem().as_bytes()).unwrap(),
+        )
+        .build()
+        .unwrap();
+        let url = format!("https://{host}:{}/a.mp3", address.port());
+        let first = client.get(&url).send().await.unwrap();
+        assert_eq!(first.text().await.unwrap(), "ok");
+        let ranged = client.get(&url).header("range", "bytes=1-").send().await;
+        assert!(ranged.is_err());
+        // Plain HTTP is not even attempted.
+        let plain = format!("http://127.0.0.1:{away_port}/s");
+        assert!(client.get(plain).send().await.is_err());
+        assert_eq!(away.load(Ordering::SeqCst), 0);
     }
 }

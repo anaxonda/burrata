@@ -12,10 +12,13 @@ mod test_script;
 
 pub mod acme;
 pub mod admin;
+pub mod app_share;
 pub mod artwork;
 pub mod backups;
 pub mod ca;
 pub mod chain;
+pub mod cli;
+mod companion_transport;
 pub mod credential_file;
 pub mod credential_keystore;
 pub mod device_access;
@@ -28,8 +31,8 @@ pub mod hooks;
 pub mod hosts;
 pub mod http;
 mod lan;
+mod local_files_host;
 pub mod net_policy;
-mod own_networks;
 pub mod party;
 pub mod plain_http;
 pub mod playback;
@@ -50,6 +53,9 @@ pub mod version;
 pub mod visibility;
 pub mod web;
 pub mod window_access;
+mod window_host;
+mod window_life;
+mod window_monochrome;
 
 use burrata_core::event_sink::EventSink;
 use burrata_engine::profile_lock::{self, ProfileLock};
@@ -136,6 +142,11 @@ pub struct DaemonConfig {
     /// Mount the owner window's routes (`window_access`). Off unless a window will use
     /// this player: a headless server has none.
     pub window_access: bool,
+    /// The web interface built into the program, for a player's "Share on network".
+    pub web_assets: Option<Arc<dyn web::UiAssets>>,
+    /// Serves Monochrome's encrypted audio to the decoder, for a player behind a window.
+    pub monochrome_relay:
+        Option<Arc<dyn burrata_providers::monochrome_playback::MonochromeResourceRegistrar>>,
     /// `--server-library`: take a database that cannot tell whose it is as this server's.
     pub server_library_claimed: bool,
     /// Connected Subsonic/Jellyfin sessions, when the host owns them (the desktop app does).
@@ -216,6 +227,8 @@ impl DaemonConfig {
             storage_exporter: None,
             share_toggle: false,
             window_access: false,
+            web_assets: None,
+            monochrome_relay: None,
             server_library_claimed: false,
             server_library: None,
             speakers: true,
@@ -362,6 +375,39 @@ impl FileConfig {
 /// How long a stopping daemon waits for a backup or restore.
 const BACKUP_GRACE: Duration = Duration::from_secs(60);
 
+/// One deadline for the whole shutdown: a backup's grace and a little for the rest.
+const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(BACKUP_GRACE.as_secs() + 15);
+
+/// `work`, or `None` once the deadline passed. Work left running may still write, so the
+/// profile's lock is then kept until the process ends.
+async fn within<T>(
+    deadline: Duration,
+    lock: Arc<ProfileLock>,
+    work: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    let done = tokio::time::timeout(deadline, work).await;
+    if done.is_err() {
+        std::mem::forget(lock);
+    }
+    done.ok()
+}
+
+struct PlayerLender {
+    ctx: ServiceCtx,
+    bus: Arc<EventBus>,
+    web_ui: Option<Arc<dyn web::UiAssets>>,
+}
+
+impl app_share::ShareHost for PlayerLender {
+    fn services(&self) -> Result<(ServiceCtx, Arc<EventBus>), String> {
+        Ok((self.ctx.clone(), self.bus.clone()))
+    }
+
+    fn web_ui(&self) -> Option<Arc<dyn web::UiAssets>> {
+        self.web_ui.clone()
+    }
+}
+
 pub struct RunningDaemon {
     youtube_support: burrata_providers::youtube_support::YouTubeSupportManager,
     /// The loopback HTTP listener (discovery files, the local CLI).
@@ -395,18 +441,72 @@ pub struct RunningDaemon {
     /// Takes up interrupted Soulseek downloads after the start.
     resume_task: JoinHandle<()>,
     share_manager: Option<Arc<embedded::ShareManager>>,
+    app_share: Option<Arc<app_share::AppShare>>,
+    app_share_task: Option<JoinHandle<()>>,
+    /// The window's side, on a player a window can use.
+    window: Option<Arc<window_host::DaemonWindow>>,
     /// Answers devices on the network that search for a typed owner code.
     _announce: Option<burrata_remote::discover::Responder>,
     /// Set by `POST /automation/quit` (see [`DaemonConfig::quit_on_request`]).
     pub quit: Arc<tokio::sync::Notify>,
+    /// Writers on plain threads; all have ended before the profile can be taken over.
+    workers: Vec<burrata_core::worker::Worker>,
     _lock: Arc<ProfileLock>,
 }
 
 impl RunningDaemon {
+    /// For a host that takes over what the window did: answers whether the window has left
+    /// and "keep playing when it is closed" is on. `None` on a player no window can use.
+    pub fn window_left_playing(&self) -> Option<impl Fn() -> bool + Send + 'static> {
+        let window = self.window.clone()?;
+        Some(move || {
+            player_holds_controls(
+                window.has_window(),
+                window.gone_for().is_some(),
+                window.keeps_playing(),
+            )
+        })
+    }
+
     /// Stop accepting calls, give streams [`SHUTDOWN_GRACE`], remove the
     /// discovery files this process wrote. `false`: a backup or restore did not end within
     /// [`BACKUP_GRACE`]; end the process now, which releases the profile.
     pub async fn shutdown(self) -> bool {
+        let data_dir = self.data_dir.clone();
+        let tokens = [
+            (
+                burrata_service::discovery::FULL_FILE,
+                self.tokens.full.clone(),
+            ),
+            (
+                burrata_service::discovery::READ_FILE,
+                self.tokens.read_only.clone(),
+            ),
+        ];
+        let lock = self._lock.clone();
+        let stage = Arc::new(std::sync::Mutex::new("open requests"));
+        match within(SHUTDOWN_DEADLINE, lock, self.stop(stage.clone())).await {
+            Some(drained) => drained,
+            None => {
+                eprintln!(
+                    "burrata-daemon: {} have not ended after {} s; stopping anyway",
+                    stage.lock().map(|stage| *stage).unwrap_or("some tasks"),
+                    SHUTDOWN_DEADLINE.as_secs()
+                );
+                for (name, token) in &tokens {
+                    burrata_service::discovery::remove_own(&data_dir, name, token);
+                }
+                false
+            }
+        }
+    }
+
+    async fn stop(self, stage: Arc<std::sync::Mutex<&'static str>>) -> bool {
+        let now = |next: &'static str| {
+            if let Ok(mut stage) = stage.lock() {
+                *stage = next;
+            }
+        };
         self.service.stream.close();
         self.service.writers.send_replace(true);
         let _ = self.shutdown.send(true);
@@ -414,6 +514,12 @@ impl RunningDaemon {
         // process-wide broker and idle monitor can outlive both.
         if let Some(share) = &self.share_manager {
             share.disable().await;
+        }
+        if let Some(share) = &self.app_share {
+            share.shutdown().await;
+        }
+        if let Some(task) = self.app_share_task {
+            task.abort();
         }
         if let Err(error) = self.youtube_support.shutdown_for_exit().await {
             eprintln!("burrata-daemon: {error}");
@@ -431,6 +537,7 @@ impl RunningDaemon {
         if let Some(plain) = self.plain_server {
             let _ = plain.await;
         }
+        now("background tasks");
         self.sync_task.abort();
         self.resume_task.abort();
         let _ = self.resume_task.await;
@@ -445,8 +552,10 @@ impl RunningDaemon {
         // Stop the download workers (and wait for them) before the data-dir
         // lock is released, so a successor never races a ghost worker that
         // still moves staged files or rewrites job rows.
+        now("downloads and analyses");
         self.service.ctx.shutdown_workers().await;
         self.service.writers.closed().await;
+        now("a backup or restore");
         let mut drained = true;
         if let Some(backups) = &self.service.ctx.backups {
             drained = backups.manager.shutdown(BACKUP_GRACE).await;
@@ -457,6 +566,7 @@ impl RunningDaemon {
                 );
             }
         }
+        now("the play queue's last save");
         // Persist the queue and position (writes are otherwise coalesced).
         if let Some(playback) = &self.service.ctx.playback {
             let playback = playback.clone();
@@ -465,21 +575,70 @@ impl RunningDaemon {
         self.devices.flush();
         // The app keeps its discovery files, and with them the automation token.
         discovery::remove(&self.data_dir, &self.tokens);
+        now("library maintenance");
+        let workers = self.workers;
+        let _ = tokio::task::spawn_blocking(move || {
+            workers
+                .into_iter()
+                .for_each(|worker| worker.stop_and_wait())
+        })
+        .await;
         if drained {
             self._lock.retire();
         }
         drained
     }
 
-    /// Whether anything still wants this daemon: sound, running work, or a request within `quiet`.
-    pub fn in_use(&self, quiet: Duration) -> bool {
-        let ctx = &self.service.ctx;
-        let playing = ctx.playback.as_ref().is_some_and(|playback| {
+    /// Whether this computer plays.
+    fn sounding(&self) -> bool {
+        self.service.ctx.playback.as_ref().is_some_and(|playback| {
             matches!(
                 playback.snapshot()["status"].as_str(),
                 Some("playing" | "buffering" | "resolving")
             )
-        });
+        })
+    }
+
+    /// One look at the window: `true` when the player is to end now.
+    pub(crate) async fn window_ends_it(
+        &self,
+        departure: &mut window_life::Departure,
+    ) -> Option<bool> {
+        let window = self.window.as_ref()?;
+        if window.has_window() {
+            quit::note_activity();
+        }
+        let verdict = departure.verdict(
+            window.gone_for(),
+            window.keeps_playing(),
+            self.sounding(),
+            self.busy(),
+            quit::active_within(window_life::Departure::ends_after()),
+        );
+        match verdict {
+            window_life::Verdict::Usual => None,
+            window_life::Verdict::Stay => Some(false),
+            window_life::Verdict::End => Some(true),
+            window_life::Verdict::Pause => {
+                let pause = serde_json::json!({"command": {"action": "pause"}});
+                if let Err(error) =
+                    burrata_service::handlers::call(&self.service.ctx, "playback_command", pause)
+                        .await
+                {
+                    eprintln!(
+                        "burrata-daemon: could not stop the sound: {}",
+                        error.message
+                    );
+                }
+                Some(false)
+            }
+        }
+    }
+
+    /// Sound or running work: what keeps an idle player from quitting besides requests.
+    pub(crate) fn busy(&self) -> bool {
+        let ctx = &self.service.ctx;
+        let playing = self.sounding();
         let work = || burrata_service::app_status::Work {
             backup: ctx
                 .backups
@@ -496,9 +655,7 @@ impl RunningDaemon {
             analyses: ctx.analysis.pending_count() > 0
                 || ctx.analysis_jobs.as_ref().is_some_and(|jobs| jobs.active()),
         };
-        playing
-            || quit::requested_within(quiet)
-            || burrata_service::app_status::work_running(&work())
+        playing || burrata_service::app_status::work_running(&work())
     }
 
     /// Resolve when the server task ends on its own (it only does so after
@@ -652,6 +809,11 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
     // completely (otherwise a pending one was refused above). Only the holder of the lock gets
     // here, and the journals make each happen once.
     let finishes = !desktop || duties.finishes;
+    // No database and nothing begun that would put one back: this start creates the library, so
+    // no older window can be holding its play queue.
+    let new_library = !data_dir.join("burrata.sqlite").exists()
+        && !burrata_engine::backup_manager::pending_restore_exists(&data_dir)?
+        && !burrata_engine::factory_reset::pending(&data_dir)?;
     let reset = finishes
         .then(|| {
             burrata_engine::factory_reset::prepare_startup(
@@ -696,8 +858,8 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
     if !desktop {
         profile_lock::record_server(&store)?;
     } else {
-        // A reset leaves an empty library: it is still the app's, and there is no old queue.
-        if reset_applied {
+        // A new library, or the empty one a reset leaves: still the app's, with no old queue.
+        if new_library || reset_applied {
             store
                 .save_playback_checkpoint_and_engine(None, None, Some(&serde_json::json!("native")))
                 .map_err(|error| format!("cannot initialise playback: {error}"))?;
@@ -720,11 +882,14 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
             policy::pause_all_after_restore(
                 &store,
                 "startup-recovered-restore",
-                &policy::no_enrichment_progress,
+                &burrata_service::playlist_enrichment::progress,
             )?;
         }
     }
-    store.spawn_background_maintenance(std::time::Duration::from_secs(60));
+    let mut workers: Vec<_> = store
+        .spawn_background_maintenance(std::time::Duration::from_secs(60))
+        .into_iter()
+        .collect();
     let history = Arc::new(PlaybackHistory::open_with_barrier(
         &data_dir.join("playback-history.sqlite"),
         store.library_write_barrier(),
@@ -732,7 +897,7 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
     // Before the statistics thread, which holds the history alone.
     history.hold(lock.clone());
     store.set_play_stats_source(history.clone());
-    history.spawn_stats_backfill();
+    workers.extend(history.spawn_stats_backfill());
     if finishes {
         if let Err(error) = burrata_engine::backup_manager::finalize_pending_restore(&data_dir) {
             eprintln!("burrata-daemon: restore cleanup needs review: {error}");
@@ -945,6 +1110,7 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
         );
     }
     let restart = Arc::new(backups::RestartSignal::default());
+    let window_for_backups = Arc::new(std::sync::OnceLock::<Arc<window_host::DaemonWindow>>::new());
     let backup_manager = Arc::new(
         burrata_engine::backup_manager::BackupManager::with_optional_playback_and_staging(
             data_dir.clone(),
@@ -953,10 +1119,17 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
             playback.clone(),
             backup_staging,
         )
-        .with_hooks(backups::hooks(desktop && config.window_access)),
+        .with_hooks(backups::hooks(
+            desktop && config.window_access,
+            // Filled in below, once the window's side exists.
+            Some(Arc::new({
+                let window = window_for_backups.clone();
+                move || window.get().and_then(|window| window.left_behind())
+            })),
+        )),
     );
-    // Not on the app's library: a backup made here lacks the window's preferences, and
-    // keeping only the newest few would delete the complete ones.
+    // On the app's library the schedule waits for a window (`backups::follow_window`).
+    let app_backups = desktop.then(|| Arc::downgrade(&backup_manager));
     if !desktop {
         backup_manager.start_scheduler(events.clone());
     }
@@ -1122,14 +1295,47 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
             }))
         });
     let slice_host = Arc::new(stream::SliceHost::default());
-    let remote_playlists = Some(Arc::new(
-        burrata_providers::remote_playlists::RemotePlaylistService::new(
+    // Only a player started for a window can ask one.
+    let window = config.window_access.then(|| {
+        Arc::new(window_host::DaemonWindow::new(
             store.clone(),
-            Arc::new(burrata_service::keeper_transport::KeeperTransport::new(
-                session_keeper.0.clone(),
-                session_keeper.2.clone(),
-            )),
-        ),
+            playback.clone(),
+            data_dir.clone(),
+        ))
+    });
+    if let Some(window) = &window {
+        let _ = window_for_backups.set(window.clone());
+        if let Some(manager) = app_backups {
+            backups::follow_window(window, manager, events.clone());
+        }
+    }
+    let signed_in: Arc<dyn burrata_providers::provider_transport::ProviderTransport> =
+        Arc::new(burrata_service::keeper_transport::KeeperTransport::new(
+            session_keeper.0.clone(),
+            session_keeper.2.clone(),
+        ));
+    let transport: Arc<dyn burrata_providers::provider_transport::ProviderTransport> = match &window
+    {
+        // The browser companion is in the window's process.
+        Some(window) => Arc::new(companion_transport::CompanionTransport::new(
+            signed_in,
+            window.clone(),
+        )),
+        None => signed_in,
+    };
+    // The person's check is done in the window, which lends what it earned.
+    if let (Some(window), Some(relay)) = (&window, &config.monochrome_relay) {
+        let auth = Arc::new(window_monochrome::WindowAuth::new(window.clone()));
+        if let Ok(service) = burrata_providers::monochrome_playback::MonochromePlaybackService::new(
+            "https://monochrome.st",
+            auth,
+            relay.clone(),
+        ) {
+            acquisition.set_app_service(Some(Arc::new(service)));
+        }
+    }
+    let remote_playlists = Some(Arc::new(
+        burrata_providers::remote_playlists::RemotePlaylistService::new(store.clone(), transport),
     ));
     // Search asks the same service: without it Spotify was offered as a source and every search refused.
     if let Some(remote) = &remote_playlists {
@@ -1150,6 +1356,10 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
             }
         });
     }
+    let local_files = Arc::new(local_files_host::DaemonLocalFiles::new(subsonic.clone()));
+    // A daemon that stands in for the desktop app does its background library work: the
+    // playlist folder watcher and the playlist enrichment. A server or a phone does not.
+    let as_desktop = (config.window_access || desktop) && config.own_device_label.is_none();
     let ctx = ServiceCtx {
         caller: Default::default(),
         store,
@@ -1160,24 +1370,32 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
         history,
         events,
         mutations: Arc::new(tokio::sync::Mutex::new(())),
-        // Remote playlists run over the shared keeper (no browser companion). Browser import,
-        // collection import, playlist enrichment, artist links, mixxx export,
-        // release downloads, YouTube support and the UI bridge are app-side
-        // hosts. Queued-playback receipts are not implemented (see
+        // Remote playlists run over the shared keeper (no browser companion). Browser import and
+        // artist links are app-side hosts. The UI bridge, release downloads and mixxx export
+        // are offered only with a window. Queued-playback receipts are not implemented (see
         // `playback.rs`).
         remote_playlists,
         provider_reads: Some(Arc::new(Default::default())),
         provider_session: Some(provider_session_host),
         autotag: Some(autotag),
         browser: None,
-        playlist_enrichment: None,
+        playlist_enrichment: as_desktop.then(|| {
+            Arc::new(burrata_service::playlist_enrichment::ServiceHost)
+                as Arc<dyn burrata_service::PlaylistEnrichmentHost>
+        }),
         collection_imports: Some(Arc::new(burrata_service::collection_imports::ServiceHost)),
         artist_links: None,
         playlist_edit: Some(Arc::new(burrata_service::PlaylistEdit)),
-        playlist_export: None,
-        release_downloads: None,
+        playlist_export: config.window_access.then(|| {
+            Arc::new(burrata_service::MixxxExport) as Arc<dyn burrata_service::PlaylistExportHost>
+        }),
+        release_downloads: window
+            .clone()
+            .map(|host| host as Arc<dyn burrata_service::ReleaseDownloadHost>),
         downloads,
-        ui_bridge: None,
+        ui_bridge: window
+            .clone()
+            .map(|host| host as Arc<dyn burrata_service::UiBridge>),
         discovery: Some(discovery),
         youtube_support: Some(match config.youtube_support_host.clone() {
             Some(host) => host,
@@ -1198,13 +1416,15 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
             None => slice_host.clone(),
         }),
         device_sync: Some(device_sync.clone()),
-        local_files: None,
+        local_files: Some(local_files.clone()),
         restored: Some(Arc::new(restored_host::DaemonRestored {
             data_dir: data_dir.clone(),
             autotag: autotagger.clone(),
         })),
         companion: None,
-        window_bridge: None,
+        window_bridge: window
+            .clone()
+            .map(|host| host as Arc<dyn burrata_service::handlers::WindowBridgeHost>),
     };
     // Remote management enabled on the server (daemon.json `remoteManage` or
     // --remote-manage) also turns the manage permission switch on; without it
@@ -1214,6 +1434,23 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
         enable_manage_permission(&ctx.store)?;
     }
     let service = DaemonService::new(ctx, bus.clone(), &data_dir);
+    if desktop {
+        burrata_remote::client::set_default_client_info(burrata_core::api_version::ClientInfo {
+            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            build_id: option_env!("BURRATA_BUILD_ID")
+                .unwrap_or("unknown")
+                .chars()
+                .take(12)
+                .collect(),
+            contract_version: burrata_core::api_version::CONTRACT_VERSION,
+        });
+        let _ = service
+            .server_links
+            .set((data_dir.clone(), credentials.clone()));
+        if let Some(window) = &window {
+            window.link_servers(credentials.clone());
+        }
+    }
     {
         let host = Arc::downgrade(&service);
         service.ctx.acquisition.set_album_lookup(Arc::new(
@@ -1283,6 +1520,20 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
         let _ = service.share_manager.set(manager.clone());
         manager
     });
+    // A player behind a window shares as the desktop app does: same saved choice, same answers.
+    let app_share = config.window_access.then(|| {
+        let share = app_share::AppShare::new(
+            data_dir.clone(),
+            Box::new(PlayerLender {
+                // Taken before the service knows the share, so neither holds the other.
+                ctx: service.ctx.clone(),
+                bus: bus.clone(),
+                web_ui: config.web_assets.clone(),
+            }),
+        );
+        let _ = service.app_share.set(share.clone());
+        share
+    });
     // The window's own value, apart from the tools': neither opens the other's routes.
     let window_credential = config
         .window_access
@@ -1326,6 +1577,7 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
             raw_playback,
             shutdown.subscribe(),
             credential,
+            window.clone(),
             addr,
         )?)
     } else {
@@ -1659,10 +1911,21 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
             Ok(issues) => {
                 for issue in issues {
                     eprintln!("burrata-daemon: {issue}");
+                    local_files.note(&issue);
                 }
             }
             Err(error) => eprintln!("burrata-daemon: file recovery stopped: {error}"),
         }
+    }
+    // The library the window shows: one watcher of the playlist folders and one filler of
+    // playlist songs for the whole program, after the recovery above. A plain server has neither.
+    if as_desktop {
+        local_files.start_workers(
+            service.ctx.events.clone(),
+            service.ctx.store.clone(),
+            service.ctx.history.clone(),
+            service.ctx.acquisition.clone(),
+        );
     }
     // Music folders index themselves into the library and stay current (a watcher per registered root).
     burrata_service::folder_index::start_all(&service.ctx);
@@ -1672,6 +1935,10 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
         // Back on after a restart when the owner left it on (needs the earlier acknowledgement).
         tokio::spawn(async move { manager.restore().await });
     }
+    let app_share_task = app_share.clone().map(|share| {
+        // Back on when it was left on, and moved along with the network after that.
+        tokio::spawn(async move { share.resume().await })
+    });
     // Accept no network commands while startup can still return an error.
     let network_server = network_server.map(tokio::spawn);
     let extra_servers: Vec<JoinHandle<()>> = extra_servers_pending
@@ -1738,10 +2005,28 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
         sync_task,
         resume_task,
         share_manager,
+        app_share,
+        app_share_task,
+        window,
         _announce: announce,
         quit,
+        workers,
         _lock: lock,
     })
+}
+
+/// Where a window holds the media controls, the player holds them only after the last one left
+/// with music meant to go on: never both, and not while a first window is still starting.
+fn player_holds_controls(has_window: bool, one_left: bool, keep_playing: bool) -> bool {
+    !has_window && one_left && keep_playing
+}
+
+#[test]
+fn the_player_holds_the_media_controls_only_after_the_window_left_playing() {
+    assert!(player_holds_controls(false, true, true));
+    assert!(!player_holds_controls(true, false, true));
+    assert!(!player_holds_controls(false, false, true));
+    assert!(!player_holds_controls(false, true, false));
 }
 
 #[test]
@@ -1752,4 +2037,24 @@ fn daemon_defaults_to_loopback_without_guest_sharing() {
     assert!(config.guest_http.is_none());
     assert!(!config.allow_ordinary_lan_guests);
     assert!(!config.allow_network);
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_shutdown_past_its_deadline_keeps_the_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = profile_lock::acquire(dir.path(), profile_lock::Owner::Server).unwrap();
+        let held = lock.clone();
+        let stuck = async move {
+            let _held = held;
+            std::future::pending::<()>().await
+        };
+        assert!(within(Duration::from_millis(20), lock, stuck)
+            .await
+            .is_none());
+        assert!(profile_lock::acquire(dir.path(), profile_lock::Owner::App).is_err());
+    }
 }

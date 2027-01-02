@@ -1,5 +1,6 @@
 use burrata_core::matching::normalize_title_ignoring_intraword_apostrophes as radio_title_key;
 use burrata_core::models::Track;
+use burrata_core::worker::Worker;
 use burrata_providers::radio::{RadioStation, RadioTrackMetadata};
 use burrata_store::storage::{HistoryLookup, PlayStat, PlayStatsSource, Store};
 use chrono::{DateTime, Days, NaiveDate, SecondsFormat, Utc};
@@ -431,26 +432,32 @@ impl PlaybackHistory {
 
     /// Finishes summarizing an older history without delaying launch. Hosts call this once after
     /// opening; an interrupted run continues at the next launch.
-    pub fn spawn_stats_backfill(self: &Arc<Self>) {
+    pub fn spawn_stats_backfill(self: &Arc<Self>) -> Option<Worker> {
         if self
             .lock_connection()
             .and_then(|connection| track_stats_complete(&connection))
             .unwrap_or(true)
         {
-            return;
+            return None;
         }
         let history = self.clone();
-        std::thread::spawn(move || loop {
+        Worker::spawn("burrata-statistics", move |stop| loop {
+            if stop.requested() {
+                break;
+            }
             match history.backfill_stats_step(TRACK_STATS_BATCH) {
                 Ok(true) => break,
                 // Leave room for playback to record and pages to sort between batches.
-                Ok(false) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                Ok(false) => {
+                    stop.sleep(std::time::Duration::from_millis(50));
+                }
                 Err(error) => {
                     eprintln!("playback statistics will finish at the next launch: {error}");
                     break;
                 }
             }
-        });
+        })
+        .ok()
     }
 
     fn backfill_stats_step(&self, batch: usize) -> Result<bool, String> {

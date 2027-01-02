@@ -88,6 +88,9 @@ The daemon opens the app's library only when:
 3. no factory reset and no restore is waiting (only the app applies them);
 4. the app has moved the old browser play queue to the native one.
 
+A library a player creates (or empties by a factory reset) has no old queue and is
+marked as moved at once, so a later start without a window opens it.
+
 All of this is checked before any lock, log or folder is made: refused, the
 profile is byte for byte as before (with a write-ahead log left over from a
 crash, SQLite may create its `-shm` index). So after an upgrade from

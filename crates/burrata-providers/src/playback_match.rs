@@ -1306,6 +1306,7 @@ pub fn priority(
     result: CandidateGateResult,
     _level: MatchLevel,
 ) -> (
+    u8,
     (u8, u8, u8, u8, u8, u8, u8),
     (u8, u8, u8, u8, u64),
     (u8, u16, u8, u8, u8),
@@ -1370,7 +1371,14 @@ pub fn priority(
     // spend them on the most plausible (runtime, artist channel signal,
     // album, version tags). Ordering only; acceptance is unchanged.
     let plausibility = recording_match::search_plausibility_penalty(_track, candidate);
+    // Where the release decides which recording an upload is, spend the
+    // attempts on uploads from the requested release first.
+    let other_release = u8::from(
+        recording_match::classical_release_decides(_track)
+            && !recording_match::classical_release_confirmed(_track, candidate),
+    );
     (
+        other_release,
         (
             if caption::exercise(_track, candidate) {
                 2
