@@ -17002,7 +17002,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if phone}
     <div class="phone-offer"><WebOfferBanner {phone} /></div>
     {#if !phoneNowPlaying && !phoneMoreOpen && !showPlaybackError}
-      {#if failedNoticeIds.length}
+      <!-- The Downloads page itself lists the failures. -->
+      {#if failedNoticeIds.length && view !== "downloads"}
         <div class="phone-notice failed-notice" role="status" data-testid="failed-download-notice">
           <button type="button" class="failed-notice-open" onclick={() => void openFailedDownloads()}>{failedNoticeIds.length} {failedNoticeIds.length === 1 ? "download" : "downloads"} failed · View</button>
           <button type="button" class="failed-notice-close" aria-label="Dismiss" onclick={() => markFailuresSeen(failedNoticeIds)}>✕</button>
