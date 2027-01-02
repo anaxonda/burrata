@@ -1555,7 +1555,8 @@ impl Store {
         let mut conn = self.lock_connection()?;
         let started = std::time::Instant::now();
         // At least one row each time, so the work always moves on.
-        let spent = |done: usize| done > 0 && budget.is_some_and(|budget| started.elapsed() >= budget);
+        let spent =
+            |done: usize| done > 0 && budget.is_some_and(|budget| started.elapsed() >= budget);
         let tx = conn.transaction().map_err(err)?;
         let found = [false; 10];
         let paths = crate::track_sort_sql::availability_json_paths(&found);
@@ -17880,10 +17881,16 @@ mod tests {
             total += done;
             steps += 1;
             if steps % 20 == 0 {
-                eprintln!("SORT_BACKFILL rows={total} elapsed={:?} longest_batch={longest:?}", started.elapsed());
+                eprintln!(
+                    "SORT_BACKFILL rows={total} elapsed={:?} longest_batch={longest:?}",
+                    started.elapsed()
+                );
             }
         }
-        eprintln!("SORT_BACKFILL done rows={total} elapsed={:?} longest_batch={longest:?}", started.elapsed());
+        eprintln!(
+            "SORT_BACKFILL done rows={total} elapsed={:?} longest_batch={longest:?}",
+            started.elapsed()
+        );
     }
 
     /// Measurement, not a check: what the artist and album rebuild costs in an optimised build.
@@ -17906,7 +17913,10 @@ mod tests {
                     .unwrap();
                 let started = std::time::Instant::now();
                 assert!(store.refresh_library_entities_if_dirty().unwrap());
-                eprintln!("ENTITY_ONE_CHANGE rows={rows} round={round} {:?}", started.elapsed());
+                eprintln!(
+                    "ENTITY_ONE_CHANGE rows={rows} round={round} {:?}",
+                    started.elapsed()
+                );
             }
         }
     }

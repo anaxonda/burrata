@@ -3828,11 +3828,13 @@ impl SortAvailabilityBackfill {
             }
 
             let store = self.store.clone();
-            let result =
-                tokio::task::spawn_blocking(move || {
-                    store.backfill_sort_availability_within(250, burrata_store::storage::SORT_BACKFILL_LOCK_BUDGET)
-                })
-                .await;
+            let result = tokio::task::spawn_blocking(move || {
+                store.backfill_sort_availability_within(
+                    250,
+                    burrata_store::storage::SORT_BACKFILL_LOCK_BUDGET,
+                )
+            })
+            .await;
             let updated = match result {
                 Ok(Ok(updated)) => updated,
                 // A failed batch is left pending. A later explicit first-page
@@ -10137,6 +10139,8 @@ pub fn mark_process_start() {
     startup_phases::begin();
 }
 
+// Kept as written: reformatting this one function would rewrite it for every open branch.
+#[rustfmt::skip]
 pub fn run() {
     startup_phases::begin();
     // Opt-in diagnostic; default builds install no logger and alter no protocol behavior.
