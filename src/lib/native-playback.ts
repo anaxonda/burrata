@@ -31,7 +31,8 @@ type NativeCommandPayload =
   | { action: "remove_many"; indices: number[]; expectedQueueRevision?: number }
   | { action: "reorder"; from: number; to: number; expectedQueueRevision?: number }
   | { action: "pause_after"; entryId: string | null; expectedEntryId?: string }
-  | { action: "pause" | "resume" | "stop"; expectedHandoffId?: string }
+  /** `fade` lets the song fade out first; the host uses its own setting for the length, a browser player `fadeSeconds`. */
+  | { action: "pause" | "resume" | "stop"; expectedHandoffId?: string; fade?: boolean; fadeSeconds?: number }
   | { action: "seek"; position: number; expectedEntryId?: string }
   | { action: "volume"; volume: number }
   | { action: "shuffle"; enabled: boolean }

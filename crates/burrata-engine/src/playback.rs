@@ -1436,6 +1436,10 @@ fn apply_device_lost(state: &mut State, generation: u64, position: f64, reason: 
     if state.generation != generation {
         return false;
     }
+    // A pause was on its way: come back paused, not at full volume.
+    if state.fading.take().is_some() {
+        state.status = "paused".into();
+    }
     // Output discarded its queued readers with the lost device. Retire their
     // service-side owner too, so reconnect can prepare the next occurrence again.
     cancel_preload_state(state);
@@ -1447,6 +1451,18 @@ fn apply_device_lost(state: &mut State, generation: u64, position: f64, reason: 
     } else {
         state.message = format!("Audio output interrupted ({reason}); reconnecting while paused…");
     }
+    state.revision += 1;
+    true
+}
+
+/// A stream that fails while its pause is still fading is not opened again,
+/// which would sound at full volume: the song pauses where it was.
+fn pause_instead_of_retry(state: &mut State) -> bool {
+    if state.fading.take() != Some(state.generation) {
+        return false;
+    }
+    state.status = "paused".into();
+    state.message = "Paused".into();
     state.revision += 1;
     true
 }
@@ -1601,6 +1617,8 @@ struct State {
     duration: f64,
     duration_verified: bool,
     crossfade_transition: Option<NativeCrossfadeTransition>,
+    /// The generation that is fading out towards a pause.
+    fading: Option<u64>,
     volume: f64,
     repeat: String,
     shuffle: bool,
@@ -1735,6 +1753,7 @@ impl Default for State {
             duration: 0.,
             duration_verified: false,
             crossfade_transition: None,
+            fading: None,
             volume: 0.8,
             repeat: "off".into(),
             shuffle: false,
@@ -1884,6 +1903,12 @@ impl State {
         self.pause_after_entry_id
             .as_ref()
             .is_some_and(|entry| self.entries.get(self.index) == Some(entry))
+    }
+
+    /// The current entry's end is to leave the next one paused: marked so, or
+    /// a pause was asked for and is still fading.
+    fn pause_at_end(&self) -> bool {
+        self.pause_after_current() || self.fading == Some(self.generation)
     }
 
     fn clear_current_marker(&mut self) {
@@ -2044,6 +2069,7 @@ impl State {
             value["diagnostics"]["startupRescueGeneration"] = json!(generation);
         }
         value["pauseAfterEntryId"] = json!(self.pause_after_entry_id);
+        value["fading"] = json!(self.status == "playing" && self.fading == Some(self.generation));
         value["transition"] = self.crossfade_transition.as_ref().filter(|transition| self.generation == transition.to_generation).map_or(Value::Null, |transition| json!({
             "fromEntryId":transition.from_entry,"toEntryId":transition.to_entry,"progress":transition.progress
         }));
@@ -5950,6 +5976,49 @@ impl PlaybackService {
         drop(s);
         self.publish();
     }
+    /// Keep a prepared next song from starting while this one fades.
+    fn withdraw_successor(&self) {
+        let (active, withdrawn) = {
+            let mut s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(preload) = s.preload.as_ref().filter(|p| p.handoff.withdraw()) else {
+                return;
+            };
+            let withdrawn = preload.generation;
+            cancel_preload_state(&mut s);
+            (s.generation, withdrawn)
+        };
+        self.clear_output_preload(active, Some(withdrawn));
+    }
+    fn pause_now(&self) -> Result<(), String> {
+        let crossfade_owned = {
+            let s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            s.crossfade_transition.is_some()
+                || s.preload
+                    .as_ref()
+                    .is_some_and(|p| p.crossfade_seconds.is_some())
+        };
+        if !crossfade_owned {
+            self.clear_preload();
+        }
+        let resolving = {
+            let s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            ["resolving", "buffering"].contains(&s.status.as_str())
+        };
+        if resolving {
+            self.cancel();
+        } else {
+            self.inner.output.send(OutputCommand::Pause)?;
+            self.inner.audible.send_replace(false);
+        }
+        self.change(|s| {
+            s.seek_watchdog_epoch = s.seek_watchdog_epoch.wrapping_add(1);
+            s.recovered_audio_since = None;
+            s.healthy_output_since = None;
+            s.status = "paused".into();
+            s.message = "Paused".into();
+        });
+        Ok(())
+    }
     fn cancel(&self) {
         let mut s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         self.cancel_locked(&mut s);
@@ -6186,6 +6255,32 @@ impl PlaybackService {
                 .generation;
             if current != expected {
                 return Ok(self.snapshot_without_queue());
+            }
+        }
+        let fade = {
+            let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            let (status, generation) = (state.status.clone(), state.generation);
+            let wanted = command["fade"].as_bool() == Some(true);
+            crate::pause_fade::step(&mut state.fading, action, wanted, &status, generation)
+        };
+        match fade {
+            crate::pause_fade::Step::Pass => {}
+            crate::pause_fade::Step::Start => {
+                let generation = self.inner.state.lock().unwrap().generation;
+                self.inner.output.send(OutputCommand::FadePause {
+                    generation,
+                    milliseconds: u32::from(playback_settings.fade_pause_seconds) * 1000,
+                })?;
+                self.withdraw_successor();
+                self.change(|_| {});
+                return Ok(self.snapshot_without_queue());
+            }
+            crate::pause_fade::Step::CallOff => {
+                self.inner.output.send(OutputCommand::CancelFade)?;
+                self.change(|_| {});
+                if matches!(action, "resume" | "seek") {
+                    self.prepare_next();
+                }
             }
         }
         if action == "seek" {
@@ -6597,35 +6692,7 @@ impl PlaybackService {
                     self.start(None, 0., false);
                 }
             }
-            "pause" => {
-                let crossfade_owned = {
-                    let s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-                    s.crossfade_transition.is_some()
-                        || s.preload
-                            .as_ref()
-                            .is_some_and(|p| p.crossfade_seconds.is_some())
-                };
-                if !crossfade_owned {
-                    self.clear_preload();
-                }
-                let resolving = {
-                    let s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-                    ["resolving", "buffering"].contains(&s.status.as_str())
-                };
-                if resolving {
-                    self.cancel();
-                } else {
-                    self.inner.output.send(OutputCommand::Pause)?;
-                    self.inner.audible.send_replace(false);
-                }
-                self.change(|s| {
-                    s.seek_watchdog_epoch = s.seek_watchdog_epoch.wrapping_add(1);
-                    s.recovered_audio_since = None;
-                    s.healthy_output_since = None;
-                    s.status = "paused".into();
-                    s.message = "Paused".into();
-                });
-            }
+            "pause" => self.pause_now()?,
             "resume" => {
                 let (
                     status,
@@ -8313,6 +8380,12 @@ impl PlaybackService {
             {
                 return;
             }
+            if pause_instead_of_retry(&mut s) {
+                self.cancel_locked(&mut s);
+                drop(s);
+                self.publish();
+                return;
+            }
             // Resolution exhausts its own attempts. A decoder transport failure
             // can still happen between successful preflight and first audio, so
             // permit a bounded refresh within the original startup deadline.
@@ -8517,6 +8590,21 @@ impl PlaybackService {
         };
         match event {
             OutputEvent::ProgressReady => return,
+            OutputEvent::FadeEnded { generation } => {
+                let asked = {
+                    let mut s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let asked = s.fading == Some(generation);
+                    if asked {
+                        s.fading = None;
+                    }
+                    asked
+                };
+                if asked {
+                    if let Err(error) = self.pause_now() {
+                        eprintln!("could not pause after the fade: {error}");
+                    }
+                }
+            }
             OutputEvent::GaplessCompleted {
                 from_generation,
                 to_generation,
@@ -8949,6 +9037,11 @@ impl PlaybackService {
                         return;
                     }
                     s.output_ready = false;
+                    if s.fading.take().is_some() {
+                        s.status = "paused".into();
+                        s.message = "Paused".into();
+                        s.revision += 1;
+                    }
                     if matches!(s.status.as_str(), "playing" | "buffering") {
                         Some((s.candidate.clone(), s.position))
                     } else {
@@ -9263,7 +9356,7 @@ impl PlaybackService {
             let mut s = self.inner.state.lock().unwrap();
             if s.status != "playing"
                 || s.station.is_some()
-                || s.pause_after_current()
+                || s.pause_at_end()
                 || s.preload_cancel.is_some()
                 || s.crossfade_transition.is_some()
             {
@@ -11173,7 +11266,8 @@ impl PlaybackService {
             }
             (action, _) => match action {
                 "resume" | "play" => json!({"action":"resume"}),
-                "pause" | "stop" | "next" | "previous" => json!({"action":action}),
+                "pause" => json!({"action":action,"fade":mode.as_deref()==Some("fade")}),
+                "stop" | "next" | "previous" => json!({"action":action}),
                 "seek" => json!({"action":"seek","position":position.ok_or("Position missing")?}),
                 "volume" => json!({"action":"volume","volume":volume.ok_or("Volume missing")?}),
                 "shuffle" => json!({"action":"shuffle","enabled":mode.as_deref()==Some("true")}),
@@ -11966,10 +12060,11 @@ fn restore_state(state: &mut State, saved: &Value) -> Result<(), String> {
 /// wrap on repeat-all, skipping repeat-one once. With no successor leave
 /// the last entry ready to replay without signalling a radio continuation.
 fn take_pause_successor(state: &mut State) -> Option<usize> {
-    if !state.pause_after_current() {
+    if !state.pause_at_end() {
         return None;
     }
-    state.pause_after_entry_id = None;
+    state.clear_current_marker();
+    state.fading = None;
     Some(queue_next(state.queue.len(), state.index, &state.repeat, 1, false).unwrap_or(state.index))
 }
 
@@ -16509,6 +16604,86 @@ mod tests {
             assert_eq!(state.repeat, repeat);
             assert!(take_pause_successor(&mut state).is_none());
         }
+    }
+
+    #[test]
+    fn a_song_ending_during_a_fade_leaves_the_next_one_paused_at_its_start() {
+        // The next song, repeat-one skipped once, and the last of the queue.
+        for (current, repeat, expected) in
+            [(0, "off", 1), (0, "one", 1), (1, "all", 0), (1, "off", 1)]
+        {
+            let (mut state, _, _) = preparation_fixture();
+            state.index = current;
+            state.repeat = repeat.into();
+            state.position = 100.;
+            state.status = "playing".into();
+            state.fading = Some(41);
+            assert!(state.pause_at_end());
+            assert!(finish_clean_eof(&mut state, 41, false));
+            let index = take_pause_successor(&mut state).unwrap();
+            assert_eq!(index, expected);
+            select_paused_successor(&mut state, index);
+            assert_eq!(state.status, "paused");
+            assert_eq!(state.position, 0.);
+            assert!(state.fading.is_none() && !state.natural_queue_end);
+        }
+        // A mark on a later entry is not used up, and an older fade is no pause.
+        let (mut state, owner, _) = preparation_fixture();
+        state
+            .set_pause_after(&json!({"entryId":owner.entry}))
+            .unwrap();
+        state.fading = Some(41);
+        take_pause_successor(&mut state).unwrap();
+        assert_eq!(state.pause_after_entry_id.as_ref(), Some(&owner.entry));
+        state.fading = Some(40);
+        assert!(take_pause_successor(&mut state).is_none());
+    }
+
+    #[test]
+    fn a_stream_that_fails_during_a_fade_pauses_instead_of_retrying() {
+        let (mut state, _, _) = preparation_fixture();
+        state.position = 17.;
+        assert!(!pause_instead_of_retry(&mut state));
+        assert_eq!(state.status, "playing");
+        // A fade left over from an earlier song holds nothing back.
+        state.fading = Some(40);
+        assert!(!pause_instead_of_retry(&mut state));
+        state.fading = Some(41);
+        assert!(pause_instead_of_retry(&mut state));
+        assert_eq!(state.status, "paused");
+        assert_eq!(state.position, 17.);
+        assert!(state.fading.is_none());
+    }
+
+    #[test]
+    fn pause_after_works_as_before_with_and_after_no_fade() {
+        for called_off in [false, true] {
+            let (mut state, _, _) = preparation_fixture();
+            state.status = "playing".into();
+            if called_off {
+                let mut fading = None;
+                crate::pause_fade::step(&mut fading, "pause", true, "playing", 41);
+                crate::pause_fade::step(&mut fading, "resume", false, "playing", 41);
+                state.fading = fading;
+            }
+            // No mark: the song's end pauses nothing.
+            assert!(!state.pause_at_end());
+            assert!(take_pause_successor(&mut state).is_none());
+            let entry = state.entries[0].clone();
+            state.set_pause_after(&json!({ "entryId": entry })).unwrap();
+            assert!(finish_clean_eof(&mut state, 41, false));
+            assert_eq!(take_pause_successor(&mut state), Some(1));
+            assert!(state.pause_after_entry_id.is_none());
+        }
+    }
+
+    #[test]
+    fn an_output_change_during_a_fade_keeps_the_player_paused() {
+        let (mut state, _, _) = preparation_fixture();
+        state.fading = Some(41);
+        assert!(apply_device_lost(&mut state, 41, 17., "fixture"));
+        assert_eq!(state.status, "paused");
+        assert!(state.fading.is_none());
     }
 
     #[test]

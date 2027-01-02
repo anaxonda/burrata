@@ -1517,6 +1517,10 @@ function waveRects(): { getAttribute: (name: string) => string | null }[] {
   return Array.from({ length: n }, (_, i) => ({ getAttribute: (name: string) => name === "x" && i === 0 ? String(first + 0.15) : null }));
 }
 
+function pauseMenuItem(name: string) {
+  return [...document.querySelectorAll<HTMLButtonElement>("dialog.pause-menu button")].find(button => button.textContent!.includes(name))!;
+}
+
 describe("collapsible sidebar", () => {
   const toggle = () => document.querySelector<HTMLButtonElement>(".library-topbar .rail-toggle")!;
   const content = () => document.getElementById(toggle().getAttribute("aria-controls")!)!;
@@ -4131,9 +4135,86 @@ describe("saved recording navigation", () => {
     await settle();
     const play = document.querySelector<HTMLButtonElement>(".play-button")!;
     play.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true }));
+    await settle();
+    pauseMenuItem("Pause after this track").click();
     await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("playback_command", {
       command: { action: "pause_after", entryId: "last", expectedEntryId: "last" },
     }));
+  });
+
+  it("offers a fade on the play button by right-click, press and hold and the menu key", async () => {
+    nativePlaybackSnapshot = makeNativeSnapshot({ status: "playing", track: savedTrack, trackId: savedTrack.id,
+      queue: [savedTrack], queueEntryIds: ["only"], entryId: "only", currentIndex: 0, paused: false });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    const play = () => document.querySelector<HTMLButtonElement>(".play-button")!;
+    const faded = { command: expect.objectContaining({ action: "pause", fade: true, fadeSeconds: 3 }) };
+    const close = async () => { document.querySelector<HTMLDialogElement>("dialog.pause-menu")!.dispatchEvent(new Event("cancel", { cancelable: true })); await settle(); };
+
+    play().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    await settle();
+    expect(pauseMenuItem("Always fade when pausing").getAttribute("aria-checked")).toBe("false");
+    mocks.call.mockClear();
+    pauseMenuItem("Fade out and pause").click();
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("playback_command", faded));
+    expect(document.querySelector("dialog.pause-menu")).toBeNull();
+
+    play().dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true, cancelable: true }));
+    await settle();
+    expect(document.querySelector("dialog.pause-menu")).not.toBeNull();
+    await close();
+
+    vi.useFakeTimers();
+    const held = new Event("pointerdown", { bubbles: true, cancelable: true });
+    Object.assign(held, { pointerType: "touch", isPrimary: true, pointerId: 7, clientX: 10, clientY: 10, button: 0 });
+    play().dispatchEvent(held);
+    await vi.advanceTimersByTimeAsync(800);
+    vi.useRealTimers();
+    await settle();
+    expect(document.querySelector("dialog.pause-menu")).not.toBeNull();
+    // Letting go afterwards is not a press on Pause.
+    mocks.call.mockClear();
+    const up = new Event("pointerup", { bubbles: true, cancelable: true });
+    Object.assign(up, { pointerType: "touch", isPrimary: true, pointerId: 7, clientX: 10, clientY: 10, button: 0 });
+    play().dispatchEvent(up);
+    play().click();
+    await settle();
+    expect(mocks.call).not.toHaveBeenCalledWith("playback_command", expect.anything());
+  });
+
+  it("fades on an ordinary press once asked to, and pauses at once while fading", async () => {
+    nativePlaybackSnapshot = makeNativeSnapshot({ status: "playing", track: savedTrack, trackId: savedTrack.id,
+      queue: [savedTrack], queueEntryIds: ["only"], entryId: "only", currentIndex: 0, paused: false });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    const play = () => document.querySelector<HTMLButtonElement>(".play-button")!;
+    mocks.call.mockClear();
+    play().click();
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("playback_command", { command: expect.not.objectContaining({ fade: true }) }));
+
+    const emit = async (patch: Record<string, unknown>) => {
+      const next = { ...nativePlaybackSnapshot!, revision: nativePlaybackSnapshot!.revision + 100, status: "playing", paused: false, ...patch };
+      nativePlaybackSnapshot = next as typeof nativePlaybackSnapshot;
+      eventHandlers.get("native-playback-state")?.({ event: "native-playback-state", id: next.revision, payload: next });
+      await settle();
+    };
+    await emit({});
+    play().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    await settle();
+    pauseMenuItem("Always fade when pausing").click();
+    await settle();
+    mocks.call.mockClear();
+    play().click();
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("playback_command", { command: expect.objectContaining({ action: "pause", fade: true }) }));
+
+    await emit({ fading: true });
+    expect(play().classList.contains("fading")).toBe(true);
+    expect(play().getAttribute("aria-label")).toBe("Pause now (fading out)");
+    mocks.call.mockClear();
+    play().click();
+    await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("playback_command", { command: expect.not.objectContaining({ fade: true }) }));
   });
 
   it("marks Add to queue as user-queued and offers Undo after a large queue replacement", async () => {
@@ -15064,7 +15145,7 @@ describe("native playback frontend", () => {
     const liveReads = () => mocks.call.mock.calls.filter(([command]) =>
       command === "search_live_artists" || command === "list_live_venues").length;
     expect(liveReads()).toBe(0);
-    document.querySelector<HTMLButtonElement>(".search-panel .intent")!.click();
+    document.querySelector<HTMLButtonElement>(".search-panel .intent button")!.click();
     await waitFor(() => expect(document.querySelector(".concert-view input")?.getAttribute("type")).toBe("search"));
     expect(document.querySelector(".concert-view h1")?.textContent?.trim()).toBe("Concerts");
     expect(document.querySelector<HTMLInputElement>(".concert-view input")?.value).toBe(artist.name);
@@ -15093,7 +15174,7 @@ describe("native playback frontend", () => {
     input.value = draft;
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
-    const shortcut = document.querySelector<HTMLButtonElement>(".search-panel .intent")!;
+    const shortcut = document.querySelector<HTMLButtonElement>(".search-panel .intent button")!;
     expect(shortcut.textContent).toContain("Browse radio stations in Canada");
     shortcut.click();
     await waitFor(() => expect(document.querySelector<HTMLSelectElement>('[aria-label="Station country filter"]')?.value).toBe("CA"));
@@ -15203,7 +15284,7 @@ describe("native playback frontend", () => {
     search()!.value = draft;
     search()!.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
-    document.querySelector<HTMLButtonElement>(".search-panel .intent")!.click();
+    document.querySelector<HTMLButtonElement>(".search-panel .intent button")!.click();
     const place = () => document.querySelector<HTMLInputElement>('section.places .place-query input');
     await waitFor(() => expect(place()?.value).toBe("Chile"));
     const genre = () => document.querySelector<HTMLButtonElement>('section.places [aria-label="Remove genre folk"]');

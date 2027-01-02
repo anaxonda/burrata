@@ -309,6 +309,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { CannotSaveFileError } from "./lib/save-text-file";
   import { ADDRESS_CHANGE_NOTE, getGuestPlaylistStore } from "./lib/guest-playlists";
   import InfoPopover from "./InfoPopover.svelte";
+  import { shortPlayTime } from "./lib/play-time";
   import { trackArtworkSources } from "./lib/catalog-artwork";
   import BrandMark from "./BrandMark.svelte";
   import AppearanceSettings from "./AppearanceSettings.svelte";
@@ -486,6 +487,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { isKioskHash, partyClientId } from "./lib/party";
   import FlexibleMatchingSettings from "./FlexibleMatchingSettings.svelte";
   import CrossfadeSettings from "./CrossfadeSettings.svelte";
+  import PauseMenu from "./PauseMenu.svelte";
   import AlternativeSourceNotice from "./AlternativeSourceNotice.svelte";
   import WaveformSeek from "./WaveformSeek.svelte";
   import StreamMediaAnalysisSettings from "./StreamMediaAnalysisSettings.svelte";
@@ -8310,6 +8312,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 
     const action = playbackToggleAction(paused, playbackLoading);
     if(action === "pause")reportQueuedPlaybackPhase("paused");
+    if (action === "pause" && settings.fadeOnPause && !playbackLoading && canFadePause) { fadeAndPause(); return; }
 
       if (action === "resume" && nativePlaybackStatus === "ended" && nativeNaturalQueueEnd) cancelNaturalQueueRadioContinuation();
       void nativeCommand({action});
@@ -8318,7 +8321,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
 
   const pauseAfter = $derived.by(() => pauseAfterControls(nativeSnapshot, Boolean(remoteParty || guestPartyBar || sharing === "party"), page.pause));
-  let heldPauseAfterEntry: string | null = null;
 
   function requestPauseAfter(entryId: string | null, expectedEntryId?: string) {
     if (!pauseAfter.enabled) return;
@@ -8332,27 +8334,37 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     else requestPauseAfter(current, current);
   }
 
-  function pauseAfterContextMenu(event: MouseEvent) {
-    if (event.defaultPrevented || !pauseAfter.current) return;
-    event.preventDefault();
-    const pointerCapabilities = (event as MouseEvent & { sourceCapabilities?: { firesTouchEvents?: boolean } }).sourceCapabilities;
-    if (!heldPauseAfterEntry && (event as PointerEvent).pointerType !== "touch" && !pointerCapabilities?.firesTouchEvents) togglePauseAfterCurrent();
+  // Right-click, press and hold or the menu key on the play button.
+  let pauseMenuAnchor = $state<DOMRect | null>(null);
+  let heldPauseMenuButton: HTMLElement | null = null;
+  const canFadePause = $derived(nativeSnapshot?.canFade !== false && !nativeSnapshot?.fading);
+  const pauseMenuAvailable = $derived(Boolean(playingTrack) && page.pause);
+
+  function openPauseMenu(button: HTMLElement) {
+    if (pauseMenuAvailable) pauseMenuAnchor = button.getBoundingClientRect();
   }
 
-  function pauseAfterKeyboard(event: KeyboardEvent) {
-    if (!pauseAfter.current || !isPauseAfterContextKey(event)) return;
+  function playButtonContextMenu(event: MouseEvent) {
+    if (event.defaultPrevented || !pauseMenuAvailable) return;
+    event.preventDefault();
+    openPauseMenu(event.currentTarget as HTMLElement);
+  }
+
+  function playButtonKeyboard(event: KeyboardEvent) {
+    if (!pauseMenuAvailable || !isPauseAfterContextKey(event)) return;
     event.preventDefault();
     event.stopPropagation();
-    if (!event.repeat) togglePauseAfterCurrent();
+    if (!event.repeat) openPauseMenu(event.currentTarget as HTMLElement);
   }
 
-  function pauseAfterPress(event: PointerEvent) {
-    if (event.pointerType === "touch" && event.isPrimary) heldPauseAfterEntry = pauseAfter.current;
+  function fadeAndPause() {
+    void nativeCommand({ action: "pause", fade: true, fadeSeconds: settings.fadePauseSeconds ?? 3 });
   }
 
-  function pauseAfterLongPress() {
-    if (heldPauseAfterEntry && heldPauseAfterEntry === pauseAfter.current) togglePauseAfterCurrent();
-    heldPauseAfterEntry = null;
+  function setFadeOnPause(always: boolean, seconds: number) {
+    settings.fadeOnPause = always;
+    settings.fadePauseSeconds = seconds;
+    void saveSettingsFields(["fadeOnPause", "fadePauseSeconds"], "Pause fade preference saved.");
   }
 
   function adjacent(delta: number) {
@@ -8427,13 +8439,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (revision !== guestPermissionRevision || view !== "favorites" || Boolean(options) !== hasReleaseRange
         || (options && JSON.stringify(options) !== JSON.stringify(localPageOptions()))) return;
     void playTrackList(list, shuffle);
-  }
-  /** "Jan 1, 10:58 PM"; a play older than twelve months says its date and year instead of the hour. */
-  function shortPlayTime(playedAt: string) {
-    const date = new Date(playedAt);
-    const yearAgo = new Date();
-    yearAgo.setFullYear(yearAgo.getFullYear() - 1);
-    return date.toLocaleString(undefined, date < yearAgo ? { month: "short", day: "numeric", year: "numeric" } : { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   }
   function playHistoryList(shuffle: boolean) {
     void playTrackList(displayedHistoryItems.map(item => item.track), shuffle);
@@ -11308,7 +11313,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   );
   const pageHeading = $derived(
     view === "directory-browser" ? "Folders"
-      : view === "places" ? placesMode === "popular" ? "Popular albums" : "Artists by place"
+      : view === "places" ? placesMode === "popular" ? "Popular albums" : placesMode === "charts" ? "Top songs by place" : "Artists by place"
       : view === "search" && searchRelease ? "Album"
       : view === "library" && libraryBrowser.entity?.kind === "album" ? "Album"
       : view === "artist" && (spotifyAlbumId || openSpotifyAlbumTitle !== null) ? "Album"
@@ -15811,6 +15816,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
               settings.crossfadeSeconds = seconds;
               void saveSettingsFields(["crossfadeEnabled", "crossfadeSeconds"], "Crossfade preference saved.");
             }}
+            fadeOnPause={settings.fadeOnPause === true}
+            fadePauseSeconds={settings.fadePauseSeconds ?? 3}
+            onpausefadechange={setFadeOnPause}
             onsoftnextchange={(enabled) => {
               settings.softNextEnabled = enabled;
               void saveSettingsFields(["softNextEnabled"], "Soft Next preference saved.");
@@ -17124,6 +17132,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       onPick={n => { const direction = navHistory!.direction; navHistory = null; void stepRoute(direction, n); }} onClose={() => navHistory = null} />
   {/if}
   <PhoneTabs tabs={hostTools ? phoneTabs : phoneTabs.filter(tab => tab.id === "search" ? webDevice.allowed.search : !sectionIds.includes(tab.id as Section) || page.views!.includes(tab.id as Section))} active={phoneTab} badge={ytSupportBadge} onSelect={(tab) => void selectPhoneTab(tab)} onFocusIn={() => tabBar?.show()} />
+  {#if pauseMenuAnchor}
+    <PauseMenu anchorRect={pauseMenuAnchor} {playerHeight} canFade={nativeSnapshot?.canFade !== false} playing={!paused && !playbackLoading && !nativeSnapshot?.fading}
+      alwaysFade={settings.fadeOnPause === true} pauseAfter={pauseAfter.current ? pauseAfter.current === pauseAfter.marker : null}
+      onFade={fadeAndPause} onAlwaysFade={(value) => setFadeOnPause(value, settings.fadePauseSeconds ?? 3)} onPauseAfter={togglePauseAfterCurrent} onClose={() => pauseMenuAnchor = null} />
+  {/if}
   <footer use:touchGestures={{ accepts: () => phone && !showFullNowPlaying && Boolean(playingTrack),
     onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), threshold: 56 }} use:swipeUp={{ enabled: phone && !showFullNowPlaying && Boolean(playingTrack), onSwipeUp: openPhonePlayer }} id="burrata-playback-controls" inert={npControlsInert} class:immersive-hidden={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} aria-label="Playback controls" class="player" class:player-idle={!playingTrack && !preview && !loadingPlaybackTrack && !queueTracks.length} class:has-offer={!phone && Boolean(webDevice.other)} class:has-share-indicator={!phone && (capabilities().tauri || (capabilities().web && !capabilities().guest))} class:share-party={sharing === "party"} class:compact={settings.compactPlaybackBar !== false} class:radio-live={liveRadioPlayback} data-tier={playbarLayout} bind:offsetHeight={playerHeight} bind:clientWidth={playerWidth}>
     {#if !phone}<WebOfferBanner />{/if}
@@ -17144,14 +17157,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </div>
     {/snippet}
     {#snippet playButton()}
-        {@const playLabel = playbackLoading ? "Pause loading playback" : paused ? "Play" : "Pause"}
-        {@const pauseMarkerLabel = pauseAfter.current === pauseAfter.marker ? "Cancel pause marker" : "Pause after this track"}
-        <button class="primary play-button" class:buffering={playbackLoading} class:has-pause-marker={Boolean(pauseAfter.marker)} aria-busy={playbackLoading} aria-label={playLabel}
+        {@const fading = Boolean(nativeSnapshot?.fading) && !paused}
+        {@const playLabel = playbackLoading ? "Pause loading playback" : fading ? "Pause now (fading out)" : paused ? "Play" : "Pause"}
+        <button class="primary play-button" class:fading class:buffering={playbackLoading} class:has-pause-marker={Boolean(pauseAfter.marker)} aria-busy={playbackLoading} aria-label={playLabel}
           aria-describedby={pauseAfter.enabled && (pauseAfter.marker || pauseAfter.current) ? "playback-pause-marker-description" : undefined}
-          title={`${playbackLoading ? `${playbackLoadingLabel} · click to pause` : playLabel}${pauseAfter.current ? ` · ${phone ? "Press and hold" : "Right-click"}: ${pauseMarkerLabel}` : ""}`}
-          onclick={toggleCurrentPlayback} oncontextmenu={pauseAfterContextMenu} onkeydown={pauseAfterKeyboard}
-          onpointerdown={pauseAfterPress} onpointerup={() => heldPauseAfterEntry = null} onpointercancel={() => heldPauseAfterEntry = null}
-          use:touchGestures={{ onLongPress: pauseAfter.current ? pauseAfterLongPress : undefined }}>
+          title={`${playbackLoading ? `${playbackLoadingLabel} · click to pause` : playLabel}${pauseMenuAvailable ? ` · ${phone ? "Press and hold" : "Right-click"}: pause options` : ""}`}
+          aria-haspopup={pauseMenuAvailable ? "menu" : undefined}
+          onclick={toggleCurrentPlayback} oncontextmenu={playButtonContextMenu} onkeydown={playButtonKeyboard}
+          onpointerdown={(event) => heldPauseMenuButton = event.currentTarget}
+          use:touchGestures={{ onLongPress: pauseMenuAvailable ? () => { if (heldPauseMenuButton) openPauseMenu(heldPauseMenuButton); } : undefined }}>
           <span class="play-button-icon" aria-hidden="true">{#if phone}<svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">{#if playbackLoading || !paused}<rect x="6" y="4.5" width="4" height="15" rx="1"/><rect x="14" y="4.5" width="4" height="15" rx="1"/>{:else}<path d="M7 4.8v14.4a1 1 0 0 0 1.5.86l11.6-7.2a1 1 0 0 0 0-1.72L8.5 3.94A1 1 0 0 0 7 4.8z"/>{/if}</svg>{:else}<svg aria-hidden="true" width="1em" height="1em" viewBox="0 0 24 24" fill="currentColor"><path d={!playbackLoading && paused ? "M7 4l13 8-13 8z" : "M6 4h4v16H6zM14 4h4v16h-4z"} /></svg>{/if}</span>
           {#if playbackLoading}
             <svg class="play-button-loading-ring" width="30" height="30" viewBox="0 0 30 30" aria-hidden="true" focusable="false">
@@ -17161,7 +17175,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {#if pauseAfter.marker}<span class="play-pause-marker" aria-hidden="true">Ⅱ</span>{/if}
         </button>
         {#if pauseAfter.enabled && (pauseAfter.marker || pauseAfter.current)}
-          <span class="sr-only" id="playback-pause-marker-description">{pauseAfter.marker ? "Pause marker set. " : ""}{pauseAfter.current ? `Context menu key or Shift+F10: ${pauseMarkerLabel}.` : "Open the queue to cancel the marker."}</span>
+          <span class="sr-only" id="playback-pause-marker-description">{pauseAfter.marker ? "Pause marker set. " : ""}{pauseAfter.current ? "Context menu key or Shift+F10: pause options." : "Open the queue to cancel the marker."}</span>
         {/if}
     {/snippet}
     <div class="mini-progress" aria-hidden="true"><span style:transform={miniProgressTransform(playerPosition, playerDuration)}></span></div>
