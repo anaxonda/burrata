@@ -634,7 +634,6 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
         .map_err(|error| format!("cannot resolve {}: {error}", config.data_dir.display()))?;
     let data_dir = config.data_dir.clone();
     // The desktop app's library is opened only when nothing is left for the app to do first.
-    // Asked before the lock, so that a refused start leaves no file behind.
     let app_version = version::server_info().app_version;
     // A host that is the library's app (Android) owns it.
     let claimed = config.server_library_claimed || config.own_device_label.is_some();
@@ -643,11 +642,11 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
         finishes: config.credentials.is_some() || config.secrets_file.is_none(),
         own_window: config.window_access,
     };
-    let examine = || profile_lock::examine_as(&data_dir, &app_version, claimed, duties);
-    examine()?;
     let lock = profile_lock::acquire(&data_dir, profile_lock::Owner::Server)
         .map_err(|error| error.to_string())?;
-    let desktop = examine()? == profile_lock::Library::Desktop;
+    // No database is opened before the lock is held.
+    let desktop = profile_lock::examine_as(&data_dir, &app_version, claimed, duties)?
+        == profile_lock::Library::Desktop;
     burrata_store::sqlite_tmp::init(&data_dir);
     // A server finishes its own factory reset and restore, and the app's when it can do it
     // completely (otherwise a pending one was refused above). Only the holder of the lock gets
