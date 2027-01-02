@@ -3585,8 +3585,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   onMount(()=>{
     void refreshPlayingTrackDetection();
+    return cancelPlayingTrackDetection;
+  });
+  // The second-by-second look is only for a loaded recording.
+  const trackDetectionHasOwner=$derived(Boolean(currentPlayingTrackDetectionOwner()));
+  $effect(()=>{
+    if(!trackDetectionHasOwner)return;
     const timer=window.setInterval(()=>{void refreshPlayingTrackDetection();},1000);
-    return ()=>{window.clearInterval(timer);cancelPlayingTrackDetection();};
+    return ()=>window.clearInterval(timer);
   });
   $effect(()=>{
     const currentKey=playingTrackDetectionOwnerKey(currentPlayingTrackDetectionOwner());
@@ -12984,7 +12990,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           .catch(() => {});
       }
     });
-    const automationTimer = setInterval(() => { void queuedPlaybackOutbox.flush();  }, 1000);
     const recheckDownloads = () => { if (!disposed) void recheckVisibleDownloads(); };
     const downloadsAvailabilityTimer = setInterval(recheckDownloads, 30_000);
     window.addEventListener("focus", recheckDownloads);
@@ -13787,7 +13792,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       stopBatchMatching();
       unlisten?.();
       unlistenWarning?.();
-      extraListeners.forEach((fn) => fn()); clearInterval(browserTimer); clearInterval(syncTimer); clearInterval(automationTimer);
+      extraListeners.forEach((fn) => fn()); clearInterval(browserTimer); clearInterval(syncTimer); queuedPlaybackOutbox.stop();
       clearTimeout(autoTimer);
       nextPreviewRequest();
       };
