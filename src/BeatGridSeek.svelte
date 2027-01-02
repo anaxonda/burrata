@@ -69,8 +69,6 @@
   let palette = $state<CoverPalette>(FALLBACK_PALETTE);
   let light = $state(false);
   let themeAccent = $state("#808080"), themeSurface = $state("#808080");
-  /** Over the artwork the theme's ink could vanish into the cover, so the lines stay plain dark or light there. */
-  const themeInk = $derived(over ? (darkInk ? "#141414" : "#ffffff") : themeAccent);
   let remaining = $state(false), curSec = $state(0);
   let touched = $state(false);
   /** The Now Playing page is scrolled down over its cards: the bar docks to the bottom on an opaque backdrop (no overlap, no duplicate title). */
@@ -94,6 +92,8 @@
   // light-theme backdrop for Full width) gets dark ink with a light halo, everything else light ink with a dark halo (contrast >= 3:1 either way).
   const darkInk = $derived(over && (full ? light : palette.luma > 0.45));
   const lightUi = $derived((light && !over) || darkInk);
+  /** Over the artwork the theme's ink could vanish into the cover, so the lines stay plain dark or light there. */
+  const themeInk = $derived(over ? (darkInk ? "#141414" : "#ffffff") : themeAccent);
   const colors = $derived.by(() => {
     const accent = themed ? themeInk : lightUi ? palette.accentLight : palette.accent;
     const tint = themed ? themeInk : lightUi ? palette.tintLight : palette.tint;
