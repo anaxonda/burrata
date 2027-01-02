@@ -1,5 +1,6 @@
 <script lang="ts">
   import { foldState, setAllFolds } from "./lib/playlist-fold";
+  import MenuIcon from "./MenuIcon.svelte";
   import TileIcon from "./TileIcon.svelte";
   import ListHeader from "./ListHeader.svelte";
   import SettingsIcon from "./SettingsIcon.svelte";
@@ -457,13 +458,13 @@
   <nav class="library-primary" aria-label="Main navigation">
     {#if !hideSearch}<button class:active={view === "search"} title="Search" aria-label="Search"
       onpointerenter={onSearchIntent} onfocus={onSearchIntent} onclick={() => { onNavigate("search"); closeDrawer(); }}>
-      <span class="primary-icon" aria-hidden="true">⌕</span><span class="nav-label">Search</span>
+      <span class="primary-icon" aria-hidden="true"><MenuIcon name="search" size="1em" /></span><span class="nav-label">Search</span>
     </button>{/if}
     <button class:active={view === "library" || view === "collections" || view === "favorites"} title="Library" aria-label="Library" onclick={() => { onNavigate("library"); closeDrawer(); }}>
-      <span class="primary-icon" aria-hidden="true">♫</span><span class="nav-label">Library</span>
+      <span class="primary-icon" aria-hidden="true"><MenuIcon name="music" size="1em" /></span><span class="nav-label">Library</span>
     </button>
     {#if showRadio}<button class:active={view === "radio"} title="Radio" aria-label="Radio" onclick={() => { onNavigate("radio"); closeDrawer(); }}>
-      <span class="primary-icon" aria-hidden="true">◉</span><span class="nav-label">Radio</span>
+      <span class="primary-icon" aria-hidden="true"><MenuIcon name="radio" size="1em" /></span><span class="nav-label">Radio</span>
     </button>{/if}
   </nav>
 
@@ -511,7 +512,7 @@
     <FolderTree bind:this={folderTree} filter={playlistFilter} {call} {selectedFolder} {rootsRevision} {onSelectFolder} {onRootsChanged} onOpenFolders={() => { onDirectoryBrowser(); closeDrawer(); }}/>
     {#if !playlistFilter.trim() || radioStations.some(station => matchesPlaylist(station.name, station.country, "Radio"))}
     <details class="source-group radio-section" open={!collapseDefaults} data-fold="radio" use:foldState={"radio"}>
-      <summary class="source-heading" data-sidebar-actions="radio"><span class="source-mark" aria-hidden="true">◉</span><span class="source-name">Radio</span><small>{radioStations.filter(station => matchesPlaylist(station.name, station.country, "Radio")).length}</small><span class="disclosure" aria-hidden="true">⌄</span></summary>
+      <summary class="source-heading" data-sidebar-actions="radio"><span class="source-mark" aria-hidden="true"><MenuIcon name="radio" size="13" /></span><span class="source-name">Radio</span><small>{radioStations.filter(station => matchesPlaylist(station.name, station.country, "Radio")).length}</small><span class="disclosure" aria-hidden="true"><MenuIcon name="chevron-down" size="1em" /></span></summary>
       <div class="source-playlists">
         {#each radioStations.filter(station => matchesPlaylist(station.name, station.country, "Radio")) as station (station.id)}
           {#if phoneRows}
@@ -525,15 +526,15 @@
           </button>
           {/if}
         {/each}
-        <button class="browse-source" aria-label="Add radio station" onclick={()=>{onAddRadio();closeDrawer();}}>＋ Add station</button>
+        <button class="browse-source" aria-label="Add radio station" onclick={()=>{onAddRadio();closeDrawer();}}><MenuIcon name="plus" size="1em" /> Add station</button>
       </div>
     </details>
     {/if}
     <section class="playlist-section">
       <div class="sidebar-section-title playlist-heading" data-sidebar-actions="playlists">
         <button class="personal-playlists-toggle" type="button" aria-expanded={personalPlaylistsOpen} aria-controls="sidebar-personal-playlists"
-          onclick={() => personalPlaylistsOpen = !personalPlaylistsOpen}>Playlists <span aria-hidden="true">{personalPlaylistsOpen ? "⌃" : "⌄"}</span></button>
-        <button class="icon-button" aria-label="Create playlist" title="Create playlist" onclick={() => { onImport(); closeDrawer(); }}>＋</button>
+          onclick={() => personalPlaylistsOpen = !personalPlaylistsOpen}>Playlists <span aria-hidden="true"><MenuIcon name={personalPlaylistsOpen ? "chevron-up" : "chevron-down"} size="1em" /></span></button>
+        <button class="icon-button" aria-label="Create playlist" title="Create playlist" onclick={() => { onImport(); closeDrawer(); }}><MenuIcon name="plus" size="1em" /></button>
       </div>
       <div id="sidebar-personal-playlists" class="playlist-list built-in-playlists" hidden={!personalPlaylistsOpen}>
         {@render ownCards()}
@@ -571,7 +572,7 @@
               <span class={`source-mark ${source.id}`} aria-hidden="true"><ProviderLogo provider={source.id}/></span>
               <span class="source-name">{source.label}</span>
               {#if source.count}<small>{source.count}</small>{/if}
-              <span class="disclosure" aria-hidden="true">⌄</span>
+              <span class="disclosure" aria-hidden="true"><MenuIcon name="chevron-down" size="1em" /></span>
             </summary>
             <div class="source-playlists">
               {#each matchingRows as { id, imported, collection } (id)}
@@ -591,7 +592,7 @@
         {#each visibleSourceGroups as source (source.id)}{@render sourceGroup(source)}{/each}
         {#if moreSourceGroups.length}
           <details class="more-sources" open={Boolean(playlistFilter.trim())} data-fold="more-sources" use:foldState={"more-sources"}>
-            <summary class="source-heading more-sources-heading"><span class="source-name">More sources</span><small>{moreSourceGroups.length}</small><span class="disclosure" aria-hidden="true">⌄</span></summary>
+            <summary class="source-heading more-sources-heading"><span class="source-name">More sources</span><small>{moreSourceGroups.length}</small><span class="disclosure" aria-hidden="true"><MenuIcon name="chevron-down" size="1em" /></span></summary>
             <p class="source-empty">Charts and playlists from these sources. Import a playlist or sign in under Settings → Connections to keep a source here.</p>
             {#each moreSourceGroups as source (source.id)}{@render sourceGroup(source)}{/each}
           </details>

@@ -224,11 +224,11 @@ describe("LibrarySidebar provider presets", () => {
     ] });
     await settle();
     const buttons = [...target.querySelectorAll<HTMLButtonElement>(".radio-section .playlist-card")];
-    expect(buttons[0].querySelector(".radio-station-placeholder")?.textContent).toBe("◉");
+    expect(buttons[0].querySelector(".radio-station-placeholder [data-icon]")?.getAttribute("data-icon")).toBe("radio");
     buttons[1].querySelector("img")!.dispatchEvent(new Event("error"));
     await settle();
     expect(buttons[1].querySelector("img")).toBeNull();
-    expect(buttons[1].querySelector(".radio-station-placeholder")?.textContent).toBe("◉");
+    expect(buttons[1].querySelector(".radio-station-placeholder [data-icon]")?.getAttribute("data-icon")).toBe("radio");
     expect(buttons[1].textContent).toContain("Broken Logo FM");
   });
 
