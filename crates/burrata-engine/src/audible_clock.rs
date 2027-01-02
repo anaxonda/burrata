@@ -25,9 +25,9 @@ thread_local! {
 // Rodio can add or resume a player half way through a callback. Its mixer
 // visits sources in insertion order. Count every output sample before any
 // player, even while paused, and only once when two voices overlap.
-pub(crate) fn install(device: &rodio::MixerDeviceSink, fallback_frames: Option<u32>) {
-    let rate = device.config().sample_rate();
-    let channels = device.config().channel_count();
+pub(crate) fn install(device: &crate::output_stream::OutputStream, fallback_frames: Option<u32>) {
+    let rate = device.sample_rate();
+    let channels = device.channel_count();
     let per_second = rate.get() as f64 * channels.get() as f64;
     let fallback = Duration::from_secs_f64(fallback_frames.unwrap_or(0) as f64 / rate.get() as f64);
     device
