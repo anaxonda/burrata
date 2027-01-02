@@ -329,7 +329,7 @@
     // known once every concert is here and no hall narrows them; until then no number is shown.
     const narrowed = Boolean(current.from || current.to || current.song.trim() || current.find.trim());
     const results = current.results;
-    const whole = results && !current.venues.length && results.nextCursor === null && results.nextOffset === null;
+    const whole = results && !current.venues.length && !results.next.length && !results.truncated;
     const tally = new Map<string, number>();
     if (narrowed && whole) for (const show of listed(current)) if (show.venue?.id) tally.set(show.venue.id, (tally.get(show.venue.id) ?? 0) + 1);
     for (const venue of [...(allVenues?.artistId === current.artist.id ? allVenues.venues : []), ...(current.results?.shows ?? []).flatMap(show => show.venue ? [show.venue] : []), ...current.venues]) {
@@ -776,7 +776,7 @@
 {#snippet pageButton()}
   {#if narrowEmbed && page.kind !== "show" && page.kind !== "artists" && page.kind !== "collection"}
     <button type="button" class="embedded-page" aria-haspopup="dialog" aria-expanded={pagesOpen} aria-label={`Concert pages: ${pageLabels[page.kind]}`}
-      onclick={() => pagesOpen = true}><span>{pageLabels[page.kind]}</span><span aria-hidden="true">▾</span></button>
+      onclick={() => pagesOpen = true}><span>{pageLabels[page.kind]}</span><MenuIcon name="chevron-down" size="1em" /></button>
   {/if}
 {/snippet}
 
