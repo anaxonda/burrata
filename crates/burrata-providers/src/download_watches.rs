@@ -127,6 +127,9 @@ impl AcquisitionManager {
         subscriber: &str,
         deferred: Option<&mut DownloadJob>,
     ) -> Result<DownloadWatch, String> {
+        if request.track.provider == crate::relisten::PROVIDER {
+            return Err(crate::relisten::playback::DOWNLOAD_REFUSED.into());
+        }
         let _lease = self.inner.store.try_library_write()?;
         if settings.music_directory.trim().is_empty()
             || !matches!(request.output_profile.as_str(), "source" | "mp3")

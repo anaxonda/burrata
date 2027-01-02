@@ -26,6 +26,7 @@ const APPLICATION_CREDENTIALS: &[&str] = &[
     "lyrics_translation",
     "lidarr",
     "jellyfin_notify",
+    "setlistfm",
 ];
 
 /// Something that device sync shares changed on this device (a sign-in or credential was saved).
@@ -479,6 +480,9 @@ pub struct ConnectionUpdate {
     pub lastfm_api_key: Option<String>,
     #[serde(default)]
     pub acoustid_api_key: Option<String>,
+    /// The user's own setlist.fm key; their terms do not allow a shared one.
+    #[serde(default)]
+    pub setlistfm_api_key: Option<String>,
     /// OpenAI-compatible lyrics translation key; never stored in SQLite/settings.
     #[serde(default)]
     pub lyrics_translation_api_key: Option<String>,
@@ -507,6 +511,8 @@ pub struct ConnectionStatus {
     pub discogs_credential: CredentialStatus,
     pub lastfm_credential: CredentialStatus,
     pub acoustid_credential: CredentialStatus,
+    #[serde(default)]
+    pub setlistfm_credential: CredentialStatus,
     /// A build-supplied application key is available; it is not a saved user credential.
     #[serde(default)]
     pub acoustid_builtin_key_available: bool,
@@ -647,6 +653,7 @@ impl ConnectionManager {
             lastfm_credential: self.credential_status_if_enabled("lastfm", settings.lastfm_enabled),
             acoustid_credential: self
                 .credential_status_if_enabled("acoustid", settings.acoustid_enabled),
+            setlistfm_credential: self.credential_status_if_enabled("setlistfm", true),
             acoustid_builtin_key_available: builtin_acoustid_key().is_some(),
             word_explanation_available: word_configured && lyrics_credential.present,
             phrase_model_available: translation_credential_visible
@@ -801,6 +808,7 @@ impl ConnectionManager {
             ("lastfm", update.lastfm_api_key),
             ("acoustid", update.acoustid_api_key),
             ("lyrics_translation", update.lyrics_translation_api_key),
+            ("setlistfm", update.setlistfm_api_key),
         ] {
             if let Some(value) = value {
                 self.save_credential(provider, &value, update.session_only)?;
@@ -1350,6 +1358,7 @@ fn credential_name(provider: &str) -> Result<&'static str, String> {
         "discogs" => Ok("discogs"),
         "lastfm" => Ok("lastfm"),
         "acoustid" => Ok("acoustid"),
+        "setlistfm" => Ok("setlistfm"),
         "lyrics_translation" => Ok("lyrics_translation"),
         "lidarr" => Ok("lidarr"),
         "jellyfin_notify" => Ok("jellyfin_notify"),

@@ -100,7 +100,7 @@ pub fn source_resolution_is_pinned(
         || (local_path_pins && track.local_path.is_some())
         || matches!(
             track.provider.as_str(),
-            "radio" | "local" | "upload" | "slsk" | "slskd"
+            "radio" | "local" | "upload" | "slsk" | "slskd" | "relisten"
         )
         || track.playback_range.is_some()
         || (playback_mode == Some("source") && !automatic_browser_source_mode(track))

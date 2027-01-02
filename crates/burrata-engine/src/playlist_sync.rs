@@ -2126,7 +2126,9 @@ pub async fn preview_portable_playlist_import_with_options(
                     .find(|section| section.id == id)
                     .map(|section| section.name.clone())
             }),
-            status: if tracks
+            status: if entry.track.concert_track().is_some() {
+                "exactSource".into()
+            } else if tracks
                 .get(index)
                 .is_some_and(|track| track.provider != "import")
             {
@@ -2154,7 +2156,9 @@ pub async fn preview_portable_playlist_import_with_options(
     let mut provider_failures = 0usize;
     if !provider_ids.is_empty() {
         for (index, entry) in input.entries.iter().enumerate() {
-            if entries[index].status == "exactLocal" || !searched.insert(tracks[index].id.clone()) {
+            if matches!(entries[index].status.as_str(), "exactLocal" | "exactSource")
+                || !searched.insert(tracks[index].id.clone())
+            {
                 continue;
             }
             // Bound latency and provider traffic for large files. Each repeated
@@ -3220,6 +3224,14 @@ fn resolve_portable_import_tracks(
     let mut exact = 0;
     let mut ambiguous = 0;
     for entry in &input.entries {
+        // A concert song is that song on that tape: no library copy of the name stands in.
+        if let Some(track) = entry.track.concert_track() {
+            tracks.push(match store.get_track(&track.id)? {
+                Some(saved) => ReadSong::Known(saved),
+                None => ReadSong::New(track),
+            });
+            continue;
+        }
         let candidates = assets
             .iter()
             .filter(|asset| portable_identity_matches(&entry.track, &asset.track))

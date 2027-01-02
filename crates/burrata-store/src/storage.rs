@@ -3962,6 +3962,7 @@ impl Store {
                     | "itunes"
                     | "deezer"
                     | "musicbrainz"
+                    | "relisten"
             )
         {
             return Ok(None);
@@ -4003,6 +4004,18 @@ impl Store {
                     u.to_string()
                 })
                 .unwrap_or_default(),
+            // The public concert page and the tape chosen on it.
+            "relisten" => url::Url::parse(&url)
+                .ok()
+                .filter(|u| {
+                    u.scheme() == "https"
+                        && u.username().is_empty()
+                        && u.password().is_none()
+                        && u.port().is_none()
+                        && u.host_str() == Some("relisten.net")
+                })
+                .map(String::from)
+                .unwrap_or_default(),
             _ => String::new(),
         };
         // Older imports can carry field-level overrides directly in a listing.
@@ -4022,6 +4035,7 @@ impl Store {
             title: text("title").unwrap_or_default(),
             artist: text("artist").unwrap_or_default(),
             album: text("album"),
+            version: text("version").filter(|_| provider == "relisten"),
             duration_seconds: metadata["durationSeconds"]
                 .as_f64()
                 .filter(|_| public("durationSeconds")),
@@ -13906,6 +13920,9 @@ fn upsert_track(conn: &Connection, track: &Track, promote: bool) -> Result<()> {
             &old,
             &mut metadata,
         );
+        if track.provider == "relisten" {
+            keep_tape_lock(&old, &mut metadata);
+        }
         if let (Some(new), Some(old)) = (metadata.as_object_mut(), old.as_object()) {
             if old.get("dateAdded").is_some_and(|v| !v.is_null()) {
                 new.insert("dateAdded".into(), old["dateAdded"].clone());
@@ -13948,6 +13965,29 @@ fn upsert_track(conn: &Connection, track: &Track, promote: bool) -> Result<()> {
         promote_track(conn, &track.id)?;
     }
     Ok(())
+}
+
+/// A concert song stays tied to its tape when an edit or another device sends it back
+/// without the marks that say so.
+fn keep_tape_lock(old: &serde_json::Value, new: &mut serde_json::Value) {
+    let Some(old) = old["provenance"].as_object() else {
+        return;
+    };
+    if !new["provenance"].is_object() {
+        new["provenance"] = serde_json::json!({});
+    }
+    for key in [
+        "explicitSourceLock",
+        "playbackMode",
+        "concert",
+        "downloadable",
+    ] {
+        if new["provenance"][key].is_null() {
+            if let Some(value) = old.get(key) {
+                new["provenance"][key] = value.clone();
+            }
+        }
+    }
 }
 
 fn known_provenance_count(

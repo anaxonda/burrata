@@ -71,6 +71,7 @@ pub mod regional_song_chart;
 pub mod remote_playlists;
 #[cfg(test)]
 mod script_pair_tests;
+pub mod setlistfm;
 pub mod slskd;
 pub mod soulseek_share;
 pub mod source_fallback;

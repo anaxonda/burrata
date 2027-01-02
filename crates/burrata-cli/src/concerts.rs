@@ -41,7 +41,8 @@ impl View {
                 ],
             ),
             Self::Venues => ("venues", &["id", "name", "location", "showCount"]),
-            Self::Show => ("tracks", &["id", "title", "durationSeconds"]),
+            // `track.id` is what `play` and the queue take.
+            Self::Show => ("tracks", &["track.id", "title", "durationSeconds"]),
             Self::Songs => (
                 "songs",
                 &[
@@ -59,14 +60,14 @@ impl View {
 pub(super) fn parse(args: &[String], g: &Globals) -> Result<Request, String> {
     let (mode, rest) = args.split_first().ok_or(USAGE)?;
     let offset = g.offset.filter(|offset| *offset > 0);
-    if offset.is_some() && !matches!(mode.as_str(), "shows" | "venues") {
-        return Err("--offset is available with concerts shows or concerts venues".into());
+    if offset.is_some() && !matches!(mode.as_str(), "artists" | "shows" | "venues" | "songs") {
+        return Err("--offset is available with concerts artists, shows, venues or songs".into());
     }
     let (view, tool, args) = match mode.as_str() {
         "artists" => {
             let o = parse_opts(rest, &[], &[])?;
-            let args =
-                json!({"query": query(&o.pos)?, "limit": g.limit.unwrap_or(PAGE).min(MAX_PAGE)});
+            let mut args = Value::Object(page_args(g, PAGE, MAX_PAGE));
+            args["query"] = json!(query(&o.pos)?);
             (View::Artists, "search_live_artists", args)
         }
         "shows" => {
@@ -118,12 +119,15 @@ pub(super) fn parse(args: &[String], g: &Globals) -> Result<Request, String> {
             (View::Venues, "list_live_venues", args)
         }
         "show" => {
-            let o = parse_opts(rest, &[], &[])?;
+            let o = parse_opts(rest, &[], &["--setlist"])?;
             let [artist, date, show] = o.pos.as_slice() else {
-                return Err("use concerts show ARTIST_ID YYYY-MM-DD SHOW_ID".into());
+                return Err("use concerts show ARTIST_ID YYYY-MM-DD SHOW_ID [--setlist]".into());
             };
-            let args =
+            let mut args =
                 json!({"artistId": id(artist)?, "date": exact_date(date)?, "showId": id(show)?});
+            if o.has("--setlist") {
+                args["setlist"] = json!(true);
+            }
             (View::Show, "get_live_show", args)
         }
         "songs" => {
@@ -132,7 +136,9 @@ pub(super) fn parse(args: &[String], g: &Globals) -> Result<Request, String> {
                 .pos
                 .split_first()
                 .ok_or("concerts songs needs an artist ID and song title")?;
-            let mut args = json!({"artistId": id(artist)?, "query": query(terms)?, "limit": g.limit.unwrap_or(SONG_PAGE).min(SONG_PAGE)});
+            let mut args = Value::Object(page_args(g, SONG_PAGE, SONG_PAGE));
+            args["artistId"] = json!(id(artist)?);
+            args["query"] = json!(query(terms)?);
             if let Some(references) = o.val("--viewed-shows") {
                 let references = references
                     .split(',')
@@ -322,6 +328,14 @@ fn display(
     if sources.is_empty() {
         notes.push("# No recording sources published".into());
     }
+    if result["setlistAvailable"].as_bool() == Some(true) {
+        notes.push("# Song names are missing: --setlist asks setlist.fm with your key".into());
+    }
+    if let Some(error) = result["setlist"]["error"].as_str() {
+        notes.push(format!("# {error}"));
+    } else if let Some(url) = result["setlist"]["url"].as_str() {
+        notes.push(format!("# Setlist from setlist.fm: {url}"));
+    }
     for source in sources {
         lines.push(format!(
             "\n{}\t{}\t{}",
@@ -421,6 +435,20 @@ mod tests {
         assert_eq!(
             read_call(&[
                 "concerts",
+                "show",
+                "artist_a",
+                "2000-02-29",
+                "show_b",
+                "--setlist"
+            ]),
+            tool_call(
+                "get_live_show",
+                json!({"artistId":"artist_a","date":"2000-02-29","showId":"show_b","setlist":true})
+            )
+        );
+        assert_eq!(
+            read_call(&[
+                "concerts",
                 "songs",
                 "artist_a",
                 "Song",
@@ -448,7 +476,15 @@ mod tests {
     fn rejects_ambiguous_dates_and_unknown_arguments() {
         for parts in [
             &["concerts", "artists"][..],
-            &["concerts", "artists", "Example", "--offset", "2"],
+            &[
+                "concerts",
+                "show",
+                "artist_a",
+                "1977-05-08",
+                "show_b",
+                "--offset",
+                "2",
+            ],
             &["concerts", "shows", "artist_a", "--date", "1900-02-29"],
             &[
                 "concerts",
