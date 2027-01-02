@@ -570,6 +570,32 @@ mod tests {
     use crate::party::tests::test_host;
 
     #[tokio::test]
+    async fn a_guest_queues_the_public_row_unless_the_party_shares_the_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let ctx = &host.service.ctx;
+        let public = Track {
+            id: "deezer:321".into(),
+            provider: "deezer".into(),
+            provider_id: "321".into(),
+            title: "Public title".into(),
+            duration_seconds: Some(180.),
+            ..Default::default()
+        };
+        ctx.store.cache_guest_lookup(&public).unwrap();
+        ctx.store
+            .save_track(&Track {
+                title: "Private host edit".into(),
+                ..public.clone()
+            })
+            .unwrap();
+        let mut rules = PartySettings::default();
+        rules.library_access.saved_library = false;
+        let row = guest_queue_row(ctx, &rules, &public.id).unwrap();
+        assert_eq!(row.title, "Public title");
+    }
+
+    #[tokio::test]
     async fn native_return_needs_owner_and_release_and_retains_position() {
         let dir = tempfile::tempdir().unwrap();
         let host = test_host(dir.path()).await;
