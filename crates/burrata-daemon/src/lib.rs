@@ -28,6 +28,7 @@ pub mod hooks;
 pub mod hosts;
 pub mod http;
 mod lan;
+mod listener;
 pub mod net_policy;
 mod own_networks;
 pub mod party;
@@ -448,9 +449,12 @@ impl RunningDaemon {
         }
         self.devices.flush();
         // The app keeps its discovery files, and with them the automation token.
-        if !self.desktop_library {
+        if self.desktop_library {
+            discovery::forget_address(&self.data_dir, &self.tokens);
+        } else {
             discovery::remove(&self.data_dir, &self.tokens);
         }
+        let _ = std::fs::remove_file(self.data_dir.join(profile_lock::LISTENER_FILE));
         self._lock.retire();
     }
 
@@ -1149,6 +1153,11 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let addr = listener.local_addr().map_err(|error| error.to_string())?;
     subsonic.set_base_url(format!("http://{addr}"));
     jellyfin.set_base_url(format!("http://{addr}"));
+    let app = app.merge(listener::publish(
+        &data_dir,
+        &discovery::url(addr),
+        addr.port(),
+    )?);
     let app = web::guard_host(app, addr, None);
     let (shutdown, mut stop) = watch::channel(false);
 

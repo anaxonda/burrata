@@ -17,7 +17,8 @@ pub fn load_or_create_tokens(data_dir: &Path) -> Tokens {
     }
 }
 
-pub fn write(data_dir: &Path, addr: SocketAddr, tokens: &Tokens) -> Result<(), String> {
+/// The address of the listener on this machine.
+pub fn url(addr: SocketAddr) -> String {
     // A wildcard bind is reachable locally through loopback.
     let host = if addr.ip().is_unspecified() {
         if addr.is_ipv4() {
@@ -30,9 +31,22 @@ pub fn write(data_dir: &Path, addr: SocketAddr, tokens: &Tokens) -> Result<(), S
     } else {
         addr.ip().to_string()
     };
-    let url = format!("http://{host}:{}/automation", addr.port());
+    format!("http://{host}:{}/automation", addr.port())
+}
+
+pub fn write(data_dir: &Path, addr: SocketAddr, tokens: &Tokens) -> Result<(), String> {
+    let url = url(addr);
     write_file(data_dir, FULL_FILE, &url, &tokens.full)?;
     write_file(data_dir, READ_FILE, &url, &tokens.read_only)
+}
+
+/// Take the address out of the files and keep the token, which is the app's too.
+pub fn forget_address(data_dir: &Path, tokens: &Tokens) {
+    for (name, token) in [(FULL_FILE, &tokens.full), (READ_FILE, &tokens.read_only)] {
+        if read_token(data_dir, name).is_some_and(|stored| &stored == token) {
+            let _ = write_file(data_dir, name, "", token);
+        }
+    }
 }
 
 /// Remove the files this process wrote (only if they still hold its tokens).

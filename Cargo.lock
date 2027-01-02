@@ -680,6 +680,7 @@ dependencies = [
  "burrata-core",
  "burrata-daemon",
  "burrata-engine",
+ "hmac",
  "rustls",
  "serde",
  "serde_json",
