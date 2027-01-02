@@ -4002,3 +4002,37 @@ describe("artist links stored by the artist page", () => {
     expect(label(target)?.textContent).toContain("Possibly the same artist");
   });
 });
+
+describe("concert collections", () => {
+  const collections = (query: string) => "rave tapes".includes(query.toLowerCase()) ? [{ id: "rave", name: "Rave Tapes", recordings: 765 }] : [];
+  function search(query: string, artists: unknown[]) {
+    const open = vi.fn();
+    const target = render({ query, initialSources: ["musicbrainz"], matchingCollections: collections, onOpenConcertCollection: open,
+      availableSources: [{ id: "musicbrainz", name: "MusicBrainz", kinds: ["artist"] }],
+      searchSource: async () => ({ complete: true, results: artists }) });
+    return { target, open };
+  }
+
+  it("is the last row of the artists, and opens the collection", async () => {
+    const { target, open } = search("rave", [{ id: "a", kind: "artist", sourceId: "musicbrainz", title: "Rave On" }]);
+    await settle(); await settle();
+    const group = target.querySelector('[aria-label="Artists results"]')!;
+    const row = group.querySelector(".collection-row")!;
+    expect(row.textContent).toContain("Rave Tapes");
+    expect(row.textContent).toContain("Collection · 765 recordings");
+    expect(group.textContent!.indexOf("Rave Tapes")).toBeGreaterThan(group.textContent!.indexOf("Rave On"));
+    row.querySelector<HTMLButtonElement>("button")!.click();
+    expect(open).toHaveBeenCalledWith("rave", "Rave Tapes");
+  });
+
+  it("stands alone when no artist is found, and needs three letters", async () => {
+    const { target } = search("rave", []);
+    await settle(); await settle();
+    expect(target.querySelector(".collection-row")).not.toBeNull();
+    expect(target.textContent).not.toContain("No results from");
+    destroy?.(); document.body.innerHTML = "";
+    const short = search("ra", []);
+    await settle(); await settle();
+    expect(short.target.querySelector(".collection-row")).toBeNull();
+  });
+});

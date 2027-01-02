@@ -33,6 +33,8 @@
   import { artistCatalogKey, artistCatalogUrl, nativeBandcampArtist } from "./lib/artist-catalog";
   import { identityProviders } from "./lib/artist-corroboration";
   import type { SearchArtistLinks } from "./lib/search-artist-links";
+  /** A concert collection found by its name. Stands in for the type of live-concerts.ts until that arrives. */
+  type ConcertCollection = { id: string; name: string; recordings: number };
   import { territoryLabel } from "./lib/territory-label";
   import type { Candidate, Chapter, Track } from "./lib/types";
   import { isPlaceholderChapterTitle, validChapterRange } from "./lib/chapters";
@@ -96,7 +98,7 @@
   const kinds = MUSIC_DISCOVERY_TYPES;
   let {
     query: initialQuery = "", navigationSnapshotKey = null, initialSources, availableSources, sourceCapabilities = {}, searchSource, enrichSource, enrichTrack, searchPreset, startupReadStorage,
-    onRemoteResult = () => {}, onAddRemotePlaylist, onOpenBandcampPlaylist, onOpenSpotifyLink, onOpenYoutubePlaylist, onPlaylistTracks, onQueueTracks, onDownloadTracks, onArtist = () => {}, loadArtistProfile, searchArtists, artistLinks, federatedArtistSuggestions, searchSuggestionsEnabled = true, onArtistTrack = () => {}, onAlbum = () => {}, onSearchAlbumYouTube, onDownloadAlbum, onSearchAlbumSoulseek, onTrackAlbum, onQueryChange = () => {}, onPlay = () => {}, onDownload = () => {}, onFavorite, onNext, onQueue, onContext,
+    onRemoteResult = () => {}, onAddRemotePlaylist, onOpenBandcampPlaylist, onOpenSpotifyLink, onOpenYoutubePlaylist, onPlaylistTracks, onQueueTracks, onDownloadTracks, onArtist = () => {}, loadArtistProfile, searchArtists, artistLinks, matchingCollections, onOpenConcertCollection, federatedArtistSuggestions, searchSuggestionsEnabled = true, onArtistTrack = () => {}, onAlbum = () => {}, onSearchAlbumYouTube, onDownloadAlbum, onSearchAlbumSoulseek, onTrackAlbum, onQueryChange = () => {}, onPlay = () => {}, onDownload = () => {}, onFavorite, onNext, onQueue, onContext,
     onPlayChapter = () => {}, onQueueChapter = () => {}, onDownloadChapter = () => {}, onInfoChapter = () => {}, onInspectedChapters,
     partyButton, discoveryDestinations = [], onOpenDiscovery, onNavigate, guest = false,
     hideLibrary = false,
@@ -109,7 +111,7 @@
     searchSource?: (request: { query: string; sourceIds: string[]; kinds: string[]; cursor?: string | null; limit: number; exactVideoUrl?: boolean; uploaded?: string }) => Promise<SearchPage>;
     enrichSource?: (url: string) => Promise<Candidate>;
     enrichTrack?: (track: Track) => Promise<Track>;
-    onArtist?: (artist: ArtistRef, name?: string, linkedArtistRefs?: readonly ArtistRef[], artworkUrl?: string | null) => void; searchArtists?: (query: string) => Promise<ArtistSearchResult[]>; artistLinks?: SearchArtistLinks; federatedArtistSuggestions?: (query: string, signal: AbortSignal, publish: (rows: readonly FederatedArtistSuggestion[]) => void) => Promise<void>; searchSuggestionsEnabled?: boolean; onArtistTrack?: (track: Track) => void; onAlbum?: (album: ArtistReleaseRef) => void; onSearchAlbumYouTube?: (title: string, artist?: string | null) => void; onDownloadAlbum?: (release: ArtistReleaseRef) => void | Promise<void>; onSearchAlbumSoulseek?: (release: ArtistReleaseRef) => void; onTrackAlbum?: (track: Track, fromLibrary?: boolean) => void | Promise<void>;
+    onArtist?: (artist: ArtistRef, name?: string, linkedArtistRefs?: readonly ArtistRef[], artworkUrl?: string | null) => void; searchArtists?: (query: string) => Promise<ArtistSearchResult[]>; artistLinks?: SearchArtistLinks; matchingCollections?: (query: string) => readonly ConcertCollection[]; onOpenConcertCollection?: (id: string, name: string) => void; federatedArtistSuggestions?: (query: string, signal: AbortSignal, publish: (rows: readonly FederatedArtistSuggestion[]) => void) => Promise<void>; searchSuggestionsEnabled?: boolean; onArtistTrack?: (track: Track) => void; onAlbum?: (album: ArtistReleaseRef) => void; onSearchAlbumYouTube?: (title: string, artist?: string | null) => void; onDownloadAlbum?: (release: ArtistReleaseRef) => void | Promise<void>; onSearchAlbumSoulseek?: (release: ArtistReleaseRef) => void; onTrackAlbum?: (track: Track, fromLibrary?: boolean) => void | Promise<void>;
     loadArtistProfile?: (artist: ArtistRef) => Promise<{ imageUrl?: string | null }>;
     onRemoteResult?: (row: SearchRow) => void;
     onOpenBandcampPlaylist?: (url: string) => void;
@@ -1900,6 +1902,9 @@
     const names = [...new Set((alternatives.length ? alternatives : [row]).map(item => sourceName(item.sourceId)))].join(", ");
     return [row.subtitle, names].filter(Boolean).join(" · ");
   }
+  // Concert collections whose name holds the searched letters: ordinary rows at the end of the artists.
+  const concertCollections = $derived(matchingCollections && onOpenConcertCollection && searchMode === "online" && (kind === "all" || kind === "artists")
+    && submitted.trim().length >= 3 ? matchingCollections(submitted.trim()) : []);
   function holdRows() {
     if (!holdPlaces && sections.length) holdPlaces = true;
     interacting = true;
@@ -2991,7 +2996,14 @@
     </VirtualResults>
   {/snippet}
   {#if !phone || coverageNeedsAttention}{@render sourceCoverage(false)}{/if}
-  {#if submitted && !sections.length && !searching && displayedSources.some(provider => statuses[provider.id] === "Complete")}
+  {#snippet collectionRows()}
+    {#each concertCollections as collection (collection.id)}
+      <ListRow class="collection-row" title={collection.name} subtitle={`Collection · ${collection.recordings.toLocaleString("en-US")} ${collection.recordings === 1 ? "recording" : "recordings"}`} icon="♪"
+        onclick={() => onOpenConcertCollection?.(collection.id, collection.name)} />
+    {/each}
+  {/snippet}
+  {#if !sections.some(section => section.id === "artists")}{@render collectionRows()}{/if}
+  {#if submitted && !sections.length && !concertCollections.length && !searching && displayedSources.some(provider => statuses[provider.id] === "Complete")}
     <EmptyState class="search-empty" icon="search" title={displayedSources.length === 1 ? `No results from ${displayedSources[0]!.name}.` : "No results from the selected sources."} />
   {/if}
   {#each sections as section (section.id)}
@@ -3023,6 +3035,7 @@
         {:else}
           {@render resultRows(rows, previewed(section) ? rows.slice(0, PREVIEW_ROWS) : rows, section.id)}
         {/if}
+        {#if section.id === "artists"}{@render collectionRows()}{/if}
       </div>
     </section>
   {/each}
