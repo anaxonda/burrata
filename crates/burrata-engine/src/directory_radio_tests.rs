@@ -451,3 +451,30 @@ async fn a_late_skip_does_not_move_someone_else_onto_the_station() {
     let state = player.inner.state.lock().unwrap();
     assert_eq!((state.index, state.status.as_str()), (0, "idle"));
 }
+
+/// Replacing the queue around the playing row must not swap in a client's copy of the station
+/// that has lost its mark, and with it the protection.
+#[tokio::test]
+async fn an_unmarked_copy_never_replaces_the_station_row() {
+    let data = tempfile::tempdir().unwrap();
+    let (_, player) = service(data.path());
+    let mut state = tuned_state();
+    state.output_ready = true;
+    *player.inner.state.lock().unwrap() = state;
+    let mut copy = display_track(&public());
+    copy.provenance = Value::Null;
+    player
+        .execute(json!({"action":"queue","mode":"replace","preserveCurrent":true,"tracks":[copy]}))
+        .await
+        .unwrap();
+    {
+        let state = player.inner.state.lock().unwrap();
+        assert_eq!(state.entries, ["station"], "the occurrence keeps its row");
+        assert_eq!(state.queue, [display_track(&public())]);
+    }
+    let error = burrata_store::storage::NOT_OWNER
+        .scope((), player.execute(json!({"action":"resume"})))
+        .await
+        .unwrap_err();
+    assert_eq!(error, OWNER_STATION);
+}

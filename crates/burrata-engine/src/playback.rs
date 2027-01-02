@@ -13507,6 +13507,15 @@ fn replace_queued_tracks(state: &mut State, tracks: Vec<Track>, preserve_current
         && state
             .track()
             .is_some_and(|current| tracks.first().is_some_and(|next| next.id == current.id));
+    // A temporary station's row is the server's: a client's copy, which may have lost the mark,
+    // neither replaces it nor takes its place as an occurrence.
+    let station_row =
+        (retained && state.track().is_some_and(directory_radio::temporary)).then(|| {
+            (
+                state.queue[state.index].clone(),
+                state.entries[state.index].clone(),
+            )
+        });
     let preserve_preview = retained
         && state.preview_source_entry.is_some()
         && state.preview_source_entry.as_ref() == state.entries.get(state.index);
@@ -13537,6 +13546,10 @@ fn replace_queued_tracks(state: &mut State, tracks: Vec<Track>, preserve_current
         .iter()
         .map(|_| uuid::Uuid::new_v4().to_string())
         .collect();
+    if let Some((row, entry)) = station_row {
+        state.queue[0] = row;
+        state.entries[0] = entry;
+    }
     state.index = 0;
     state.unshuffled_entries = state.shuffle.then(|| state.entries.clone());
     state.preview_source_entry = preserve_preview.then(|| state.entries[0].clone());
