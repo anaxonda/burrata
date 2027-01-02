@@ -9884,9 +9884,14 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
                 *pending = Some(link.clone());
             }
         }
-        // Before the app state exists there is no window to remake.
+        // Before the app state exists there is no window to remake. The thin window never has
+        // it: its one window only needs to come forward.
         if app.try_state::<AppState>().is_some() {
             background_window::reopen(app);
+        } else if let Some(window) = app.get_webview_window("main") {
+            let _ = window.show();
+            let _ = window.unminimize();
+            let _ = window.set_focus();
         }
         if let (false, Some(link)) = (gone, link) {
             let _ = app.emit_to("main", "open-spotify-link", link);

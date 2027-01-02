@@ -112,7 +112,8 @@ async fn tools(State(state): State<WindowState>) -> Json<Value> {
             .map(burrata_service::CommandSpec::tool_definition)
             .collect()
     });
-    Json(json!({"tools": tools}))
+    // The build too: a window of another one replaces this player, or says so.
+    Json(json!({"tools": tools, "server": crate::version::server_json()}))
 }
 
 async fn call(State(state): State<WindowState>, Json(call): Json<ToolCall>) -> Json<Value> {
