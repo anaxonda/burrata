@@ -101,18 +101,26 @@ fn seed(daemon: &RunningDaemon, root: &Path) {
         std::fs::write(&path, b"made up").unwrap();
         store
             .save_track(&Track {
-                id: format!("local:{id}"),
-                provider: "local".into(),
-                provider_id: id.into(),
-                source_url: format!("https://example.test/{id}"),
-                artist: "Made Up Artist".into(),
-                title: title.into(),
-                duration_seconds: Some(4.0),
                 local_path: Some(path.to_string_lossy().into_owned()),
-                local_availability: "available".into(),
-                ..Default::default()
+                ..made_up(id, title)
             })
             .unwrap();
+    }
+}
+
+/// A local track as a caller sends it. Its details count as just fetched, so nothing is looked up.
+fn made_up(id: &str, title: &str) -> Track {
+    Track {
+        id: format!("local:{id}"),
+        provider: "local".into(),
+        provider_id: id.into(),
+        source_url: format!("https://example.test/{id}"),
+        artist: "Made Up Artist".into(),
+        title: title.into(),
+        duration_seconds: Some(4.0),
+        local_availability: "available".into(),
+        provenance: json!({"detailsFetchedAt": chrono::Utc::now().to_rfc3339()}),
+        ..Default::default()
     }
 }
 
@@ -209,14 +217,14 @@ async fn the_window_gets_the_answers_the_app_gets() {
             "ui_list_tracks_page",
             json!({"view": "library", "limit": 50, "offset": 0}),
         ),
-        ("get_track_details", json!({"trackId": "local:one"})),
+        ("get_track_details", json!({"track": made_up("one", "One")})),
         ("list_favorite_track_ids", json!({})),
         ("list_radio_stations", json!({})),
         ("create_collection", json!({"name": "Made Up List"})),
         ("list_collections", json!({})),
         (
             "set_favorite",
-            json!({"trackId": "local:two", "value": true}),
+            json!({"track": made_up("two", "Two"), "value": true}),
         ),
     ];
     let mut differences = Vec::new();
