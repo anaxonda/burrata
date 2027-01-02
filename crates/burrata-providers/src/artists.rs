@@ -3762,7 +3762,30 @@ impl ArtistService {
                 .get("release")
                 .filter(|value| value.is_object())
                 .unwrap_or(&data);
-            let tracks = parse_monochrome_release_tracks(payload, artist, release);
+            // Titles, credits, date and artwork come from the provider's answer alone: the
+            // request's own release only says which one to ask for.
+            let release = parse_monochrome_release(payload)
+                .filter(|answered| answered.release.id == release.release.id)
+                .unwrap_or_else(|| ArtistReleaseRef {
+                    title: String::new(),
+                    year: None,
+                    release_date: None,
+                    country: None,
+                    label: None,
+                    catalog_number: None,
+                    format: None,
+                    primary_type: None,
+                    secondary_types: Vec::new(),
+                    track_count: None,
+                    tracks: Vec::new(),
+                    artwork_urls: Vec::new(),
+                    identity_links: Vec::new(),
+                    source_url: String::new(),
+                    credits: Vec::new(),
+                    release: release.release.clone(),
+                });
+            let credited = release.credits.iter().find_map(|c| c.artist.as_ref());
+            let tracks = parse_monochrome_release_tracks(payload, credited, &release);
             let paged = payload.get("complete").and_then(Value::as_bool) == Some(false)
                 || payload.get("hasMore").and_then(Value::as_bool) == Some(true)
                 || payload
@@ -3776,7 +3799,6 @@ impl ArtistService {
                     .or_else(|| payload.get("trackCount"))
                     .and_then(Value::as_u64)
                     .and_then(|v| usize::try_from(v).ok())
-                    .or_else(|| release.track_count.map(|v| v as usize))
                     .or_else(|| {
                         payload
                             .get("tracks")
@@ -5943,7 +5965,7 @@ fn monochrome_track_url(id: &str) -> Option<String> {
 
 pub fn parse_monochrome_release_tracks(
     value: &Value,
-    artist: &ArtistRef,
+    artist: Option<&ArtistRef>,
     release: &ArtistReleaseRef,
 ) -> Vec<Track> {
     let release_url = format!(
@@ -5974,7 +5996,7 @@ pub fn parse_monochrome_release_tracks(
             id: format!("catalog:{provider_id}"), provider: "catalog".into(), provider_id, source_url,
             artist: artist_text,
             album_artist: (!album_artist.is_empty()).then_some(album_artist),
-            title: title.into(), album: Some(release.title.clone()), duration_seconds: duration,
+            title: title.into(), album: (!release.title.is_empty()).then(|| release.title.clone()), duration_seconds: duration,
             track_number: raw.get("trackNumber").or_else(|| raw.get("position")).and_then(Value::as_u64).map(|n| n.min(u32::MAX as u64) as u32),
             release_date: release.release_date.clone(), artwork_url: release.artwork_urls.first().cloned(),
             isrc: raw.get("isrc").and_then(Value::as_str).and_then(crate::recording_identity::normalize_isrc),
@@ -9927,7 +9949,7 @@ mod tests {
         );
         let tracks = parse_monochrome_release_tracks(
             &json!({"tracks":[{"trackId":"323456789012345678","title":"Rap Niggas","duration":217000,"trackNumber":1,"isrc":"USUM71800501"}]}),
-            &artist.artist,
+            Some(&artist.artist),
             &release,
         );
         assert_eq!(tracks.len(), 1);
@@ -10092,11 +10114,22 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(discography.items.len(), 1);
+        let mut forged = release.clone();
+        forged.title = "Forged title".into();
+        forged.release_date = Some("1900-01-01".into());
+        forged.artwork_urls = vec!["https://example.test/forged.jpg".into()];
+        forged.credits[0].name = "Forged artist".into();
         let tracks = service
-            .get_release_tracks(&release, &artists.results[0].artist, &credentials)
+            .get_release_tracks(&forged, &artists.results[0].artist, &credentials)
             .await
             .unwrap();
         assert_eq!(tracks.len(), 1);
+        let shown = serde_json::to_string(&tracks).unwrap();
+        assert!(
+            !shown.contains("Forged") && !shown.contains("forged"),
+            "{shown}"
+        );
+        assert_eq!(tracks[0].album.as_deref(), Some("Victory Lap"));
         assert_eq!(tracks[0].id, "catalog:monochrome:323456789012345678");
         assert_eq!(tracks[0].provider_id, "monochrome:323456789012345678");
         assert_eq!(tracks[0].provider, "catalog");

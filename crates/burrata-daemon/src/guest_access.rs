@@ -951,6 +951,10 @@ pub fn gate(
 ) -> Result<(), CommandError> {
     let name = spec.name.as_str();
     let perms = &perms.clone().mapped();
+    // Rows sent by a guest would become the host's catalog rows: songs are named by id.
+    if playlist_write(name) && args.get("tracks").is_some_and(|rows| !rows.is_null()) {
+        return Err(denied("Guests can only add songs by their id"));
+    }
     refuse_listening_sort(args)?;
     refuse_private_page_arguments(name, args)?;
     if name == "resolve_youtube_link" {
@@ -2002,6 +2006,14 @@ mod tests {
         assert!(!ok(&p, "download_on_server", json!({})));
         p.download_on_server = true;
         assert!(ok(&p, "download_on_server", json!({})));
+        p.save_playlists_on_server = true;
+        for tool in ["create_playlist", "add_tracks_to_playlist"] {
+            assert!(!ok(
+                &p,
+                tool,
+                json!({"playlistId":"p","tracks":[{"id":"x"}]})
+            ));
+        }
     }
 
     #[test]

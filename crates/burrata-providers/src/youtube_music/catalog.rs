@@ -1159,6 +1159,14 @@ pub async fn release_tracks(
     .find(|header| text(&header["title"]).is_some())
     .ok_or("YouTube Music release page did not include a release header")?;
     let mut release = release.clone();
+    let guest = burrata_store::storage::is_guest_call();
+    if guest {
+        // What the guest's request says about the album is not shown as the provider's.
+        release.credits.clear();
+        release.artwork_urls.clear();
+        release.release_date = None;
+        release.year = None;
+    }
     release.title = text(&header["title"]).ok_or("YouTube Music release title was missing")?;
     let credits = [&header["straplineTextOne"], &header["subtitle"]]
         .into_iter()
@@ -1207,7 +1215,10 @@ pub async fn release_tracks(
         row.track_total = complete.map(|total| total as u32);
     }
     let tracks = mark_library_album_snapshot(tracks, complete);
-    save(store, RELEASE_CACHE, id, &tracks, BROWSE_TTL);
+    // The cache is shared with the host, whose answer must not depend on a guest's request.
+    if !guest {
+        save(store, RELEASE_CACHE, id, &tracks, BROWSE_TTL);
+    }
     Ok(tracks)
 }
 
