@@ -1638,6 +1638,13 @@ struct State {
     /// The owner's tune: its queue occurrence, the trusted station, and until when a stopped
     /// tune may be taken up again.
     directory_tune: Option<(String, RadioStation, Instant)>,
+    /// The occurrence the owner asked to hear. A station that is not saved is opened for this
+    /// one only; without it the row stays selected and paused. Kept while it sounds, so that a
+    /// dropped stream reconnects.
+    play_intent: Option<String>,
+    /// The occurrences a source was opened for.
+    #[cfg(test)]
+    opened: Vec<String>,
     steady_http_stream: bool,
     radio_delay_seconds: u8,
     radio_now: Value,
@@ -1770,6 +1777,9 @@ impl Default for State {
             buffered_audio: None,
             station: None,
             directory_tune: None,
+            play_intent: None,
+            #[cfg(test)]
+            opened: Vec::new(),
             steady_http_stream: false,
             radio_delay_seconds: 0,
             radio_now: Value::Null,
@@ -2367,7 +2377,30 @@ const OWNER_STATION: &str = "Only the owner can play this station.";
 
 /// Remove validated, sorted positions including the idle selection, keeping
 /// its successor selected when possible.
-fn remove_idle_occurrences(state: &mut State, indices: &[usize]) {
+fn remove_idle_occurrences(state: &mut State, indices: &[usize]) -> Result<(), String> {
+    refuse_exposing_station(state, indices)?;
+    remove_rows(state, indices);
+    Ok(())
+}
+
+/// The one check on where a removal leaves the selection, asked before anything changes: only
+/// its owner's action may move it onto a temporary station.
+fn refuse_exposing_station(state: &State, gone: &[usize]) -> Result<(), String> {
+    if !burrata_store::storage::is_non_owner_call()
+        || state.track().is_some_and(directory_radio::temporary)
+    {
+        return Ok(());
+    }
+    let next = directory_radio::surviving_selection(state.queue.len(), state.index, &|i| {
+        gone.contains(&i)
+    });
+    match next.and_then(|row| state.queue.get(row)) {
+        Some(row) if directory_radio::temporary(row) => Err(OWNER_STATION.into()),
+        _ => Ok(()),
+    }
+}
+
+fn remove_rows(state: &mut State, indices: &[usize]) {
     // An idle queue has no active audio to preserve.
     let kept = directory_radio::surviving_selection(state.queue.len(), state.index, &|i| {
         indices.binary_search(&i).is_ok()
@@ -2393,7 +2426,7 @@ fn drop_unmarked_stations(state: &mut State, store: &Store) {
         return;
     }
     let current = rows.binary_search(&state.index).is_ok();
-    remove_idle_occurrences(state, &rows);
+    remove_rows(state, &rows);
     if current {
         state.position = 0.;
     }
@@ -6291,6 +6324,13 @@ impl PlaybackService {
                 return Err(OWNER_STATION.into());
             }
         }
+        // The owner's own choice is what lets a station be opened.
+        if !non_owner && matches!(action, "resume" | "seek" | "select") {
+            let mut state = self.inner.state.lock().unwrap();
+            state.play_intent = state
+                .selection_after(action, &command)
+                .and_then(|row| state.entries.get(row).cloned());
+        }
         // A stopped tune is good for half a day. Playback that never stopped goes on, and so does
         // its own recovery.
         if matches!(action, "resume" | "seek" | "select" | "next" | "previous")
@@ -6507,6 +6547,7 @@ impl PlaybackService {
                     if let Some(station) = directory_station {
                         let expires = Instant::now() + directory_radio::TUNE_LIFE;
                         s.directory_tune = Some((s.entries[s.index].clone(), station, expires));
+                        s.play_intent = Some(s.entries[s.index].clone());
                     }
                     s.position = position;
                 });
@@ -6734,6 +6775,7 @@ impl PlaybackService {
                     s.healthy_output_since = None;
                     s.status = "paused".into();
                     s.message = "Paused".into();
+                    s.play_intent = None;
                 });
             }
             "resume" => {
@@ -6831,6 +6873,7 @@ impl PlaybackService {
                     s.natural_queue_end = false;
                     s.position = 0.;
                     s.message = "Stopped".into();
+                    s.play_intent = None;
                 });
             }
             "seek" => {
@@ -7132,7 +7175,7 @@ impl PlaybackService {
                         {
                             return Err("Queue item changed before moderation".into());
                         }
-                        remove_idle_occurrences(&mut s, &indices);
+                        remove_idle_occurrences(&mut s, &indices)?;
                     } else {
                         remove_queue_occurrences(&mut s, &indices, expected)?;
                     }
@@ -7391,6 +7434,16 @@ impl PlaybackService {
                 self.publish();
                 return;
             }
+            if !state.may_open(&self.inner.store) {
+                state.clear_current_marker();
+                state.status = "paused".into();
+                state.message = "Paused".into();
+                state.position = 0.;
+                state.revision += 1;
+                drop(state);
+                self.publish();
+                return;
+            }
             if state.track().is_some_and(|track| track.provider == "radio") {
                 0.
             } else {
@@ -7420,6 +7473,10 @@ impl PlaybackService {
             s.startup_budget = startup_budget;
             s.pause_when_ready = pause_when_ready;
             s.cancel = Some(tx);
+            #[cfg(test)]
+            if let Some(entry) = s.entries.get(s.index).cloned() {
+                s.opened.push(entry);
+            }
             // A superseded decoder attempt must never report against the next
             // generation's operation or first-audio boundary.
             s.native_decoder_diagnostic = None;
@@ -10419,6 +10476,10 @@ impl PlaybackService {
                 return;
             }
             state.index = index;
+            // Next and Previous are the owner asking; a song ending is not.
+            if !ended && !burrata_store::storage::is_non_owner_call() {
+                state.play_intent = state.entries.get(index).cloned();
+            }
             state.recovery = 0;
             clear_current_source_failure(&mut state);
             state.revision += 1;
@@ -13994,9 +14055,12 @@ fn undo_queue_addition(state: &mut State, token: &str) -> Result<bool, String> {
                 .then_some(index)
         })
         .collect();
+    if indices.contains(&state.index) {
+        refuse_exposing_station(state, &indices)?;
+    }
     cancel_pending_manual_fade(state);
     if indices.contains(&state.index) {
-        remove_idle_occurrences(state, &indices);
+        remove_idle_occurrences(state, &indices)?;
     } else {
         remove_queue_occurrences(state, &indices, None)?;
     }

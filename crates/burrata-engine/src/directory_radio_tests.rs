@@ -478,14 +478,14 @@ async fn an_unmarked_copy_never_replaces_the_station_row() {
     *player.inner.state.lock().unwrap() = state;
     let mut copy = display_track(&public());
     copy.provenance = Value::Null;
-    player
+    assert!(player
         .execute(json!({"action":"queue","mode":"replace","preserveCurrent":true,"tracks":[copy]}))
         .await
-        .unwrap();
+        .is_err());
     {
         let state = player.inner.state.lock().unwrap();
-        assert_eq!(state.entries, ["station"], "the occurrence keeps its row");
-        assert_eq!(state.queue, [display_track(&public())]);
+        assert_eq!(state.entries, ["one", "station", "three"]);
+        assert_eq!(state.queue[1], display_track(&public()));
     }
     let error = burrata_store::storage::NOT_OWNER
         .scope((), player.execute(json!({"action":"resume"})))
@@ -655,4 +655,193 @@ async fn removing_the_current_row_forgets_the_reconnect_count() {
         .await
         .unwrap();
     assert_eq!(player.inner.state.lock().unwrap().recovery, 0);
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Layout {
+    /// [a, station, b] with `a` current.
+    StationAfter,
+    /// [a, station, b] with `b` current.
+    StationBefore,
+}
+
+/// A queue whose current song has the station beside it, in the given playback state.
+fn beside_the_station(layout: Layout, status: &str) -> State {
+    let mut state = tuned_state();
+    state.index = match layout {
+        Layout::StationAfter => 0,
+        Layout::StationBefore => 2,
+    };
+    state.status = status.into();
+    state.output_ready = status == "playing";
+    // The owner had listened to the station earlier; that is not a wish to hear it now.
+    state.play_intent = None;
+    state
+}
+
+/// What the owner's own command does: the entry left selected, and whether the station opens.
+/// `None` as the command means adding two songs beside the current one, choosing one and undoing.
+fn cases(layout: Layout) -> Vec<(Value, &'static str, bool)> {
+    let (current, at, toward) = match layout {
+        Layout::StationAfter => ("one", 0, "next"),
+        Layout::StationBefore => ("three", 2, "previous"),
+    };
+    let other = match layout {
+        Layout::StationAfter => (2, "three"),
+        Layout::StationBefore => (0, "one"),
+    };
+    let mut add = serde_json::to_value(&songs(4)[3]).unwrap();
+    add["id"] = "local:added".into();
+    vec![
+        (json!({"action":toward}), "station", true),
+        (json!({"action":"select","index":1}), "station", true),
+        (json!({"action":"select","index":other.0}), other.1, false),
+        (json!({"action":"resume"}), current, false),
+        (json!({"action":"pause"}), current, false),
+        (json!({"action":"stop"}), current, false),
+        (json!({"action":"remove","index":at}), "station", false),
+        (
+            json!({"action":"remove_many","indices":[at]}),
+            "station",
+            false,
+        ),
+        (json!({"action":"remove","index":other.0}), current, false),
+        (json!({"action":"reorder","from":at,"to":1}), current, false),
+        (json!({"action":"shuffle","enabled":true}), current, false),
+        (json!({"action":"repeat","mode":"all"}), current, false),
+        (
+            json!({"action":"queue","mode":"append","tracks":[add]}),
+            current,
+            false,
+        ),
+    ]
+}
+
+/// Every queue command, in every playback state, with the station before or after the current
+/// song, by the owner and by someone else.
+#[tokio::test]
+async fn the_station_is_opened_only_when_its_owner_asks_for_it() {
+    for layout in [Layout::StationAfter, Layout::StationBefore] {
+        for status in ["idle", "paused", "playing"] {
+            for (command, selected, opens) in cases(layout) {
+                for owner in [true, false] {
+                    let data = tempfile::tempdir().unwrap();
+                    let (_, player) = service(data.path());
+                    *player.inner.state.lock().unwrap() = beside_the_station(layout, status);
+                    let before = player.inner.state.lock().unwrap().entries.clone();
+                    let current = before[player.inner.state.lock().unwrap().index].clone();
+                    let run = player.execute(command.clone());
+                    let result = if owner {
+                        run.await
+                    } else {
+                        burrata_store::storage::NOT_OWNER.scope((), run).await
+                    };
+                    let what = format!("{layout:?} {status} owner={owner} {command}");
+                    let state = player.inner.state.lock().unwrap();
+                    let now = state.entries.get(state.index).cloned().unwrap_or_default();
+                    let station_opened = state.opened.iter().any(|entry| entry == "station");
+                    if owner {
+                        assert!(result.is_ok(), "{what}: {result:?}");
+                        assert_eq!(now, selected, "{what}");
+                        assert_eq!(station_opened, opens, "{what}");
+                    } else {
+                        assert!(!station_opened, "{what}");
+                        if selected == "station" {
+                            assert_eq!(result.unwrap_err(), OWNER_STATION, "{what}");
+                            assert_eq!(now, current, "{what}");
+                            assert_eq!(state.entries, before, "{what}");
+                        } else {
+                            assert_eq!(now, selected, "{what}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn undoing_an_addition_never_plays_or_hands_over_the_station() {
+    for status in ["idle", "paused"] {
+        for owner in [true, false] {
+            let data = tempfile::tempdir().unwrap();
+            let (_, player) = service(data.path());
+            let mut state = tuned_state();
+            state.queue.truncate(2);
+            state.entries.truncate(2);
+            state.index = 0;
+            *player.inner.state.lock().unwrap() = state;
+            let added = player
+                .execute(json!({"action":"queue","mode":"append","tracks":songs(2)}))
+                .await
+                .unwrap();
+            let token = added["queueAdditionUndo"]["token"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let before = {
+                let mut state = player.inner.state.lock().unwrap();
+                state.index = 2;
+                state.status = status.into();
+                state.entries.clone()
+            };
+            let run = player.execute(json!({"action":"restore_queue","token":token}));
+            let result = if owner {
+                run.await
+            } else {
+                burrata_store::storage::NOT_OWNER.scope((), run).await
+            };
+            let state = player.inner.state.lock().unwrap();
+            assert!(state.opened.is_empty(), "{status} {owner}");
+            if owner {
+                result.unwrap();
+                assert_eq!(state.entries, ["one", "station"]);
+            } else {
+                assert_eq!(result.unwrap_err(), OWNER_STATION);
+                assert_eq!((state.entries.clone(), state.index), (before, 2));
+                assert!(state.queue_addition_undo.is_some(), "the token is kept");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_sounding_station_reconnects_and_an_unasked_start_stays_silent() {
+    let data = tempfile::tempdir().unwrap();
+    let (_, player) = service(data.path());
+    let mut state = tuned_state();
+    state.play_intent = Some("station".into());
+    *player.inner.state.lock().unwrap() = state;
+    // Reconnect and output restart go straight to the single start.
+    player.start(None, 0., true);
+    assert_eq!(player.inner.state.lock().unwrap().opened, ["station"]);
+    {
+        let mut state = player.inner.state.lock().unwrap();
+        state.play_intent = None;
+        state.opened.clear();
+    }
+    player.start(None, 0., false);
+    let state = player.inner.state.lock().unwrap();
+    assert!(state.opened.is_empty());
+    assert_eq!((state.index, state.status.as_str()), (1, "paused"));
+}
+
+/// A library list is queued by reference and read from the store when a row is started, past the
+/// check on submitted tracks. A station in it that is not saved still needs the owner's choice.
+#[tokio::test]
+async fn a_library_manifest_holding_an_unsaved_station_opens_nothing() {
+    let data = tempfile::tempdir().unwrap();
+    let (store, player) = service(data.path());
+    let station = unmarked();
+    store.cache_track(&station).unwrap();
+    let rows = vec![burrata_store::storage::TrackPrefixEntry {
+        listing_id: station.id.clone(),
+        playlist_position: None,
+    }];
+    let manifest = store.create_playback_view_manifest(&rows).unwrap();
+    // The request itself may be refused; either way nothing is opened for it.
+    let _ = player
+        .execute(json!({"action":"play","queueManifestId":manifest,"index":0}))
+        .await;
+    assert!(player.inner.state.lock().unwrap().opened.is_empty());
 }

@@ -208,6 +208,19 @@ pub(super) fn display_track(station: &RadioStation) -> Track {
 }
 
 impl State {
+    /// Whether the current row's source may be opened. A station that is not saved needs the
+    /// owner's choice of exactly this occurrence, so a path that forgets to ask stays silent.
+    pub(super) fn may_open(&mut self, store: &Store) -> bool {
+        let station = self
+            .track()
+            .is_some_and(|track| temporary(track) || unmarked_station(store, track));
+        if !station {
+            self.play_intent = None;
+            return true;
+        }
+        self.play_intent.is_some() && self.play_intent.as_ref() == self.entries.get(self.index)
+    }
+
     /// Bind retries to this exact occurrence, even if a later search or Save
     /// returns another address for the same station ID.
     pub(super) fn directory_source(
