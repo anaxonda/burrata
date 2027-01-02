@@ -1371,13 +1371,7 @@ fn may_ask_for_next(state: &State, owner: &PreloadPreparationOwner, id: &str) ->
         && state.duration > 0.
         && (0.0..=30.0).contains(&(state.duration - state.position))
         && owner.index != state.index
-        && directory_radio::next_on_its_own(
-            &state.queue,
-            state.index,
-            state.index,
-            &state.repeat,
-            true,
-        ) == Some(owner.index)
+        && directory_radio::next_on_its_own(&state, state.index, true) == Some(owner.index)
         && state
             .queue
             .get(owner.index)
@@ -1642,6 +1636,11 @@ struct State {
     /// one only; without it the row stays selected and paused. Kept while it sounds, so that a
     /// dropped stream reconnects.
     play_intent: Option<String>,
+    /// For telling a station the owner has saved from one they have not.
+    store: Option<Arc<Store>>,
+    /// The station addresses a source was resolved to.
+    #[cfg(test)]
+    sources: Vec<String>,
     /// The occurrences a source was opened for.
     #[cfg(test)]
     opened: Vec<String>,
@@ -1778,6 +1777,9 @@ impl Default for State {
             station: None,
             directory_tune: None,
             play_intent: None,
+            store: None,
+            #[cfg(test)]
+            sources: Vec::new(),
             #[cfg(test)]
             opened: Vec::new(),
             steady_http_stream: false,
@@ -2386,16 +2388,14 @@ fn remove_idle_occurrences(state: &mut State, indices: &[usize]) -> Result<(), S
 /// The one check on where a removal leaves the selection, asked before anything changes: only
 /// its owner's action may move it onto a temporary station.
 fn refuse_exposing_station(state: &State, gone: &[usize]) -> Result<(), String> {
-    if !burrata_store::storage::is_non_owner_call()
-        || state.track().is_some_and(directory_radio::temporary)
-    {
+    if !burrata_store::storage::is_non_owner_call() || state.current_unsaved() {
         return Ok(());
     }
     let next = directory_radio::surviving_selection(state.queue.len(), state.index, &|i| {
         gone.contains(&i)
     });
     match next.and_then(|row| state.queue.get(row)) {
-        Some(row) if directory_radio::temporary(row) => Err(OWNER_STATION.into()),
+        Some(row) if state.unsaved(row) => Err(OWNER_STATION.into()),
         _ => Ok(()),
     }
 }
@@ -3704,10 +3704,13 @@ impl PlaybackService {
                 events: event_sink,
                 observed_analysis,
                 stream_loudness,
-                store,
+                store: store.clone(),
                 acquisition,
                 history,
-                state: Mutex::new(state),
+                state: Mutex::new(State {
+                    store: Some(store.clone()),
+                    ..state
+                }),
                 directory_radio: Default::default(),
                 pending_native_sources: Mutex::new(HashMap::new()),
                 persistence: Mutex::new(()),
@@ -6324,13 +6327,6 @@ impl PlaybackService {
                 return Err(OWNER_STATION.into());
             }
         }
-        // The owner's own choice is what lets a station be opened.
-        if !non_owner && matches!(action, "resume" | "seek" | "select") {
-            let mut state = self.inner.state.lock().unwrap();
-            state.play_intent = state
-                .selection_after(action, &command)
-                .and_then(|row| state.entries.get(row).cloned());
-        }
         // A stopped tune is good for half a day. Playback that never stopped goes on, and so does
         // its own recovery.
         if matches!(action, "resume" | "seek" | "select" | "next" | "previous")
@@ -6712,6 +6708,9 @@ impl PlaybackService {
                                 command_bytes,
                             );
                             s.failed_occurrence_ids.clear();
+                            if !non_owner {
+                                s.play_intent = s.entries.get(index).cloned();
+                            }
                             if index != s.index {
                                 s.clear_current_marker();
                                 if index > s.index
@@ -6803,7 +6802,13 @@ impl PlaybackService {
                 if status == "playing" {
                     return Ok(self.snapshot_without_queue());
                 }
+                if !non_owner {
+                    self.inner.state.lock().unwrap().grant_current();
+                }
                 if ready {
+                    if !self.inner.state.lock().unwrap().may_open() {
+                        return Ok(self.snapshot_without_queue());
+                    }
                     self.inner.output.send(OutputCommand::Resume)?;
                     let mut seek_watchdog = None;
                     self.change(|s| {
@@ -6964,6 +6969,9 @@ impl PlaybackService {
                         s.recovered_audio_since = None;
                         s.healthy_output_since = None;
                     });
+                    if !non_owner {
+                        self.inner.state.lock().unwrap().grant_current();
+                    }
                     self.start_with_pause(candidate, position, true, pause_when_ready);
                 } else if deferred_seek {
                     // Retained stopped/ended output must not restart from a seek. Invalidate old callbacks now,
@@ -7434,7 +7442,7 @@ impl PlaybackService {
                 self.publish();
                 return;
             }
-            if !state.may_open(&self.inner.store) {
+            if !state.may_open() {
                 state.clear_current_marker();
                 state.status = "paused".into();
                 state.message = "Paused".into();
@@ -7604,12 +7612,20 @@ impl PlaybackService {
             let result = if let Err(error) = activation {
                 Err(error)
             } else if directory_radio::temporary(&track) {
-                service
+                let source = service
                     .inner
                     .state
                     .lock()
                     .unwrap()
-                    .directory_source(&track, recovery > 0)
+                    .directory_source(&track, recovery > 0);
+                // Tests stop here: they never fetch a station.
+                #[cfg(test)]
+                if let Ok(source) = &source {
+                    let input = source.source.input.clone();
+                    service.inner.state.lock().unwrap().sources.push(input);
+                    return;
+                }
+                source
             } else if let Some(resolved) = resolved_source {
                 Ok(resolved)
             } else if recovery > 0 {
@@ -9332,13 +9348,7 @@ impl PlaybackService {
             {
                 return true;
             }
-            let natural = directory_radio::next_on_its_own(
-                &state.queue,
-                state.index,
-                state.index,
-                &state.repeat,
-                true,
-            );
+            let natural = directory_radio::next_on_its_own(&state, state.index, true);
             replacement.is_some() || state.manual_fade.is_some() || natural != Some(index)
         };
         if replace_preload {
@@ -9486,9 +9496,7 @@ impl PlaybackService {
                 .manual_fade
                 .as_ref()
                 .map(|request| request.index)
-                .or_else(|| {
-                    directory_radio::next_on_its_own(&s.queue, s.index, s.index, &s.repeat, true)
-                });
+                .or_else(|| directory_radio::next_on_its_own(&s, s.index, true));
             let Some(index) = next else {
                 return;
             };
@@ -9497,9 +9505,7 @@ impl PlaybackService {
                 .is_none_or(|request| request.replacement.is_none())
             {
                 let mut positions = vec![s.index, index];
-                if let Some(following) =
-                    directory_radio::next_on_its_own(&s.queue, s.index, index, &s.repeat, true)
-                {
+                if let Some(following) = directory_radio::next_on_its_own(&s, index, true) {
                     positions.push(following);
                 }
                 if hydrate_view_positions(&mut s, &self.inner.store, &positions).is_err() {
@@ -9545,7 +9551,7 @@ impl PlaybackService {
             let following = if manual {
                 None
             } else {
-                directory_radio::next_on_its_own(&s.queue, s.index, index, &s.repeat, true)
+                directory_radio::next_on_its_own(&s, index, true)
                     .filter(|next| *next != index && *next != s.index)
                     .and_then(|next| s.queue.get(next))
                     .filter(|next| next.id != track.id && next.local_path.is_none())
@@ -10436,13 +10442,7 @@ impl PlaybackService {
         let mut state = self.inner.state.lock().unwrap();
         // A song that ended or failed moves on by itself; Next and Previous are someone's choice.
         let next = if ended {
-            directory_radio::next_on_its_own(
-                &state.queue,
-                state.index,
-                state.index,
-                &state.repeat,
-                true,
-            )
+            directory_radio::next_on_its_own(&state, state.index, true)
         } else {
             queue_next(
                 state.queue.len(),
@@ -10457,10 +10457,7 @@ impl PlaybackService {
                 || ended && next.is_none();
         if let Some(index) = next {
             if burrata_store::storage::is_non_owner_call()
-                && state
-                    .queue
-                    .get(index)
-                    .is_some_and(directory_radio::temporary)
+                && state.queue.get(index).is_some_and(|row| state.unsaved(row))
             {
                 // The queue moved on its own since the command was checked.
                 state.status = "idle".into();
@@ -12235,16 +12232,7 @@ fn take_pause_successor(state: &mut State) -> Option<usize> {
         return None;
     }
     state.pause_after_entry_id = None;
-    Some(
-        directory_radio::next_on_its_own(
-            &state.queue,
-            state.index,
-            state.index,
-            &state.repeat,
-            false,
-        )
-        .unwrap_or(state.index),
-    )
+    Some(directory_radio::next_on_its_own(&state, state.index, false).unwrap_or(state.index))
 }
 
 fn select_paused_successor(state: &mut State, index: usize) {
@@ -12382,13 +12370,7 @@ fn settle_restored_track_end(state: &mut State) -> bool {
     }
     let natural_end = is_natural_queue_end(state.queue.len(), state.index, &state.repeat, true);
     state.position = 0.;
-    match directory_radio::next_on_its_own(
-        &state.queue,
-        state.index,
-        state.index,
-        &state.repeat,
-        true,
-    ) {
+    match directory_radio::next_on_its_own(&state, state.index, true) {
         Some(index) => {
             state.index = index;
             state.duration = 0.;
@@ -13642,7 +13624,7 @@ fn failed_track_next_index_exhausted(
         || state.first_audio_ms.is_some()
         || state.recorded
         || state.station.is_some()
-        || state.track().is_some_and(directory_radio::temporary)
+        || state.current_unsaved()
         || state.cancel.as_ref().is_some_and(|cancel| *cancel.borrow())
         || state.queue.is_empty()
         || state.index >= state.queue.len()
@@ -13660,7 +13642,7 @@ fn failed_track_successor(state: &mut State) -> Result<Option<usize>, ()> {
         .entries
         .iter()
         .zip(&state.queue)
-        .filter(|(_, row)| directory_radio::temporary(row))
+        .filter(|(_, row)| state.unsaved(row))
         .map(|(entry, _)| entry.clone())
         .filter(|entry| !state.failed_occurrence_ids.contains(entry))
         .collect();

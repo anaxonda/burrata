@@ -177,17 +177,11 @@ pub(super) fn mark_unsaved(store: &Store, state: &mut State) {
 /// this song" or preparing what comes next. Every such path asks here. A temporary station is
 /// never moved to; only its owner's own choice starts it. Staying on the current row (repeat)
 /// is not a move.
-pub(super) fn next_on_its_own(
-    queue: &[Track],
-    current: usize,
-    from: usize,
-    repeat: &str,
-    mut ended: bool,
-) -> Option<usize> {
+pub(super) fn next_on_its_own(state: &State, from: usize, mut ended: bool) -> Option<usize> {
     let mut at = from;
-    for _ in 0..queue.len() {
-        let next = super::queue_next(queue.len(), at, repeat, 1, ended)?;
-        if next == current || !temporary(&queue[next]) {
+    for _ in 0..state.queue.len() {
+        let next = super::queue_next(state.queue.len(), at, &state.repeat, 1, ended)?;
+        if next == state.index || !state.unsaved(&state.queue[next]) {
             return Some(next);
         }
         (at, ended) = (next, false);
@@ -208,13 +202,30 @@ pub(super) fn display_track(station: &RadioStation) -> Track {
 }
 
 impl State {
+    /// Whether the row is a directory station the owner has not saved: one made by a tune, or
+    /// any other that is not among the saved ones now. Permission, selection, resuming and
+    /// opening all ask this.
+    pub(super) fn unsaved(&self, track: &Track) -> bool {
+        temporary(track)
+            || self
+                .store
+                .as_deref()
+                .is_some_and(|store| unmarked_station(store, track))
+    }
+
+    pub(super) fn current_unsaved(&self) -> bool {
+        self.track().is_some_and(|track| self.unsaved(track))
+    }
+
+    /// The owner asked to hear the current row. Called only once the command is accepted.
+    pub(super) fn grant_current(&mut self) {
+        self.play_intent = self.entries.get(self.index).cloned();
+    }
+
     /// Whether the current row's source may be opened. A station that is not saved needs the
     /// owner's choice of exactly this occurrence, so a path that forgets to ask stays silent.
-    pub(super) fn may_open(&mut self, store: &Store) -> bool {
-        let station = self
-            .track()
-            .is_some_and(|track| temporary(track) || unmarked_station(store, track));
-        if !station {
+    pub(super) fn may_open(&mut self) -> bool {
+        if !self.current_unsaved() {
             self.play_intent = None;
             return true;
         }
@@ -304,13 +315,13 @@ impl State {
     pub(super) fn starts_temporary(&self, action: &str, command: &Value) -> bool {
         self.selection_after(action, command)
             .and_then(|i| self.queue.get(i))
-            .is_some_and(temporary)
+            .is_some_and(|row| self.unsaved(row))
     }
 
     /// For a party: whether the action would start, pause, skip or remove a temporary tune.
     /// A party leaves the owner's station alone.
     pub(super) fn touches_temporary(&self, action: &str, command: &Value) -> bool {
-        let at = |i: usize| self.queue.get(i).is_some_and(temporary);
+        let at = |i: usize| self.queue.get(i).is_some_and(|row| self.unsaved(row));
         let number = |value: &Value| value.as_u64().map(|i| i as usize);
         self.starts_temporary(action, command)
             || match action {

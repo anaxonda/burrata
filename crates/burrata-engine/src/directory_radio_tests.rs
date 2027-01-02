@@ -546,22 +546,30 @@ fn songs(n: usize) -> Vec<Track> {
 
 #[test]
 fn nothing_moves_onto_a_station_by_itself() {
-    let mut queue = songs(3);
-    queue.insert(1, display_track(&public()));
+    let mut state = State::default();
+    state.queue = songs(3);
+    state.queue.insert(1, display_track(&public()));
+    let mut next = |current: usize, repeat: &str, ended: bool| {
+        state.index = current;
+        state.repeat = repeat.into();
+        next_on_its_own(&state, current, ended)
+    };
     // A song ending, a failure or the paused successor passes the station.
-    assert_eq!(next_on_its_own(&queue, 0, 0, "off", true), Some(2));
-    assert_eq!(next_on_its_own(&queue, 0, 0, "all", false), Some(2));
+    assert_eq!(next(0, "off", true), Some(2));
+    assert_eq!(next(0, "all", false), Some(2));
     // Repeat-one stays on the current row, which is not a move.
-    assert_eq!(next_on_its_own(&queue, 1, 1, "one", true), Some(1));
-    assert_eq!(next_on_its_own(&queue, 0, 0, "one", true), Some(0));
+    assert_eq!(next(1, "one", true), Some(1));
+    assert_eq!(next(0, "one", true), Some(0));
     // At the end of the queue, and around it with repeat-all.
-    queue.swap(1, 3);
-    assert_eq!(next_on_its_own(&queue, 2, 2, "off", true), None);
-    assert_eq!(next_on_its_own(&queue, 2, 2, "all", true), Some(0));
-    assert_eq!(
-        next_on_its_own(&[display_track(&public())], 0, 0, "all", true),
-        Some(0)
-    );
+    state.queue.swap(1, 3);
+    state.index = 2;
+    state.repeat = "off".into();
+    assert_eq!(next_on_its_own(&state, 2, true), None);
+    state.repeat = "all".into();
+    assert_eq!(next_on_its_own(&state, 2, true), Some(0));
+    state.queue = vec![display_track(&public())];
+    state.index = 0;
+    assert_eq!(next_on_its_own(&state, 0, true), Some(0));
 }
 
 /// The station sits between two songs and the first one ends.
@@ -737,6 +745,19 @@ async fn the_station_is_opened_only_when_its_owner_asks_for_it() {
                         burrata_store::storage::NOT_OWNER.scope((), run).await
                     };
                     let what = format!("{layout:?} {status} owner={owner} {command}");
+                    if owner && opens {
+                        for _ in 0..200 {
+                            if !player.inner.state.lock().unwrap().sources.is_empty() {
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                        assert_eq!(
+                            player.inner.state.lock().unwrap().sources,
+                            [public().stream_url],
+                            "{what}"
+                        );
+                    }
                     let state = player.inner.state.lock().unwrap();
                     let now = state.entries.get(state.index).cloned().unwrap_or_default();
                     let station_opened = state.opened.iter().any(|entry| entry == "station");
@@ -772,13 +793,10 @@ async fn undoing_an_addition_never_plays_or_hands_over_the_station() {
             state.index = 0;
             *player.inner.state.lock().unwrap() = state;
             let added = player
-                .execute(json!({"action":"queue","mode":"append","tracks":songs(2)}))
+                .execute(json!({"action":"queue","mode":"append","origin":"userQueued","tracks":songs(2)}))
                 .await
                 .unwrap();
-            let token = added["queueAdditionUndo"]["token"]
-                .as_str()
-                .unwrap()
-                .to_owned();
+            let token = added["queueUndo"]["token"].as_str().unwrap().to_owned();
             let before = {
                 let mut state = player.inner.state.lock().unwrap();
                 state.index = 2;
@@ -793,7 +811,12 @@ async fn undoing_an_addition_never_plays_or_hands_over_the_station() {
             };
             let state = player.inner.state.lock().unwrap();
             assert!(state.opened.is_empty(), "{status} {owner}");
-            if owner {
+            if status == "paused" {
+                // Undo keeps the row that is paused; only the other one goes.
+                result.unwrap();
+                assert_eq!(state.entries, before[..3], "{owner}");
+                assert_eq!(state.index, 2);
+            } else if owner {
                 result.unwrap();
                 assert_eq!(state.entries, ["one", "station"]);
             } else {
@@ -803,6 +826,60 @@ async fn undoing_an_addition_never_plays_or_hands_over_the_station() {
             }
         }
     }
+}
+
+/// `[song, station]` with the song current, as after the owner's tune and a step back.
+fn song_then_station() -> State {
+    let mut state = tuned_state();
+    state.queue.truncate(2);
+    state.entries.truncate(2);
+    state.index = 0;
+    state
+}
+
+#[tokio::test]
+async fn a_rejected_command_neither_grants_nor_revokes() {
+    let data = tempfile::tempdir().unwrap();
+    let (_, player) = service(data.path());
+    *player.inner.state.lock().unwrap() = song_then_station();
+    let stale = |index: usize| json!({"action":"select","index":index,"expectedQueueRevision":99,"expectedEntryId":"gone"});
+    assert!(player.execute(stale(1)).await.is_err());
+    assert_eq!(player.inner.state.lock().unwrap().play_intent, None);
+    player
+        .execute(json!({"action":"remove","index":0}))
+        .await
+        .unwrap();
+    assert!(player.inner.state.lock().unwrap().opened.is_empty());
+    // A sounding station keeps its permission to reconnect.
+    let mut state = tuned_state();
+    state.play_intent = Some("station".into());
+    *player.inner.state.lock().unwrap() = state;
+    assert!(player.execute(stale(0)).await.is_err());
+    assert_eq!(
+        player.inner.state.lock().unwrap().play_intent.as_deref(),
+        Some("station")
+    );
+}
+
+/// A saved station's row has no mark. Once it is no longer saved it is protected like any other.
+#[tokio::test]
+async fn a_station_removed_from_the_saved_ones_cannot_be_resumed_by_others() {
+    let data = tempfile::tempdir().unwrap();
+    let (store, player) = service(data.path());
+    burrata_providers::radio::add_radio_station(public(), &store).unwrap();
+    let mut state = tuned_state();
+    state.queue[1] = unmarked();
+    state.directory_tune = None;
+    state.output_ready = true;
+    state.store = Some(store.clone());
+    *player.inner.state.lock().unwrap() = state;
+    burrata_providers::radio::remove_radio_station(ID, &store).unwrap();
+    let error = burrata_store::storage::NOT_OWNER
+        .scope((), player.execute(json!({"action":"resume"})))
+        .await
+        .unwrap_err();
+    assert_eq!(error, OWNER_STATION);
+    assert_eq!(player.inner.state.lock().unwrap().status, "paused");
 }
 
 #[tokio::test]
@@ -839,9 +916,13 @@ async fn a_library_manifest_holding_an_unsaved_station_opens_nothing() {
         playlist_position: None,
     }];
     let manifest = store.create_playback_view_manifest(&rows).unwrap();
-    // The request itself may be refused; either way nothing is opened for it.
-    let _ = player
+    // The list is accepted; the row is read from the store and then refused at the one start.
+    player
         .execute(json!({"action":"play","queueManifestId":manifest,"index":0}))
-        .await;
-    assert!(player.inner.state.lock().unwrap().opened.is_empty());
+        .await
+        .unwrap();
+    let state = player.inner.state.lock().unwrap();
+    assert_eq!(state.track().unwrap().id, station.id);
+    assert_eq!((state.index, state.status.as_str()), (0, "paused"));
+    assert!(state.opened.is_empty() && state.sources.is_empty());
 }
