@@ -3977,6 +3977,13 @@ describe("artist links stored by the artist page", () => {
     expect(match).toHaveBeenCalledTimes(1);
   });
 
+  it("tells namesakes apart on a phone by their sources, and only them", async () => {
+    vi.spyOn(phone, "isPhone").mockReturnValue(true);
+    const target = search({ stored: async () => nothing, match: async () => false });
+    await settle(); await settle();
+    expect([...target.querySelectorAll(".source-results .phone-row-subtext")].map(node => node.textContent?.trim()).sort()).toEqual(["MusicBrainz", "YouTube Music"]);
+  });
+
   it("leaves two artists who only share a name as two cards", async () => {
     const match = vi.fn(async () => false);
     const target = search({ stored: async () => nothing, match });
