@@ -2316,7 +2316,6 @@ impl Store {
         beat_prints::initialize(&conn)?;
         download_operations::initialize(&conn)?;
         enrichment::initialize(&conn)?;
-        Self::seed_guest_listings(&mut conn)?;
         mark(crate::startup_phases::Phase::Migrations);
         backfill_asset_durations(&conn)?;
         // Cache budget checks and LRU eviction intentionally exclude library
@@ -2466,6 +2465,8 @@ impl Store {
         play_stats::install(&conn)?;
         crate::playlist_incremental::install(&conn)?;
         crate::change_feed::install(&conn).map_err(err)?;
+        // Last: it reads the guest tables made above.
+        Self::seed_guest_listings(&mut conn)?;
         // An in-memory database has no shared filename. If a filesystem
         // cannot open WAL readers, keep using the primary connection there.
         let read_connections = conn
