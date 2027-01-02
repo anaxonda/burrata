@@ -708,12 +708,9 @@
 {/snippet}
 
 {#snippet sections(artist: LiveArtist)}
-  {@const clearVenue = page.kind === "shows" && Boolean(page.venue)}
   <Tabs label="Concert discovery" value={page.kind === "show" ? "shows" : page.kind}
     items={[{ id: "shows", label: "Shows" }, { id: "venues", label: "Venues" }, { id: "songs", label: "Live songs" }]}
     onchange={id => { if (id === "shows") openShows(artist, undefined, false); else if (id === "venues") openVenues(artist, false); else openSongs(artist, "", false); }} />
-  <!-- A venue narrows Shows, and its tab is already chosen: this goes back to every show. -->
-  {#if clearVenue}<button type="button" onclick={() => openShows(artist, undefined, false)}>All shows</button>{/if}
 {/snippet}
 
 {#snippet narrowLoaded()}

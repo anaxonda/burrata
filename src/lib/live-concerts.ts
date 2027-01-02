@@ -114,7 +114,7 @@ export type LiveConcertsState = {
 export function liveArtistDraft(state: LiveConcertsState | undefined, entry: LiveConcertsEntry): string {
   const page = state?.current.page;
   if (!page) return entry.artist?.name ?? entry.query ?? "";
-  return page.kind === "artists" ? page.query : page.artist.name;
+  return page.kind === "artists" ? page.query : page.kind === "collection" ? "" : page.artist.name;
 }
 
 /** Keep the exact selected entity and search controls when the bounded cache drops provider rows. */

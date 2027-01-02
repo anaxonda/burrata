@@ -21,7 +21,7 @@ it("counts video links and timestamps and drops them across the navigation stack
     page: { kind: "show", artist, sourceId: null, details: null,
       show: { id: "show-1", date: "1978-10-03", venue: null, sourceCount: null, url: "" },
       youtube: { song: "Song", checked: [], complete: true, results: [
-        { id: "fixture", url: "", title: "Show", marks: [{ kind: "chapter", seconds: 81 }] },
+        { id: "fixture", url: "", title: "Show", certain: true, marks: [{ kind: "chapter", seconds: 81 }] },
       ] } },
   };
   const state: LiveConcertsState = { current: position, history: [position], future: [position], viewed: [] };

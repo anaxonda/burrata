@@ -12152,7 +12152,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function openLiveDiscovery(entry: LiveConcertsEntry, fromAddress = false) {
     if (!liveDiscoveryAllowed || restoringRoute) return;
     const mode = entry.mode ?? "concerts";
-    const prior = !fromAddress && !entry.artist && !entry.song
+    const prior = !fromAddress && !entry.artist && !entry.song && !entry.collection
       ? [...backRoutes].reverse().find(({ view: target, liveDiscovery: saved }) => target === "concerts" && saved?.scope === liveDiscoveryScope &&
         (saved.entry.mode ?? "concerts") === mode &&
         (!entry.query || entry.query === saved.draft || entry.query === saved.entry.query))
@@ -12169,6 +12169,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (phone) phoneHome = false;
     await navigate("concerts", false);
   }
+  /** A collection chosen by name, from a Search result. */
+  function openConcertCollection(id: string, name: string) {
+    void openLiveDiscovery({ collection: { id, name } });
+  }
+
   function openArtistConcerts() {
     const name = liveDiscoveryText(activeArtistName);
     if (!name) return;
