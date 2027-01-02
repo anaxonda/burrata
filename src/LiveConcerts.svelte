@@ -170,28 +170,25 @@
     if (filtersOpen) untrack(() => { void loadVenues(); void loadCollections(); });
   });
 
-  /** Only for a date like 8 May that could be read as 5 August: whether the artist played then too. */
-  let swapped = $state.raw<{ key: string; listed: boolean } | null>(null);
-  const swappedKey = $derived(page.kind === "show" ? `${page.artist.id} ${page.show.date}` : "");
-  $effect(() => {
-    if (!allowed || !youtubeAllowed || page.kind !== "show") return;
-    const key = swappedKey, artistId = page.artist.id, other = swappedDate(page.show.date);
-    if (!other || untrack(() => swapped?.key) === key) return;
-    const active = new AbortController();
-    void (async () => {
-      let offset: number | undefined, cursor: string | undefined;
-      for (let read = 0; read < 10; read++) {
-        const result = await request("list_live_shows", { artistId, year: Number(other.slice(0, 4)), limit: 100, ...(cursor ? { cursor } : offset ? { offset } : {}) }, active.signal);
-        const listed = result.shows.some(show => show.date === other);
-        cursor = result.nextCursor ?? undefined;
-        offset = forwardOffset(result.nextOffset, offset) ?? undefined;
-        // "Not listed" is only said of a year read whole.
-        if (listed || (!cursor && !offset && !result.truncated)) { if (!active.signal.aborted) swapped = { key, listed }; return; }
-        if (!cursor && !offset) return;
-      }
-    })().catch(() => {});
-    return () => active.abort();
-  });
+  /** Only for a date like 8 May that could be read as 5 August: whether the artist played then too. Asked when a
+   *  song is looked up on YouTube, so that opening a concert reads nothing more. */
+  const swappedKnown = new Map<string, boolean>();
+  async function swappedListed(artistId: string, date: string): Promise<boolean | undefined> {
+    const other = swappedDate(date), key = `${artistId} ${date}`;
+    if (!other || swappedKnown.has(key)) return swappedKnown.get(key);
+    const signal = new AbortController().signal;
+    let offset: number | undefined, cursor: string | undefined;
+    for (let read = 0; read < 10; read++) {
+      const result = await request("list_live_shows", { artistId, year: Number(other.slice(0, 4)), limit: 100, ...(cursor ? { cursor } : offset ? { offset } : {}) }, signal);
+      const listed = result.shows.some(show => show.date === other);
+      cursor = result.nextCursor ?? undefined;
+      offset = forwardOffset(result.nextOffset, offset) ?? undefined;
+      // "Not listed" is only said of a year read whole.
+      if (listed || (!cursor && !offset && !result.truncated)) { swappedKnown.set(key, listed); return listed; }
+      if (!cursor && !offset) break;
+    }
+    return undefined;
+  }
 
   // A concert that comes back before its song names arrived asks again.
   $effect(() => {
@@ -1061,7 +1058,7 @@
           <ConcertYoutubeLinks artist={current.artist.name} date={current.show.date} initialSong={current.song ?? entry.song}
             trackTitles={tape?.tracks.slice(0, 100).map(track => track.title)} request={youtubeRequest}
             venue={current.show.venue?.name} city={current.show.venue?.location ?? undefined} sameDay={current.sameDay}
-            swappedListed={swapped?.key === swappedKey ? swapped.listed : undefined}
+            playedSwapped={() => swappedListed(current.artist.id, current.show.date)}
             initialState={current.youtube} onStateChange={(youtube) => updatePage({ ...current, youtube })} />
         {/key}
       {/if}

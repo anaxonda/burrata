@@ -3,7 +3,7 @@
   import { concertYoutubeArgs, concertYoutubeLinks, concertYoutubeReader, type ConcertYoutubeRead, type ConcertYoutubeState } from "./lib/concert-youtube";
   import { liveDuration, MAX_LIVE_QUERY_LENGTH } from "./lib/live-concerts";
 
-  let { artist, date, initialSong = "", trackTitles = [], venue, city, sameDay, swappedListed, initialState, onStateChange, request = concertYoutubeReader() }: {
+  let { artist, date, initialSong = "", trackTitles = [], venue, city, sameDay, playedSwapped, initialState, onStateChange, request = concertYoutubeReader() }: {
     artist: string;
     date: string;
     initialSong?: string;
@@ -11,7 +11,8 @@
     venue?: string;
     city?: string;
     sameDay?: number;
-    swappedListed?: boolean;
+    /** For a date that reads two ways: whether the artist also played on the other reading. */
+    playedSwapped?: () => Promise<boolean | undefined>;
     initialState?: ConcertYoutubeState;
     onStateChange?: (state: ConcertYoutubeState) => void;
     request?: ConcertYoutubeRead;
@@ -45,7 +46,7 @@
   onDestroy(() => controller?.abort());
 
   async function search(id?: string) {
-    const context = { artist, date, song: song.trim(), venue, city, sameDay, swappedListed, setlist: trackTitles };
+    const context = { artist, date, song: song.trim(), venue, city, sameDay, swappedListed: undefined as boolean | undefined, setlist: trackTitles };
     if (!context.song || Array.from(context.song).length > MAX_LIVE_QUERY_LENGTH || busy) return;
     if (id && (checked.includes(id) || !results.some(link => link.id === id && !link.marks.length))) return;
     const args = concertYoutubeArgs(context, id);
@@ -55,6 +56,9 @@
     busy = true;
     status = id ? "Checking the selected video for published timestamps…" : "Searching YouTube…";
     try {
+      // Unknown stays unknown: a numeric date then proves nothing.
+      context.swappedListed = await playedSwapped?.().catch(() => undefined);
+      if (active.signal.aborted) return;
       const response = await request(args, active.signal);
       if (active.signal.aborted) return;
       const links = concertYoutubeLinks(response, context, id);
