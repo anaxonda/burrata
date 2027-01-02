@@ -221,7 +221,9 @@ downloads are planned from the checked rows. Guests add to playlists by id only.
 song is looked up by id, paced over all guests; for other sources the guest page repeats the search, concert or album
 request and accepts only the same song. A buffered search cursor is signed for the caller it was issued to; another
 one starts the search over and says so (`restarted`), and the list is replaced.
-One guest can cause at most 10,000 catalog rows; a row nothing names and the host never touched is removed again. Album songs take their names from the provider's answer. Stored guest listings hold no
+One guest can add at most 10,000 different songs that are not shared with them to queues and
+playlists; after that every add of an unshared song is refused, whether or not the host has it. Catalog rows are never
+removed because of guests. Album songs take their names from the provider's answer. Stored guest listings hold no
 artwork address and only fixed-host page addresses; connections for playback refuse non-public addresses, also after
 redirects. Known limits: provider page caches (search, artist and album pages) are shared with the host, so a page the
 host opened earlier can answer faster. A party says another version is playing only for an automatically chosen

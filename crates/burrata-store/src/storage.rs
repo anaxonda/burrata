@@ -7797,18 +7797,17 @@ impl Store {
         )
         .map_err(err)?;
         for (position, (listing, public)) in tracks.iter().enumerate() {
-            let allowed = (*public && Self::public_listing(&tx,listing)?.is_some())
-                || (saved && tx.query_row(
+            let shared = (saved && tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM catalog_listings WHERE id=?1 AND in_library=1)",
                     [listing],|row|row.get::<_,bool>(0)
                 ).map_err(err)?)
                 || Self::shared_listing(&tx,listing,selection)?;
-            if !allowed {
-                return Err("Unshared listing".into());
-            }
-            // The entry refers to a catalog row: a song the host never saw gets one from the
-            // checked listing, in the same transaction. A row already there is left as it is.
-            if let Some(found) = Self::public_listing(&tx, listing)?.filter(|_| *public) {
+            if !shared {
+                let found = Self::public_listing(&tx, listing)?
+                    .filter(|_| *public)
+                    .ok_or("Unshared listing")?;
+                // The entry refers to a catalog row: a song the host never saw gets one from
+                // the checked listing, in the same transaction.
                 guest_rows::insert(&tx, &found, guest)?;
             }
             // A guest's entry never grants anyone the host's copy.

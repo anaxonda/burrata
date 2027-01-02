@@ -10002,7 +10002,7 @@ mod tests {
                  "artistNames":["Ludwig van Beethoven","Berliner Philharmoniker"],"artistIds":["100000000000000002","100000000000000004"]},
                 {"trackId":"short-id","title":"Eine kleine Nachtmusik, K. 525: I. Allegro","duration":350000,"trackNumber":3}
             ]}),
-            &artist,
+            Some(&artist),
             &release,
         );
         assert_eq!(tracks.len(), 3);

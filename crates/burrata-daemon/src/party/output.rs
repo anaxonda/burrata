@@ -135,7 +135,7 @@ impl Active {
         id: &str,
         next: bool,
     ) -> Result<Value, CommandError> {
-        let row = guest_queue_row(ctx, &self.rules, id)?;
+        let (row, shared) = guest_queue_row(ctx, &self.rules, id)?;
         let (entries, index, status) = self.position(ctx)?;
         let pending = Party::pending_for(self, actor, &entries, index, &status);
         let guest = self.guests.get_mut(actor).ok_or_else(no_party)?;
@@ -148,9 +148,11 @@ impl Active {
         )
         .map_err(Refusal::into_error)?;
         // Moving playback to the server and saving the party's history read catalog rows.
-        ctx.store
-            .ensure_listing_row(&row, actor)
-            .map_err(CommandError::failed)?;
+        if !shared {
+            ctx.store
+                .ensure_listing_row(&row, actor)
+                .map_err(CommandError::failed)?;
+        }
         ctx.store
             .remember_guest_songs_from([id], actor)
             .map_err(CommandError::failed)?;
@@ -183,13 +185,14 @@ impl Active {
 }
 
 /// The row a guest may queue: the host's own only when the party shares it, else the public
-/// listing, which holds nothing from the host's library.
+/// listing, which holds nothing from the host's library. True: shared.
 pub(super) fn guest_queue_row(
     ctx: &ServiceCtx,
     rules: &PartySettings,
     id: &str,
-) -> Result<Track, CommandError> {
-    if party_shares(ctx, rules, id) {
+) -> Result<(Track, bool), CommandError> {
+    let shared = party_shares(ctx, rules, id);
+    if shared {
         ctx.store.get_track(id)
     } else {
         ctx.store.public_catalog_track(id)
@@ -197,6 +200,7 @@ pub(super) fn guest_queue_row(
     .ok()
     .flatten()
     .filter(queue_song)
+    .map(|row| (row, shared))
     .ok_or_else(|| err(ErrorCode::NotFound, "That track is not available"))
 }
 
@@ -591,8 +595,57 @@ mod tests {
             .unwrap();
         let mut rules = PartySettings::default();
         rules.library_access.saved_library = false;
-        let row = guest_queue_row(ctx, &rules, &public.id).unwrap();
+        let (row, _) = guest_queue_row(ctx, &rules, &public.id).unwrap();
         assert_eq!(row.title, "Public title");
+    }
+
+    #[tokio::test]
+    async fn a_finished_partys_playlist_keeps_a_guests_song_after_maintenance() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let p = &host.service.party;
+        let ctx = &host.service.ctx;
+        let id = p.generation().unwrap();
+        let d = p.join(Some(&id), Some("Pat"), None).unwrap().0 .0;
+        // A public song the host never saw.
+        let public = Track {
+            id: "deezer:654".into(),
+            provider: "deezer".into(),
+            provider_id: "654".into(),
+            title: "Public title".into(),
+            duration_seconds: Some(180.),
+            ..Default::default()
+        };
+        ctx.store.cache_guest_lookup(&public).unwrap();
+        {
+            let mut state = p.lock();
+            let a = state.as_mut().unwrap();
+            a.output = Some(Output {
+                rows: VecDeque::new(),
+                position: 0.,
+                paused: true,
+            });
+            let added = a.add_remote(ctx, &d.id, &public.id, false).unwrap();
+            let entry = added["entryId"].as_str().unwrap().to_owned();
+            let track = a.output.as_ref().unwrap().rows[0]["track"].clone();
+            a.played(&entry, None, &track);
+            a.remove_remote(ctx, &entry).unwrap();
+            p.checkpoint(a).unwrap();
+        }
+        ctx.store
+            .compact_database(burrata_store::storage::maintenance::CompactOptions {
+                prune_caches: true,
+                vacuum: false,
+                dry_run: false,
+                prune_snapshot_history: false,
+            })
+            .unwrap();
+        let end = p.end(Some(ctx), true).unwrap();
+        let playlist = end["playlist"]["playlistId"].as_str().unwrap();
+        let rows = ctx.store.list_playlist_occurrences(playlist).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].listing_id, public.id);
+        host.shutdown().await;
     }
 
     #[tokio::test]

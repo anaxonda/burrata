@@ -46,6 +46,8 @@ symphonia-opus-adapter = { package = "symphonia-adapter-libopus", version = "=0.
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring", "pem", "x509-parser"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 burrata-store = { workspace = true, features = ["test-support"] }
 burrata-providers = { workspace = true, features = ["test-support"] }
 tempfile = "3"

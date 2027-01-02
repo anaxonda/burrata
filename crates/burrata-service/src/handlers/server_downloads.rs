@@ -453,8 +453,8 @@ fn resolve_track_ids(ctx: &ServiceCtx, a: &mut Value) -> Result<(), CommandError
     Ok(())
 }
 
-/// A server is sent names, not tapes, and would fetch another recording: concert songs stay
-/// here. Returns how many were left out, and refuses when nothing else was asked for.
+/// A linked server is sent names, not tapes, and would fetch another recording: concert songs
+/// are downloaded here. Returns how many were left out, and refuses when nothing else was asked for.
 fn leave_out_concert_songs(a: &mut Value) -> Result<usize, CommandError> {
     let Some(rows) = a["tracks"].as_array_mut() else {
         return Ok(0);
@@ -465,7 +465,7 @@ fn leave_out_concert_songs(a: &mut Value) -> Result<usize, CommandError> {
     if left_out > 0 && rows.is_empty() {
         return Err(CommandError::new(
             ErrorCode::OperationFailed,
-            burrata_providers::relisten::playback::DOWNLOAD_REFUSED,
+            burrata_providers::relisten::playback::NOT_SENT_TO_SERVER,
         ));
     }
     Ok(left_out)
@@ -474,7 +474,7 @@ fn leave_out_concert_songs(a: &mut Value) -> Result<usize, CommandError> {
 fn report_left_out(mut result: Value, left_out: usize) -> Value {
     if left_out > 0 && result.is_object() {
         result["skippedConcertSongs"] = json!(left_out);
-        result["skippedReason"] = json!(burrata_providers::relisten::playback::DOWNLOAD_REFUSED);
+        result["skippedReason"] = json!(burrata_providers::relisten::playback::NOT_SENT_TO_SERVER);
     }
     result
 }
@@ -567,7 +567,7 @@ mod forward_tests {
         let refused = leave_out_concert_songs(&mut only).unwrap_err();
         assert_eq!(
             refused.message,
-            burrata_providers::relisten::playback::DOWNLOAD_REFUSED
+            burrata_providers::relisten::playback::NOT_SENT_TO_SERVER
         );
     }
 
@@ -687,6 +687,14 @@ pub(super) fn call<'a>(
         match name {
             "find_download_candidates" => {
                 let settings = ctx.store.settings().map_err(CommandError::failed)?;
+                // A concert song has one source, its own tape: nothing is searched.
+                if a.get("trackId").is_some() || a.get("track").is_some() {
+                    let track = crate::tracks::track_arg(&ctx.store, &a)?;
+                    if track.provider == burrata_providers::relisten::PROVIDER {
+                        let own = burrata_providers::relisten::download::candidate(&track);
+                        return Ok(json!({"items": [candidate_row(1, &own, None)]}));
+                    }
+                }
                 // The Download picker's own form: one provider for the app's track row, cancellable by `requestId`.
                 if let Some(provider) = optional_str_arg(&a, "providerId", 32)? {
                     let track = crate::tracks::track_arg(&ctx.store, &a)?;
@@ -806,12 +814,6 @@ pub(super) fn call<'a>(
                 }
                 let track =
                     download_ops::download_caller(crate::tracks::track_arg(&ctx.store, &a)?);
-                if track.provider == burrata_providers::relisten::PROVIDER {
-                    return Err(CommandError::new(
-                        ErrorCode::OperationFailed,
-                        burrata_providers::relisten::playback::DOWNLOAD_REFUSED,
-                    ));
-                }
                 let destination = ctx
                     .downloads
                     .check_destination(optional_str_arg(&a, "destination", 16)?.as_deref())?;
@@ -854,6 +856,21 @@ pub(super) fn call<'a>(
                     return Err(CommandError::invalid_argument(
                         "Choose a candidate (find_download_candidates) or pass auto: true",
                     ));
+                };
+                // A concert song has one source, its own tape.
+                let concert = track.provider == burrata_providers::relisten::PROVIDER;
+                let explicit = if concert {
+                    if explicit
+                        .as_ref()
+                        .is_some_and(|chosen| chosen.id != track.id)
+                    {
+                        return Err(CommandError::invalid_argument(
+                            burrata_providers::relisten::playback::NOT_A_SOURCE,
+                        ));
+                    }
+                    Some(burrata_providers::relisten::download::candidate(&track))
+                } else {
+                    explicit
                 };
                 let candidate = match explicit {
                     Some(candidate) => candidate,

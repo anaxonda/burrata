@@ -2329,7 +2329,6 @@ impl Party {
         if let Some(engine) = ctx.and_then(|ctx| ctx.playback.as_deref()) {
             active.observe_playing(engine);
         }
-        self.clear_checkpoint();
         let playlist = if let (true, false, Some(ctx)) = (save, active.log.is_empty(), ctx) {
             Some(
                 Self::save_playlist(ctx, &active)
@@ -2338,6 +2337,8 @@ impl Party {
         } else {
             None
         };
+        // After saving: the checkpoint's song names keep their guest listings until then.
+        self.clear_checkpoint();
         bound.web.invites.revoke_role(Role::Party);
         let mut revoked = 0;
         let mut ids: HashSet<String> = active.guests.keys().cloned().collect();
@@ -2643,7 +2644,7 @@ impl Party {
             .as_ref()
             .ok_or_else(|| err(ErrorCode::Unsupported, "Playback is not available"))?;
         // A private listing stays private even while the owner has it queued.
-        let track = output::guest_queue_row(ctx, &settings, &track_id)?;
+        let (track, shared) = output::guest_queue_row(ctx, &settings, &track_id)?;
         // Read first: a command between these two lines then counts as one in between.
         let generation = playback.generation();
         let (before, index, status) = playback.queue_position();
@@ -2684,9 +2685,11 @@ impl Party {
         }
         let adding = Adding(self);
         // The player queues by id, from the catalog.
-        ctx.store
-            .ensure_listing_row(&track, &device.id)
-            .map_err(CommandError::failed)?;
+        if !shared {
+            ctx.store
+                .ensure_listing_row(&track, &device.id)
+                .map_err(CommandError::failed)?;
+        }
         ctx.store
             .remember_guest_songs_from([track_id.as_str()], &device.id)
             .map_err(CommandError::failed)?;
