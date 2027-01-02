@@ -1663,6 +1663,7 @@ fn an_ai_match_is_marked_and_never_verified() {
             headers: Default::default(),
             decoder_hint: None,
             cenc: None,
+            transport: Default::default(),
         },
         candidate: Some(candidate),
         quality: Value::Null,

@@ -361,6 +361,7 @@ mod tests {
                 decoder_hint: None,
 
                 cenc: None,
+                transport: Default::default(),
             },
             path,
         )

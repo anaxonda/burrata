@@ -2399,18 +2399,22 @@ mod tests {
         enable(true);
         assert!(!covered(), "no worker yet");
         let (end, ended) = std::sync::mpsc::channel::<()>();
+        let (start, started) = std::sync::mpsc::channel::<()>();
         let working = worker(
             slots.pending(7).unwrap(),
             Arc::default(),
             Arc::new(|| (500, 0, 0)),
             views.clone(),
             move |_, _| {
+                let _ = start.send(());
                 let _ = ended.recv();
                 None
             },
         )
         .unwrap();
         assert!(covered());
+        // A worker still waiting for its turn ends when it sees the setting off.
+        started.recv().unwrap();
         enable(false);
         assert!(!covered());
         enable(true);

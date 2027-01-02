@@ -3362,6 +3362,7 @@ fn registered_source_with_opus_capability(
         headers: vec![],
         decoder_hint: None,
         cenc: None,
+        transport: Default::default(),
     };
     attach_active_opus_decoder_capability(&mut source, capability);
     source
@@ -3893,6 +3894,7 @@ impl PlaybackService {
             headers: vec![],
             decoder_hint: None,
             cenc: None,
+            transport: Default::default(),
         };
         let (_, status) = self.resolved_source_loudness_with_album_context(
             &settings,
@@ -8257,6 +8259,8 @@ impl PlaybackService {
         if !self.native_enabled()
             || track.provider == "radio"
             || source.cenc.is_some()
+            // The relay has its own client; these keep the engine's.
+            || !source.transport.allows_external_reader()
             || !source.input.starts_with("https://")
             || proxy_configured
         {
@@ -15170,6 +15174,7 @@ mod tests {
                 headers: Vec::new(),
                 decoder_hint: None,
                 cenc: None,
+                transport: Default::default(),
             },
             candidate: None,
             quality: json!({
@@ -15283,6 +15288,7 @@ mod tests {
             headers: vec![],
             decoder_hint: None,
             cenc: None,
+            transport: Default::default(),
         };
         (source, asset)
     }
@@ -16317,6 +16323,7 @@ mod tests {
                     headers: vec![],
                     decoder_hint: None,
                     cenc: None,
+                    transport: Default::default(),
                 },
                 candidate: None,
                 quality: serde_json::json!({"matchLevel":"balanced"}),
@@ -16450,6 +16457,7 @@ mod tests {
                 headers: vec![],
                 decoder_hint: None,
                 cenc: None,
+                transport: Default::default(),
             },
             candidate: None,
             quality: serde_json::json!({"matchLevel":level}),
