@@ -3,7 +3,17 @@
 //! publicly trusted certificate.
 use async_trait::async_trait;
 use serde_json::Value;
-use std::{path::Path, time::Duration};
+use std::{
+    io::Read as _,
+    net::IpAddr,
+    path::Path,
+    process::Stdio,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock,
+    },
+    time::{Duration, Instant},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TailscaleInfo {
@@ -44,22 +54,133 @@ pub fn parse_status(json: &str) -> Option<TailscaleInfo> {
     })
 }
 
-/// This machine's Tailscale IPv4 address (`tailscale ip -4`), when Tailscale runs.
-pub fn own_ipv4() -> Option<std::net::IpAddr> {
-    let output = std::process::Command::new("tailscale")
-        .args(["ip", "-4"])
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+/// Longest wait for an address that is only shown. With Tailscale running the answer takes
+/// 10-40 ms; with its service not answering, the command retries for about two seconds.
+const SHOW_LIMIT: Duration = Duration::from_millis(300);
+/// Longest wait where a listener is opened on the address, so a slow answer still gets one.
+const BIND_LIMIT: Duration = Duration::from_secs(5);
+
+/// `tailscale ip -4`, bounded, remembering the last answer.
+#[derive(Clone)]
+struct IpProbe {
+    program: std::ffi::OsString,
+    last: Arc<Mutex<Option<IpAddr>>>,
+    asking_late: Arc<AtomicBool>,
+}
+
+impl IpProbe {
+    fn new(program: impl Into<std::ffi::OsString>) -> Self {
+        Self {
+            program: program.into(),
+            last: Default::default(),
+            asking_late: Default::default(),
+        }
     }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .next()?
-        .trim()
-        .parse()
+
+    /// The command's answer (`Some(None)`: no Tailscale address), or `None` when it did not
+    /// finish within `limit`; the child is then killed.
+    fn ask(&self, limit: Duration) -> Option<Option<IpAddr>> {
+        let spawned = std::process::Command::new(&self.program)
+            .args(["ip", "-4"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        let Ok(mut child) = spawned else {
+            return Some(self.remember(None));
+        };
+        let deadline = Instant::now() + limit;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+            }
+        };
+        let mut text = String::new();
+        if let Some(mut stdout) = child.stdout.take() {
+            let _ = stdout.read_to_string(&mut text);
+        }
+        let ip = status
+            .success()
+            .then(|| text.lines().next()?.trim().parse().ok())
+            .flatten();
+        Some(self.remember(ip))
+    }
+
+    fn remember(&self, ip: Option<IpAddr>) -> Option<IpAddr> {
+        *self.last.lock().unwrap_or_else(|lock| lock.into_inner()) = ip;
+        ip
+    }
+
+    fn known(&self) -> Option<IpAddr> {
+        *self.last.lock().unwrap_or_else(|lock| lock.into_inner())
+    }
+
+    /// Ask on a thread of its own with the long limit; one such question at a time.
+    fn ask_later(&self) {
+        if self.asking_late.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let probe = self.clone();
+        let started = std::thread::Builder::new()
+            .name("tailscale-ip".into())
+            .spawn(move || {
+                probe.ask(BIND_LIMIT);
+                probe.asking_late.store(false, Ordering::SeqCst);
+            });
+        if started.is_err() {
+            self.asking_late.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// The answer if it comes within `limit`; otherwise the last one, asking again later.
+    fn show(&self, limit: Duration) -> Option<IpAddr> {
+        self.ask(limit).unwrap_or_else(|| {
+            self.ask_later();
+            self.known()
+        })
+    }
+}
+
+fn own() -> &'static IpProbe {
+    static OWN: OnceLock<IpProbe> = OnceLock::new();
+    OWN.get_or_init(|| IpProbe::new("tailscale"))
+}
+
+/// This machine's Tailscale IPv4 address for showing it. Blocks at most 300 ms; a later
+/// answer is picked up by the next call and by [`known_ipv4`].
+pub fn own_ipv4() -> Option<IpAddr> {
+    own().show(SHOW_LIMIT)
+}
+
+/// The address for opening a listener: waits up to 5 s, off the async threads.
+pub async fn own_ipv4_to_bind() -> Option<IpAddr> {
+    tokio::task::spawn_blocking(own_ipv4_to_bind_blocking)
+        .await
         .ok()
+        .flatten()
+}
+
+/// [`own_ipv4_to_bind`] for start-up code that has nothing else to do meanwhile.
+pub fn own_ipv4_to_bind_blocking() -> Option<IpAddr> {
+    own().ask(BIND_LIMIT).flatten()
+}
+
+/// The last answer, without asking.
+pub fn known_ipv4() -> Option<IpAddr> {
+    own().known()
+}
+
+/// Find the address without waiting for it.
+pub fn find_ipv4_later() {
+    own().ask_later();
 }
 
 /// Whether a caller on the tailnet is signed in to the same Tailscale account as this machine.
@@ -211,6 +332,47 @@ mod tests {
         assert!(is_tailnet_ip("fd7a:115c:a1e0::1".parse().unwrap()));
         assert!(!is_tailnet_ip("192.168.1.2".parse().unwrap()));
         assert!(!is_tailnet_ip("100.63.0.1".parse().unwrap()));
+    }
+
+    /// A stand-in `tailscale` command with the given shell body.
+    #[cfg(unix)]
+    fn fake(dir: &Path, body: &str) -> IpProbe {
+        use std::os::unix::fs::PermissionsExt as _;
+        let program = dir.join("tailscale");
+        std::fs::write(&program, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        IpProbe::new(program)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hanging_command_is_killed_and_a_failing_one_means_no_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let hangs = fake(dir.path(), "exec sleep 30");
+        let started = Instant::now();
+        assert_eq!(hangs.ask(Duration::from_millis(300)), None);
+        assert!(started.elapsed() < Duration::from_secs(3));
+        let fails = fake(dir.path(), "echo 100.64.0.9; exit 1");
+        assert_eq!(fails.ask(BIND_LIMIT), Some(None));
+        assert_eq!(
+            IpProbe::new(dir.path().join("absent")).show(SHOW_LIMIT),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_late_answer_is_picked_up_without_another_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let slow = fake(dir.path(), "sleep 1; echo 100.64.0.7");
+        assert_eq!(slow.show(Duration::from_millis(100)), None);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while slow.known().is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(slow.known(), Some("100.64.0.7".parse().unwrap()));
+        // A later slow answer keeps showing what is already known.
+        assert_eq!(slow.show(Duration::from_millis(100)), slow.known());
     }
 
     #[test]

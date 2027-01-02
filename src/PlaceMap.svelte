@@ -12,6 +12,7 @@
   import { onDestroy, type Snippet } from "svelte";
   import { clusterStations, limitMapView, mapLabels, mapPinSize, maxMapZoom, stationPoint, worldView, zoomMapAt, zoomToGroup,
     type MapProjection, type MapView } from "./lib/radio-map";
+  import MenuIcon from "./MenuIcon.svelte";
   import { drawRadioGlobe, drawRadioMap } from "./lib/radio-map-render";
   import { installMapGestures } from "./lib/radio-map-gestures";
   import labelData from "./lib/radio-map-labels.json";
@@ -190,7 +191,7 @@
     <div class="map-controls" role="group" aria-label={controlsLabel}>
       <button type="button" aria-label="Zoom in" title="Zoom in" disabled={view.zoom >= maxMapZoom} onclick={() => zoom(2)}>+</button>
       <button type="button" aria-label="Zoom out" title="Zoom out" disabled={view.zoom === 1} onclick={() => zoom(0.5)}>−</button>
-      {#if canReset}<button type="button" aria-label="Reset view" title="Reset view" onclick={() => changeView(worldView)}>⟲</button>{/if}
+      {#if canReset}<button type="button" aria-label="Reset view" title="Reset view" onclick={() => changeView(worldView)}><MenuIcon name="reset" size="1em" /></button>{/if}
     </div>
   </div>
   {#if expanded && canPan}

@@ -26,7 +26,7 @@
   import RegionalSongChart from "./RegionalSongChart.svelte";
   import PopularAlbums, { type AlbumRows } from "./PopularAlbums.svelte";
   import InfoPopover from "./InfoPopover.svelte";
-  import { defaultPopularFilters, periodId, periodLabel, periodYears, popularKey, FIRST_YEAR, POPULAR_DECADES, POPULAR_TYPES, type PopularFilters, type PopularState, type PopularType } from "./lib/popular-albums";
+  import { defaultPopularFilters, periodId, periodLabel, periodYears, popularKey, FIRST_YEAR, thisYear, POPULAR_DECADES, POPULAR_TYPES, type PopularFilters, type PopularState, type PopularType } from "./lib/popular-albums";
   import SortMenu from "./SortMenu.svelte";
   import { roundRobinPages, scrollPage } from "./lib/auto-page";
   import PhoneSearchHeader, { type PhoneSearchNav } from "./PhoneSearchHeader.svelte";
@@ -69,8 +69,8 @@
   }));
   let regionalChart = $state.raw(untrack(() => browser.chart ?? initialRegionalChart()));
   const activeMode = $derived(allowChart && browser.mode === "charts" ? "charts" : albumRows && browser.mode === "popular" ? "popular" : "artists");
-  const modes = $derived([{ id: "artists", label: "Artists" }, ...(allowChart ? [{ id: "charts", label: "Chart songs" }] : []), ...(albumRows ? [{ id: "popular", label: "Popular albums" }] : [])]);
-  const title = $derived(activeMode === "charts" ? "Chart songs by place" : activeMode === "popular" ? "Popular albums" : "Artists by place");
+  const modes = $derived([{ id: "artists", label: "Artists" }, ...(albumRows ? [{ id: "popular", label: "Popular albums" }] : []), ...(allowChart ? [{ id: "charts", label: "Top songs" }] : [])]);
+  const title = $derived(activeMode === "charts" ? "Top songs by place" : activeMode === "popular" ? "Popular albums" : "Artists by place");
   $effect(() => { const mode = activeMode; untrack(() => onModeChange?.(mode)); });
   const countryCodes = $derived(browser.places.flatMap(({ area }) => isCountry(area) && area.countryCode ? [area.countryCode.toUpperCase()] : []));
   let progress = $state.raw<SearchProgress | null>(null);
@@ -96,17 +96,25 @@
   const popularFilters = $derived(popular.filters);
   const popularCountry = $derived(countryByNameOrCode.get(countryLookupKey(popularFilters.countryCode))?.name ?? popularFilters.countryCode);
   const popularDefault = $derived(periodId(popularFilters) === "2020");
+  // One country for all three choices: the places chosen for artists, else the one chosen for albums.
+  const sharedCountries = $derived(countryCodes.length ? countryCodes : popularFilters.countryCode ? [popularFilters.countryCode] : []);
+  // A phone has no row for the choice: its type button reads it.
+  const phoneTypeLabel = $derived.by(() => {
+    const country = activeMode === "popular" ? popularFilters.countryCode && popularCountry : countryCodes.length === 1 ? browser.places[0]!.area.name : "";
+    const short = activeMode === "popular" ? "Albums" : activeMode === "charts" ? "Top songs" : "Artists";
+    return country ? `${country} · ${short}` : activeMode === "artists" ? "By place" : short;
+  });
   const popularActive = $derived([!popularDefault, popularFilters.countryCode, popularFilters.genre, popularFilters.type !== "album", popularFilters.compilations].filter(Boolean).length);
   let genreDraft = $state(""), fromDraft = $state(""), toDraft = $state("");
   $effect(() => {
     const { fromYear, toYear, genre } = popularFilters;
-    untrack(() => { fromDraft = String(fromYear); toDraft = String(toYear); genreDraft = genre; });
+    untrack(() => { fromDraft = String(fromYear); toDraft = String(Math.min(toYear, thisYear())); genreDraft = genre; });
   });
   function setPopular(patch: Partial<PopularFilters>) {
     const filters = { ...popularFilters, ...patch };
     if (popularKey(filters) !== popularKey(popularFilters)) browser = { ...browser, popular: { ...popular, filters } };
   }
-  const validYears = $derived(/^\d{4}$/.test(fromDraft) && /^\d{4}$/.test(toDraft) && Number(fromDraft) >= FIRST_YEAR && Number(toDraft) >= Number(fromDraft) && Number(toDraft) <= new Date().getFullYear() + 10);
+  const validYears = $derived(/^\d{4}$/.test(fromDraft) && /^\d{4}$/.test(toDraft) && Number(fromDraft) >= FIRST_YEAR && Number(toDraft) >= Number(fromDraft) && Number(toDraft) <= thisYear());
   const popularSpec: ListFilterSpec = $derived({ id: "popular-albums", extras: [
     { id: "period", label: "Period", section: "type", none: "", chips: true, choices: [...POPULAR_DECADES.map(year => ({ id: String(year), label: `${year}s` })), { id: "earlier", label: "Earlier" }] },
     { id: "genre", label: "Genre", section: "type", none: "", chips: true, choices: [{ id: "", label: "Any" }, ...GENRES.map(name => ({ id: name.toLowerCase(), label: name })),
@@ -170,7 +178,12 @@
   function chooseMode(mode: string) {
     if (mode !== "artists" && mode !== "charts" && mode !== "popular" || !modes.some(item => item.id === mode) || mode === activeMode) return;
     const area = browser.places.length === 1 && isCountry(browser.places[0]!.area) ? browser.places[0]!.area : undefined;
-    browser = { ...browser, mode, popular: mode === "popular" && !browser.popular ? { filters: defaultPopularFilters(area?.countryCode?.toUpperCase()) } : browser.popular };
+    const code = area?.countryCode?.toUpperCase();
+    const carried = mode === "popular" && code && code !== browser.popular?.filters.countryCode;
+    browser = { ...browser, mode, popular: mode === "popular" && (!browser.popular || carried)
+      ? { filters: { ...(browser.popular?.filters ?? defaultPopularFilters()), countryCode: code ?? "" } } : browser.popular };
+    const chosen = mode === "artists" && !browser.places.length ? countryByNameOrCode.get(countryLookupKey(popularFilters.countryCode)) : undefined;
+    if (chosen) void selectArea(chosen);
   }
 
   function clearProgress() {
@@ -437,13 +450,29 @@
     {#if !popularDefault}<button type="button" class="popular-chip" aria-label={`Remove ${periodLabel(popularFilters)}`} onclick={() => setPopular(periodYears("2020"))}>{periodLabel(popularFilters)} <span aria-hidden="true">×</span></button>
     {:else if phoneNav}<button type="button" class="popular-chip" aria-label={`Period ${periodLabel(popularFilters)}`} onclick={() => filtersOpen = true}>{periodLabel(popularFilters)}</button>
     {:else}<span class="popular-chip">{periodLabel(popularFilters)}</span>{/if}
-    {#if popularFilters.countryCode}<button type="button" class="popular-chip" aria-label={`Remove ${popularCountry}`} onclick={() => setPopular({ countryCode: "" })}>{popularCountry} <span aria-hidden="true">×</span></button>{/if}
+    {#if phoneNav && popularFilters.countryCode}<button type="button" class="popular-chip" aria-label={`Remove ${popularCountry}`} onclick={() => setPopular({ countryCode: "" })}>{popularCountry} <span aria-hidden="true">×</span></button>{/if}
   </div>
 {/snippet}
 
 {#snippet popularInfo()}
   <p>Ranked by how many ListenBrainz listeners have played each album. It shows what is loved today, not what sold most then.</p>
   {#if popular.result}<p>List of {popular.result.asOf.slice(0, 10)}. {popular.result.leftOut} {popular.result.leftOut === 1 ? "compilation or live album" : "compilations and live albums"} left out.</p>{/if}
+{/snippet}
+
+{#snippet popularCountrySelect()}
+  <select aria-label="Country" value={popularFilters.countryCode} onchange={event => setPopular({ countryCode: event.currentTarget.value })}>
+    <option value="">Worldwide</option>
+    {#each countriesByName as area (area.mbid)}<option value={area.countryCode}>{area.name}</option>{/each}
+  </select>
+{/snippet}
+
+<!-- Phone: the three choices head the filter window, so they cost the page no row. -->
+{#snippet modeChoice()}
+  {#if modes.length > 1}
+    <div class="mode-choice" role="group" aria-label="By place">
+      {#each modes as item (item.id)}<button type="button" class="fp-chip" aria-pressed={item.id === activeMode} onclick={() => chooseMode(item.id)}>{item.label}</button>{/each}
+    </div>
+  {/if}
 {/snippet}
 
 {#snippet popularChoices()}
@@ -458,12 +487,7 @@
       <input type="search" class="genre-other" maxlength="60" placeholder="Another genre" aria-label="Genre tag" enterkeyhint="search" bind:value={genreDraft} />
       <button type="submit" class="sr-only">Apply genre</button>
     </form>
-    <label>Country
-      <select value={popularFilters.countryCode} onchange={event => setPopular({ countryCode: event.currentTarget.value })}>
-        <option value="">Worldwide</option>
-        {#each countriesByName as area (area.mbid)}<option value={area.countryCode}>{area.name}</option>{/each}
-      </select>
-    </label>
+    {#if phoneNav}<label>Country {@render popularCountrySelect()}</label>{/if}
     <label class="check"><input type="checkbox" checked={popularFilters.compilations} onchange={event => setPopular({ compilations: event.currentTarget.checked })} /> Include compilations and live albums</label>
     {#if phoneNav}<details><summary>About this ranking</summary>{@render popularInfo()}</details>{/if}
   </div>
@@ -541,6 +565,11 @@
   {/if}
 {/snippet}
 
+{#snippet phoneFilters()}
+  {@render modeChoice()}
+  {#if activeMode === "popular"}{@render popularChoices()}{:else if filterable}{@render filterChoices()}{/if}
+{/snippet}
+
 {#snippet filterChoices()}
   {#if activeMode === "artists"}
     {#if browser.places.length}{@render narrowLoaded()}{@render placeFilters()}{@render coverage()}{:else}{@render draftControls()}{/if}
@@ -551,13 +580,22 @@
   <div class="content">
     {#if phoneNav}
       <PhoneSearchHeader {...phoneNav} field={phoneField} bind:filtersOpen onReset={activeMode === "artists" && activeFilters || activeMode === "popular" && popularActive ? resetFilters : undefined}
-        pages={modes.length > 1 ? { title: "By place", value: activeMode, items: modes, onPage: chooseMode } : undefined}
-        filters={activeMode === "popular" ? popularChoices : filterable ? filterChoices : undefined}
+        typeLabel={phoneTypeLabel}
+        filters={modes.length > 1 || activeMode === "popular" || filterable ? phoneFilters : undefined}
         badge={activeMode === "artists" ? activeFilters : activeMode === "popular" ? popularActive : 0} />
     {/if}
     <div class="heading"><h1 tabindex="-1" bind:this={heading}>{title}</h1></div>
     <!-- Wide layouts: one row with the page choice, the place and the filter window. -->
     <div class="place-row" class:phone={Boolean(phoneNav)}>
+    <!-- Wide layouts: the country first, then what to list for it. -->
+    {#if activeMode === "popular" && !phoneNav}{@render popularCountrySelect()}{/if}
+    {#if activeMode === "artists" && !phoneNav}
+      {#if browser.places.length}
+        {#if countries}<span class="row-label" aria-hidden="true">Countries</span>{@render countryButtons()}
+        {:else}<button type="button" onclick={() => void removePlace(browser.places[0]!.area)}>Change place</button>{/if}
+      {/if}
+      {#if !browser.places.length || browser.choosing}{@render placeForm()}{/if}
+    {/if}
     {#if modes.length > 1 && !phoneNav}{@render modeTabs()}{/if}
     {#if activeMode === "popular" && !phoneNav}
       {@render popularChips()}
@@ -565,16 +603,11 @@
       <InfoPopover label="About this ranking">{@render popularInfo()}</InfoPopover>
     {/if}
     {#if activeMode === "artists" && !phoneNav}
-      {#if browser.places.length}
-        {#if countries}<span class="row-label" aria-hidden="true">Countries</span>{@render countryButtons()}
-        {:else}<button type="button" onclick={() => void removePlace(browser.places[0]!.area)}>Change place</button>{/if}
-      {/if}
-      {#if !browser.places.length || browser.choosing}{@render placeForm()}{/if}
       {#if filterable}<ListHeader compact ariaLabel="Filters" listName="artists" options={filterChoices} activeCount={activeFilters} onClear={activeFilters ? resetFilters : undefined} />{/if}
     {/if}
     </div>
     {#if activeMode === "charts"}
-      <RegionalSongChart {call} selectedCountries={countryCodes} bind:state={regionalChart} onOpenSong={song => onOpenChartSong?.(song)} />
+      <RegionalSongChart {call} selectedCountries={sharedCountries} bind:state={regionalChart} onOpenSong={song => onOpenChartSong?.(song)} />
     {:else if activeMode === "popular" && albumRows}
       <PopularAlbums {call} state={popular} rows={albumRows} onState={next => browser = { ...browser, popular: next }} />
     {:else}
@@ -710,6 +743,9 @@
   </div>
 </section>
 <style>
+  .mode-choice { display: grid; grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr)); gap: 6px; }
+  .mode-choice button { min-width: 0; min-height: 44px; margin: 0; padding-inline: 4px; white-space: normal; }
+  .mode-choice button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
   .place-row:not(.phone) { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-bottom: .5rem; }
   .place-row :global(.country-chips) { margin: 0; }
   .row-label { font-weight: 700; }
@@ -729,10 +765,12 @@
   .places { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; padding: .8rem 1rem 1.5rem; }
   .content { overflow-wrap: anywhere; container-type: inline-size; }
   /* Wide layouts: the list starts where Search's does. */
-  :global(.app-shell:not(.phone)) .places { padding-inline: .75rem; }
+  :global(.app-shell:not(.phone)) .places { padding-inline: .75rem; padding-block-start: .25rem; }
+  :global(.app-shell:not(.phone)) .place-row select { width: auto; }
+  :global(.app-shell.phone) .places { padding-block-start: .25rem; }
   .popular-chips { display: flex; align-items: center; gap: 4px; min-width: 0; }
   .popular-chip { flex: none; white-space: nowrap; }
-  span.popular-chip { padding: .3rem .65rem; border: 1px solid var(--line); border-radius: var(--preset-corner, 999px); }
+  span.popular-chip { font-size: 12px; font-weight: 600; padding: .3rem .65rem; border: 1px solid var(--line); border-radius: var(--preset-corner, 999px); }
   .popular-window { align-items: start; }
   .popular-panel { flex: 1 1 100%; min-width: 0; }
   .popular-panel :global(:is(h3, .fp-footer)) { display: none; }

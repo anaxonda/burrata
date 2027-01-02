@@ -820,10 +820,15 @@ async fn undoing_an_addition_never_plays_or_hands_over_the_station() {
             let state = player.inner.state.lock().unwrap();
             assert!(state.opened.is_empty(), "{status} {owner}");
             if status == "paused" {
-                // Undo keeps the row that is paused; only the other one goes.
+                // Added songs go right after the current one, so the paused row is the second of
+                // them. Undo keeps it; only the other one goes.
                 result.unwrap();
-                assert_eq!(state.entries, before[..3], "{owner}");
-                assert_eq!(state.index, 2);
+                assert_eq!(
+                    state.entries,
+                    [before[0].clone(), before[2].clone(), before[3].clone()],
+                    "{owner}"
+                );
+                assert_eq!(state.index, 1);
             } else if owner {
                 result.unwrap();
                 assert_eq!(state.entries, ["one", "station"]);

@@ -23,6 +23,9 @@ export const POPULAR_TYPES: { id: PopularType; label: string }[] = [
   { id: "album", label: "Albums" }, { id: "ep", label: "EPs" }, { id: "single", label: "Singles" }, { id: "all", label: "All" },
 ];
 
+/** No period reaches past this year, neither in the fields nor in what is asked for. */
+export const thisYear = () => new Date().getFullYear();
+
 export function defaultPopularFilters(countryCode = ""): PopularFilters {
   return { fromYear: 2020, toYear: 2029, countryCode, genre: "", type: "album", compilations: false };
 }
@@ -34,7 +37,7 @@ export function periodYears(id: string): Pick<PopularFilters, "fromYear" | "toYe
 
 export function periodId({ fromYear, toYear }: PopularFilters): string {
   if (fromYear === FIRST_YEAR && toYear === 1949) return "earlier";
-  return toYear === fromYear + 9 && (POPULAR_DECADES as readonly number[]).includes(fromYear) ? String(fromYear) : "";
+  return (toYear === fromYear + 9 || toYear === thisYear() && fromYear + 9 > toYear) && (POPULAR_DECADES as readonly number[]).includes(fromYear) ? String(fromYear) : "";
 }
 
 export function periodLabel(filters: PopularFilters): string {
@@ -48,7 +51,7 @@ export const popularKey = (filters: PopularFilters) => JSON.stringify(filters);
 
 export function popularArgs(filters: PopularFilters, offset: number): Record<string, unknown> {
   return {
-    fromYear: filters.fromYear, toYear: filters.toYear, type: filters.type, includeCompilations: filters.compilations,
+    fromYear: filters.fromYear, toYear: Math.min(filters.toYear, thisYear()), type: filters.type, includeCompilations: filters.compilations,
     ...(filters.countryCode ? { countryCode: filters.countryCode } : {}), ...(filters.genre ? { genre: filters.genre } : {}),
     offset, limit: POPULAR_PAGE,
   };

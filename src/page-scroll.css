@@ -81,7 +81,6 @@ html.page-scroll .app-shell.phone > main:has(.remote-channel-videos) > header { 
 html.page-scroll .app-shell.phone > main :is(.sticky-bar, .sticky-toolbar) { top: var(--sai-top); }
 /* The filter row of an artist, album or playlist: as specific as its own `top` in phone-layout.css, and more. */
 html.page-scroll .app-shell.phone.phone > main [data-hero-row][data-hero-row] { top: var(--sai-top); }
-html.page-scroll .app-shell.phone > main .search-content .results-text-filter.sticky-toolbar { top: calc(var(--sai-top) + var(--search-form-height, 0px)); }
 
 html.page-scroll .app-shell.phone > main :is(.list-header:not(.compact, .docked), .phone-letter-head) { top: var(--sai-top); }
 /* Bars that stick to the bottom of a list stop above the fixed mini player and tab bar. */
