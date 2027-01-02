@@ -455,6 +455,19 @@ pub struct RunningDaemon {
 }
 
 impl RunningDaemon {
+    /// For a host that takes over what the window did: answers whether the window has left
+    /// and "keep playing when it is closed" is on. `None` on a player no window can use.
+    pub fn window_left_playing(&self) -> Option<impl Fn() -> bool + Send + 'static> {
+        let window = self.window.clone()?;
+        Some(move || {
+            player_holds_controls(
+                window.has_window(),
+                window.gone_for().is_some(),
+                window.keeps_playing(),
+            )
+        })
+    }
+
     /// Stop accepting calls, give streams [`SHUTDOWN_GRACE`], remove the
     /// discovery files this process wrote. `false`: a backup or restore did not end within
     /// [`BACKUP_GRACE`]; end the process now, which releases the profile.
@@ -2001,6 +2014,20 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
         workers,
         _lock: lock,
     })
+}
+
+/// Where a window holds the media controls, the player holds them only after the last one left
+/// with music meant to go on: never both, and not while a first window is still starting.
+fn player_holds_controls(has_window: bool, one_left: bool, keep_playing: bool) -> bool {
+    !has_window && one_left && keep_playing
+}
+
+#[test]
+fn the_player_holds_the_media_controls_only_after_the_window_left_playing() {
+    assert!(player_holds_controls(false, true, true));
+    assert!(!player_holds_controls(true, false, true));
+    assert!(!player_holds_controls(false, false, true));
+    assert!(!player_holds_controls(false, true, false));
 }
 
 #[test]
