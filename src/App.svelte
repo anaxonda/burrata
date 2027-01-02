@@ -8445,9 +8445,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   async function favorite(track: Track) {
     const key = favoriteKey(track);
-    const observed = key !== track.id;
     // Unliking on the Liked Songs page takes a song off a list: it goes the way that Undo can put back.
     if (key === track.id && collectionId === playlistPreferences.favoritesPlaylistId && isFavorite(track) && !isGuestCollection(collectionId) && await removeAllCopies([track.id])) { await refreshFavorites(); return; }
+    const observed = key !== track.id;
     let saved = isFavorite(track);
     const alreadySaving = pendingFavorites.has(key);
     pendingFavorites = new Map(pendingFavorites).set(key, !saved);
@@ -12307,8 +12307,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       else await call("restore_collection", args);
       playlistUndo = null;
       await refreshCollections();
-      if (collectionId === id && view === "collections") requestLocalPrefixRefresh(undefined, true);
       if (id === playlistPreferences.favoritesPlaylistId) await refreshFavorites();
+      if (collectionId === id && view === "collections") requestLocalPrefixRefresh(undefined, true);
       setNotice("Removed songs restored.");
     });
   }
@@ -12340,8 +12340,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       } finally {
         collections = await call<Collection[]>("list_collections");
         if (view === "collections" && collectionId === id) requestLocalPrefixRefresh(undefined, true);
-      }
         if (id === playlistPreferences.favoritesPlaylistId) await refreshFavorites();
+      }
       setNotice("Restored to the playlist.");
     });
   }
@@ -12380,7 +12380,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       } while (found.length < total);
       return found;
     });
-  }
     const wanted = new Set(trackIds);
     const rows = occurrenceRows(all ?? [], true, true).filter(row => wanted.has(row.track.id)).sort((a, b) => (b.ordinal ?? 0) - (a.ordinal ?? 0));
     if (!rows.length) return false;
@@ -12389,6 +12388,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     checked = checked.filter(id => !wanted.has(id));
     if (selected && wanted.has(selected.id)) selected = null;
     return true;
+  }
   async function redownloadLegacyChapters() {
     if (!legacyChapterPlaylist || !collectionId) return;
     const target = collectionId;
