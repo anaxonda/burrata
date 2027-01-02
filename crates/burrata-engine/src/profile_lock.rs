@@ -3,10 +3,11 @@
 //! Every program that opens a profile's databases holds this for its lifetime.
 //! It is two OS file locks, because older versions know only one of them each:
 //! the app's [`APP_LOCK_FILE`] and the daemon's [`SERVER_LOCK_FILE`].
+use burrata_core::safe_file;
 use burrata_store::inspect::{self, IDENTITY_KEY};
 use burrata_store::storage::Store;
 use std::{
-    fs::{self, File, OpenOptions, TryLockError},
+    fs::{self, File, TryLockError},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -164,12 +165,7 @@ pub fn acquire_within(
         }
     }
     let open = |name: &str| {
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(dir.join(name))
+        safe_file::open_lock(&dir.join(name))
             .map_err(|error| LockError::Io(format!("cannot open the lock file {name}: {error}")))
     };
     let (app, server) = (open(APP_LOCK_FILE)?, open(SERVER_LOCK_FILE)?);
@@ -194,9 +190,9 @@ pub fn acquire_within(
     for name in ["automation.json", "automation-read.json"] {
         let _ = fs::remove_file(dir.join(name));
     }
-    let _ = fs::write(
-        dir.join(OWNER_FILE),
-        format!("{{\"owner\":\"{}\"}}", owner.name()),
+    let _ = safe_file::replace(
+        &dir.join(OWNER_FILE),
+        format!("{{\"owner\":\"{}\"}}", owner.name()).as_bytes(),
     );
     let lock = Arc::new(ProfileLock {
         dir,
@@ -314,6 +310,21 @@ pub fn default_desktop_dir() -> Option<PathBuf> {
 /// never upgrade the desktop library's database under an older app. This only reads, so a
 /// refused start changes nothing. `claimed`: the caller says it is a server's library.
 pub fn examine(dir: &Path, own: &str, claimed: bool) -> Result<Library, String> {
+    examine_as(dir, own, claimed, Duties::default())
+}
+
+/// What the server asking may do for the app on the app's library. Nothing by default.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Duties {
+    /// It uses the app's keyring, so it can carry out a staged reset or restore completely.
+    pub finishes: bool,
+    /// It is the player the app started for its own window: it upgrades the library as the
+    /// app does, and the window moves an old play queue over.
+    pub own_window: bool,
+}
+
+/// [`examine`] for a server with [`Duties`] on the app's library.
+pub fn examine_as(dir: &Path, own: &str, claimed: bool, duties: Duties) -> Result<Library, String> {
     if !dir.try_exists().map_err(|error| error.to_string())? {
         return Ok(Library::Server);
     }
@@ -339,8 +350,9 @@ pub fn examine(dir: &Path, own: &str, claimed: bool) -> Result<Library, String> 
     let server = !default
         && match owner {
             Some(owner) => owner == "server",
-            // A database that says nothing is anybody's: someone has to claim it.
-            None => claimed || (facts.is_none() && moved.is_empty()),
+            // A database that says nothing is anybody's: someone has to claim it. The app's
+            // own player takes it as the app's.
+            None => !duties.own_window && (claimed || (facts.is_none() && moved.is_empty())),
         };
     if server {
         return Ok(Library::Server);
@@ -350,7 +362,9 @@ pub fn examine(dir: &Path, own: &str, claimed: bool) -> Result<Library, String> 
             "{what}: open the Burrata app {own} or newer once, close it, then try again"
         ))
     };
-    if owner != Some("app") {
+    // Every app before 0.1.69 left its own directory unmarked.
+    let unmarked = owner.is_none() && duties.own_window;
+    if owner != Some("app") && !unmarked {
         return refused(
             "this is the Burrata app's library, or it cannot be told whose it is (start a server's own library once with --server-library)",
         );
@@ -358,23 +372,39 @@ pub fn examine(dir: &Path, own: &str, claimed: bool) -> Result<Library, String> 
     let app = identity
         .as_ref()
         .and_then(|identity| identity.get("version"))
-        .and_then(serde_json::Value::as_str)
-        .and_then(release);
+        .and_then(serde_json::Value::as_str);
+    // Asked again under the lock: only a program that can finish it all opens a library with
+    // something begun.
+    let resetting = crate::factory_reset::pending(dir)?;
+    let restoring = crate::backup_manager::pending_restore_exists(dir)?;
+    if resetting && !duties.finishes {
+        return refused("a factory reset is waiting in the Burrata app's library");
+    }
+    // A staged or half-applied restore swaps in other databases.
+    if restoring && !duties.finishes {
+        return refused("a backup restore is waiting in the Burrata app's library");
+    }
+    // As the app itself: any version opens a library whose schema it knows.
+    if duties.own_window {
+        let newer = facts.as_ref().is_some_and(|facts| {
+            facts.schema > burrata_store::reader_versions::latest_library_schema()
+        });
+        if newer {
+            return Err("A newer Burrata has used this library. Update Burrata to open it.".into());
+        }
+        return Ok(Library::Desktop);
+    }
+    let app = app.and_then(release);
     let current = facts.as_ref().is_some_and(|facts| {
         facts.schema >= burrata_store::reader_versions::latest_library_schema()
     });
-    if !current || !matches!((app, release(own)), (Some(app), Some(own)) if app >= own) {
+    let version_fits = matches!((app, release(own)), (Some(app), Some(own)) if app >= own);
+    // While something is unfinished the database in place may be missing or half there.
+    let unfinished = resetting || restoring;
+    if !version_fits || !(current || unfinished) {
         return refused("this is the Burrata app's library");
     }
-    // Asked again under the lock: only the app finishes what it has begun.
-    if crate::factory_reset::pending(dir)? {
-        return refused("a factory reset is waiting in the Burrata app's library");
-    }
-    // A staged or half-applied restore swaps in other databases: only the app does that here.
-    if crate::backup_manager::pending_restore_exists(dir)? {
-        return refused("a backup restore is waiting in the Burrata app's library");
-    }
-    if !crate::native_session_migration::has_native_session(&database)? {
+    if !unfinished && !crate::native_session_migration::has_native_session(&database)? {
         return refused("the Burrata app has not finished moving its play queue");
     }
     Ok(Library::Desktop)
@@ -482,7 +512,7 @@ mod tests {
             (SERVER_LOCK_FILE, Some(Owner::Server)),
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let old = OpenOptions::new()
+            let old = fs::OpenOptions::new()
                 .create(true)
                 .truncate(false)
                 .write(true)
@@ -554,6 +584,29 @@ mod tests {
                     .map_err(|error| error.to_string())
             })
             .unwrap();
+    }
+
+    #[test]
+    fn the_windows_player_opens_what_the_app_would() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(dir.path());
+        // A newer app with the same schema: today's app opens it too.
+        record_app(&store, "0.9.0").unwrap();
+        drop(store);
+        let window = Duties {
+            finishes: true,
+            own_window: true,
+        };
+        assert_eq!(
+            examine_as(dir.path(), "0.1.69", false, window),
+            Ok(Library::Desktop)
+        );
+        rusqlite::Connection::open(dir.path().join(LIBRARY_FILE))
+            .unwrap()
+            .pragma_update(None, "user_version", 1_000_000)
+            .unwrap();
+        let refused = examine_as(dir.path(), "0.1.69", false, window).unwrap_err();
+        assert!(refused.contains("Update Burrata"), "{refused}");
     }
 
     #[test]

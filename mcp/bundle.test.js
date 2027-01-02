@@ -24,7 +24,7 @@ function linkedTransports() {
 test('packaged MCP CJS bridge registers and calls a tool through the SDK', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'burrata-mcp-bundle-'));
   const discoveryPath = join(directory, 'automation.json');
-  const token = 'b'.repeat(48);
+  const token = 'b'.repeat(64);
   const previousFetch = globalThis.fetch;
   let client;
   let server;
@@ -38,7 +38,7 @@ test('packaged MCP CJS bridge registers and calls a tool through the SDK', async
     const { createServer } = createRequire(import.meta.url)(bundlePath);
     assert.equal(typeof createServer, 'function');
 
-    await writeFile(discoveryPath, JSON.stringify({ url: 'http://127.0.0.1:43210/automation', token }));
+    await writeFile(discoveryPath, JSON.stringify({ url: 'http://127.0.0.1:43210/automation', token, pid: 1, identity: 'app' }), { mode: 0o600 });
     const tools = [{
       name: 'bundle_probe',
       description: 'Probe the bundled Burrata MCP bridge.',

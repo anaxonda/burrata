@@ -3,13 +3,9 @@
 //! MCP, daemon admin) read `token`, the owner's window reads `windowToken`. Neither is accepted on
 //! the other's routes. Threat model: `docs/specs/player-split-functions.md`.
 use axum::http::{header, HeaderMap};
-use ring::{
-    hmac,
-    rand::{SecureRandom, SystemRandom},
-};
+use ring::rand::{SecureRandom, SystemRandom};
 use std::{fs::File, io, path::Path};
 
-const PROOF_LABEL: &[u8] = b"burrata-window-v1";
 /// 256 bits, written as hex.
 const VALUE_LENGTH: usize = 64;
 
@@ -48,16 +44,6 @@ impl LocalCredential {
             && presented.is_some_and(|presented| {
                 crate::auth::constant_time_eq(presented.as_bytes(), self.0.as_bytes())
             })
-    }
-
-    /// What the player answers to `nonce`, so a program can check who listens before it sends
-    /// the value: after a crash the port in a left-over file may belong to somebody else.
-    pub fn proof(&self, nonce: &str) -> String {
-        let key = hmac::Key::new(hmac::HMAC_SHA256, self.0.as_bytes());
-        let mut signer = hmac::Context::with_key(&key);
-        signer.update(PROOF_LABEL);
-        signer.update(nonce.as_bytes());
-        hex(signer.sign().as_ref())
     }
 }
 
@@ -174,7 +160,8 @@ mod windows {
     }
 
     pub(super) fn create(path: &Path) -> Result<File> {
-        let sddl = format!("D:P(A;;FA;;;{})", user_sid()?);
+        let sid = user_sid()?;
+        let sddl = format!("O:{sid}D:P(A;;FA;;;{sid})");
         let sddl = wide(std::ffi::OsStr::new(&sddl));
         let path = wide(path.as_os_str());
         // SAFETY: both strings end in NUL and outlive the calls; the descriptor is freed once and
@@ -333,8 +320,6 @@ mod tests {
         let two = LocalCredential::generate().unwrap();
         assert_eq!(one.expose().len(), 64);
         assert_ne!(one.expose(), two.expose());
-        assert_ne!(one.proof("nonce"), two.proof("nonce"));
-        assert_ne!(one.proof("nonce"), one.proof("nonce2"));
         let bearer = format!("Bearer {}", one.expose());
         assert!(one.accepts(&headers(&[("authorization", &bearer)])));
         assert!(!two.accepts(&headers(&[("authorization", &bearer)])));

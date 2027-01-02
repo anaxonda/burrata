@@ -72,16 +72,16 @@ fn backend(data_dir: &Path) -> Result<Backend, String> {
                     .into(),
             );
         }
-        let discovery = std::fs::read(data_dir.join(FULL_FILE))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-        match discovery {
-            Some(file) => break file,
-            None if attempts < 100 => {
+        match burrata_core::safe_file::read_record(&data_dir.join(FULL_FILE)) {
+            Ok(file) => break file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if attempts >= 100 {
+                    return Err("the daemon is running but its discovery file is missing".into());
+                }
                 attempts += 1;
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            None => return Err("the daemon is running but its discovery file is missing".into()),
+            Err(error) => return Err(error.to_string()),
         }
     };
     let url = file["url"].as_str().unwrap_or_default();

@@ -80,6 +80,16 @@ pub fn reset_profile_credentials(
     )
 }
 
+/// Delete one OS keyring entry kept outside [`CredentialStore`]; whether it is gone.
+#[cfg(not(target_os = "android"))]
+pub fn delete_os_entry(service: &str, user: &str) -> bool {
+    forbid_real_keyring_in_tests();
+    matches!(
+        Entry::new(service, user).and_then(|entry| entry.delete_credential()),
+        Ok(()) | Err(keyring::Error::NoEntry)
+    )
+}
+
 /// [`reset_profile_credentials`] for a host whose secrets are in its own store.
 pub fn reset_credentials_in(
     store: &Store,

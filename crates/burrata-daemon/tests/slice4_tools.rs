@@ -339,8 +339,10 @@ async fn create_inspect_and_restore_round_trip() {
     assert!(!h.daemon.restart.requested());
     assert!(h.store().get_track("local:later").unwrap().is_some());
 
+    // A token shown for one selection and given with another is spent: preview again.
+    let again = h.dry("restore_backup", selection.clone()).await.unwrap();
     let mut real = selection.clone();
-    real["confirmationToken"] = json!(token);
+    real["confirmationToken"] = again["planned"]["confirmationToken"].clone();
     let started = h.full("restore_backup", real).await.unwrap();
     assert_eq!(started["restartRequired"], true);
     let restore_job = started["jobId"].as_str().unwrap().to_owned();

@@ -367,7 +367,7 @@ describe("TrackList", () => {
     const target = render({ tracks: [{ ...tracks[0]!, artworkUrl: null }] });
     await tick();
     expect(target.querySelector(".artwork img")).toBeNull();
-    expect(target.querySelector(".artwork .placeholder")?.textContent).toBe("♫");
+    expect(target.querySelector(".artwork .placeholder")?.getAttribute("data-icon")).toBe("music");
   });
 
   it("reports 10k loaded rows with a virtual window and occurrence-specific visible controls", async () => {

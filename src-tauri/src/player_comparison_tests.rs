@@ -106,18 +106,26 @@ fn seed(daemon: &RunningDaemon, root: &Path) {
         std::fs::write(&path, b"made up").unwrap();
         store
             .save_track(&Track {
-                id: format!("local:{id}"),
-                provider: "local".into(),
-                provider_id: id.into(),
-                source_url: format!("https://example.test/{id}"),
-                artist: "Made Up Artist".into(),
-                title: title.into(),
-                duration_seconds: Some(4.0),
                 local_path: Some(path.to_string_lossy().into_owned()),
-                local_availability: "available".into(),
-                ..Default::default()
+                ..made_up(id, title)
             })
             .unwrap();
+    }
+}
+
+/// A local track as a caller sends it. Its details count as just fetched, so nothing is looked up.
+fn made_up(id: &str, title: &str) -> Track {
+    Track {
+        id: format!("local:{id}"),
+        provider: "local".into(),
+        provider_id: id.into(),
+        source_url: format!("https://example.test/{id}"),
+        artist: "Made Up Artist".into(),
+        title: title.into(),
+        duration_seconds: Some(4.0),
+        local_availability: "available".into(),
+        provenance: json!({"detailsFetchedAt": chrono::Utc::now().to_rfc3339()}),
+        ..Default::default()
     }
 }
 
@@ -233,19 +241,6 @@ async fn the_window_gets_the_answers_the_app_gets() {
     let (url, credential) = read_window(&player_root.join("data")).unwrap();
     let token = credential.expose().to_owned();
     let http = reqwest::Client::new();
-    // The window's first step: the player proves it holds the value before it is sent.
-    let nonce = "0123456789abcdef0123456789abcdef";
-    let answer: Value = http
-        .post(format!("{url}/v1/window/hello"))
-        .json(&json!({"nonce": nonce}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(answer["proof"], credential.proof(nonce));
-
     let mut app_events = events.subscribe(None, NameFilter::parse(None));
     let mut player_events = http
         .get(format!("{url}/v1/window/events"))
@@ -270,14 +265,14 @@ async fn the_window_gets_the_answers_the_app_gets() {
             "ui_list_tracks_page",
             json!({"view": "library", "limit": 50, "offset": 0}),
         ),
-        ("get_track_details", json!({"trackId": "local:one"})),
+        ("get_track_details", json!({"track": made_up("one", "One")})),
         ("list_favorite_track_ids", json!({})),
         ("list_radio_stations", json!({})),
         ("create_collection", json!({"name": "Made Up List"})),
         ("list_collections", json!({})),
         (
             "set_favorite",
-            json!({"trackId": "local:two", "value": true}),
+            json!({"track": made_up("two", "Two"), "value": true}),
         ),
         // Window-only tools, group A.
         ("list_jobs", json!({})),

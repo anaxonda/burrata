@@ -85,7 +85,7 @@ mod tests {
     #[test]
     fn bundled_catalog_loads_with_unique_names() {
         let registry = load().unwrap();
-        assert_eq!(registry.len(), 530);
+        assert_eq!(registry.len(), 573);
         assert!(std::ptr::eq(registry_ref(), registry_ref()));
     }
 
@@ -101,7 +101,7 @@ mod tests {
         }
         assert_eq!(counts["read"], 263);
         assert_eq!(counts["control"], 139);
-        assert_eq!(counts["manage"], 128);
+        assert_eq!(counts["manage"], 171);
     }
 
     #[test]

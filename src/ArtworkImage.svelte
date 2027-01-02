@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MenuIcon from "./MenuIcon.svelte";
   import { observeArtwork, type ArtworkLookup } from "./lib/visible-artwork";
   import type { ArtworkUpgradeCandidate } from "./lib/fullscreen-artwork";
   import { generatedCover, type GeneratedCoverInput } from "./lib/generated-cover";
@@ -111,7 +112,7 @@
   {#if source}<img src={source} alt="" loading="lazy" class:small-source={smallSourceSize !== null} class:contain-image={fit === "contain" || logo} class:fill-frame={fillFrame} class:logo-image={logo && logoLayout !== null} class:logo-tile={logoLayout?.tile} style={logo && logoLayout ? `width:${Math.round(logoLayout.scale * (label ? 78 : 100))}%;height:${Math.round(logoLayout.scale * (label ? 78 : 100))}%` : smallSourceSize ? `width:${smallSourceSize}px;height:${smallSourceSize}px` : undefined} onload={onImageLoad} onerror={onImageError} />
     {#if ambient}<img class="artwork-ambient" src={source} alt="" loading="lazy" decoding="async" />{/if}
   {:else if generatedUrl}<img class="generated-cover" src={generatedUrl} alt="" decoding="async" />{#if ambient}<img class="artwork-ambient" src={generatedUrl} alt="" decoding="async" />{/if}
-  {:else}<span class="placeholder">♫</span>{/if}
+  {:else}<span class="placeholder" data-icon="music"><MenuIcon name="music" size="1em" /></span>{/if}
 </span>
 
 <style>

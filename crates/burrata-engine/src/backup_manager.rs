@@ -5619,6 +5619,53 @@ mod tests {
         assert!(!Path::new(&pending.recovery_directory).exists());
     }
 
+    /// Every state a crash can leave: the two databases end both old or both new.
+    #[test]
+    fn a_restore_interrupted_at_any_step_ends_old_or_new_never_mixed() {
+        const LIVE: [&str; 2] = ["burrata.sqlite", "playback-history.sqlite"];
+        // While swapping, each live database is the old one, gone, or the new one.
+        let states = [None, Some("old"), Some("new")];
+        let mut cases = Vec::new();
+        for library in states {
+            for history in states {
+                cases.push(("swapping", [library, history], "old"));
+            }
+        }
+        // Before the swap the live pair is the old one, whatever was copied aside so far.
+        cases.push(("prepared", [Some("old"), Some("old")], "new"));
+        cases.push(("committed", [Some("new"), Some("new")], "new"));
+        cases.push(("rolled_back", [Some("old"), Some("old")], "old"));
+        for (phase, live, expected) in cases {
+            let data = tempfile::tempdir().unwrap();
+            let pending = write_pending(data.path(), Uuid::new_v4(), phase);
+            for (name, state) in LIVE.iter().zip(live) {
+                if let Some(value) = state {
+                    write_db(data.path(), name, value);
+                }
+                let stage = Path::new(&pending.stage_directory);
+                let recovery = Path::new(&pending.recovery_directory);
+                match phase {
+                    "swapping" => write_db(recovery, name, "old"),
+                    "prepared" => {
+                        write_db(stage, name, "new");
+                        // A copy cut short.
+                        fs::write(recovery.join(name), b"half").unwrap();
+                    }
+                    _ => {}
+                }
+            }
+            // Twice: a crash after this step and another start.
+            for _ in 0..2 {
+                apply_pending_restore(data.path()).unwrap();
+                for name in LIVE {
+                    assert_eq!(read_marker(data.path(), name), expected, "{phase} {live:?}");
+                }
+            }
+            finalize_pending_restore(data.path()).unwrap();
+            assert!(!data.path().join(PENDING_RESTORE_FILE).exists());
+        }
+    }
+
     #[test]
     fn swapping_rollback_removes_foreign_wal_when_recovery_had_no_wal() {
         let data = tempfile::tempdir().unwrap();

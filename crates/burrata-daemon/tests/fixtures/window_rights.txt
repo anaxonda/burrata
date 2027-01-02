@@ -13,6 +13,9 @@
 #   guest
 #   party-guest
 x...xxxxxxx.. accept_enrichment_suggestion
+............. ack_backup_frontend_preferences
+............. ack_backup_playback_restore
+............. ack_factory_reset
 x...xxxxxxx.. add_custom_radio_station
 x.....xxxxx.. add_directory_root
 x.....xxxxx.. add_managed_slskd_share
@@ -23,6 +26,7 @@ xxxxxxxxxxxx. analysis_status
 x.....xxxxx.. analyze_library
 x...xxxxxxx.. append_playlist_entries
 x.....xxxxx.. apply_autotag_review
+............. apply_backup_settings
 x.....xxxxx.. apply_collection_import
 ............. apply_local_audio_import
 x.....xxxxx.. apply_playlist_sync_preview
@@ -124,6 +128,7 @@ x...xxxxxxx.. enrich_youtube_track
 xxxxxxxxxxx.. estimate_backup
 x...xxxxxxx.. explain_lyrics_word
 xxxxxxxxxxx.. explain_playback_failure
+............. export_backup_settings
 x.....xxxxx.. export_lyrics
 x.....xxxxx.. export_mixxx_playlist
 x.....xxxxx.. export_mp3
@@ -154,7 +159,9 @@ xxxxxxxxxxx.. get_automation_audit
 ............. get_automation_status
 xxxxxxxxxxx.. get_autotag_settings
 xxxxxxxxxxx.. get_autotag_status
+............. get_backup_frontend_preferences
 xxxxxxxxxxx.. get_backup_job
+............. get_backup_playback_restore
 xxxxxxxxxxx.. get_backup_schedule
 xxxxxxxxxxx.. get_beat_correction
 xxxxxxxxxxx.. get_cached_stream_analysis
@@ -174,6 +181,7 @@ xxxxxxxxxxx.. get_directory_scan
 xxxxxxxxxxx.. get_directory_sort_availability
 xxxxxxxxxxxx. get_discogs_master_versions
 xxxxxxxxxxx.. get_download_operation
+............. get_factory_reset_status
 xxxxxxxxxxx.. get_folder_index_status
 x.....xxxxx.. get_guest_access
 xxxxxxxxxxx.. get_history_mirror_options
@@ -227,6 +235,7 @@ xxxxxxxxxxxx. get_remote_artist
 xxxxxxxxxxxx. get_remote_playlist
 xxxxxxxxxxx.. get_remote_playlist_import_job
 xxxxxxxxxxxx. get_remote_track
+............. get_restore_work_policy
 xxxxxxxxxxxx. get_selected_analysis
 xxxxxxxxxxx.. get_server_link_status
 xxxxxxxxxxx.. get_server_visibility
@@ -260,6 +269,7 @@ x.....xxxxx.. import_saf_library_folder
 x...xxxxxxx.. index_folder
 xxxxxxxxxxxx. inspect_audio_source
 xxxxxxxxxxx.. inspect_backup
+............. inspect_backup_settings
 xxxxxxxxxxx.. inspect_native_output
 ............. inspect_playback_layout
 ............. inspect_search_cards
@@ -334,6 +344,7 @@ xxxxxxxxxxx.. match_artist_playback_sources
 x.....xxxxx.. measure_album_loudness
 x.....xxxxx.. measure_output_delay
 x...xxxxxxx.. merge_recordings
+............. migrate_native_playback
 x...xxxxxxx.. migrate_radio_songs
 x...xxxxxxx.. move_playlist_entry
 ............. navigate_ui
@@ -379,6 +390,7 @@ xxxxxxxxxxx.. preview_organize_downloads
 xxxxxxxxxxx.. preview_portable_playlist_export
 x...xxxxxxx.. preview_portable_playlist_import
 xxxxxxxxxxx.. preview_relocate_assets
+............. preview_restored_playlist_sync
 xxxxxxxxxxx.. preview_unsorted_library_entries
 x...xxxxxxx.. preview_verification_playlist_intent
 xxxxxxxxxxxx. public_spotify_duration_repair_running
@@ -446,6 +458,7 @@ x...xxxxxxx.. restore_queue
 x...xxxxxxx.. restore_queue_snapshot
 x...xxxxxxx.. resume_playback
 x.....xxxxx.. resume_playlist_mirror
+............. resume_reviewed_restored_playlist_sync
 x.....xxxxx.. retry_autotag
 x.....xxxxx.. retry_download
 x.....xxxxx.. retry_download_import
@@ -454,6 +467,7 @@ x...xxxxxxx.. retry_import_failures
 ............. return_youtube_login_to_music
 x.....xxxxx.. review_autotag_candidate
 x.....xxxxx.. review_recognition
+............. review_restored_automatic_work
 x.....xxxxx.. revoke_paired_device
 x.....xxxxx.. rollback_youtube_support
 x.....xxxxx.. save_autotag_settings
@@ -465,6 +479,7 @@ x.....xxxxx.. save_library_connectors
 x...xxxxxxx.. save_library_tracks
 x.....xxxxx.. save_managed_slskd_download_settings
 x.....xxxxx.. save_playlist_hierarchy
+............. save_settings
 x...xxxxxxx.. save_sidebar_layout
 xxxxxxxxxxx.. scan_local_playlists
 xxxxxxxxxxx.. scan_saf_library_folder
@@ -550,6 +565,7 @@ x.....xxxxx.. start_stream_media_analysis
 x.....xxxxx.. start_waveform_analysis
 x.....xxxxx.. stop_device_sync
 x...xxxxxxx.. stop_managed_provider_session
+............. submit_backup_checkpoint
 x.....xxxxx.. sync_playlists
 xxxxxxxxxxx.. test_connections
 x...xxxxxxx.. translate_lyrics

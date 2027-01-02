@@ -53,7 +53,7 @@ At each start the player draws two values of 32 random bytes, valid for that pro
 | Network clients, paired devices, guests, party guests | The network listeners have no window routes and do not know either value |
 | Read-only and paired-device tokens on this computer | Not accepted on the window routes; their rights are unchanged (`tests/fixtures/window_rights.txt`) |
 | Another user of the same computer | File permissions; 256 random bits; constant-time comparison |
-| A program that takes over the port after a crash | The window asks for a proof (`/v1/window/hello`, HMAC of a fresh number) before sending its value; both values die with the restart |
+| A program that takes over the port after a crash | Both values die with the restart, so a left-over file gives away nothing; an older lasting token is never sent |
 | The web view, URLs, storage, logs, backups | Only the window's native side holds its value; it is never in a URL, argument, environment or error text; backups take named databases and files |
 | Replayed answers | The window routes have their own idempotency cache |
 

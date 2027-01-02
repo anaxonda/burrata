@@ -57,7 +57,9 @@ fn may_quit(headers: &HeaderMap, full_token: &str) -> bool {
             .get(header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.strip_prefix("Bearer "))
-            .is_some_and(|token| token == full_token)
+            .is_some_and(|token| {
+                burrata_service::auth::constant_time_eq(token.as_bytes(), full_token.as_bytes())
+            })
 }
 
 fn loopback_host(host: &str) -> bool {

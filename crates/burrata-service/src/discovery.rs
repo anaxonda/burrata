@@ -37,8 +37,7 @@ const WINDOW_FIELD: &str = "windowToken";
 
 /// Where the window's routes are and its own value, for the window's native side only.
 pub fn read_window(data_dir: &Path) -> Option<(String, LocalCredential)> {
-    let bytes = std::fs::read(data_dir.join(FULL_FILE)).ok()?;
-    let file: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let file = burrata_core::safe_file::read_record(&data_dir.join(FULL_FILE)).ok()?;
     let url = file["url"]
         .as_str()?
         .strip_suffix("/automation")?
@@ -90,25 +89,13 @@ pub fn write_file_for(
     let target = data_dir.join(name);
     let temp = data_dir.join(format!("automation.{}.tmp", Uuid::new_v4()));
     let result = (|| {
-        #[cfg(unix)]
-        {
-            use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut file = std::fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(&temp)?;
-            file.write_all(&payload)?;
-            file.sync_all()?;
-        }
-        #[cfg(not(unix))]
-        {
-            use std::io::Write;
-            let mut file = crate::local_credential::create_private_file(&temp)?;
-            file.write_all(&payload)?;
-            file.sync_all()?;
-        }
+        use std::io::Write;
+        let mut file = crate::local_credential::create_private_file(&temp)?;
+        // A folder that cannot keep a file private gets no credential at all.
+        burrata_core::safe_file::check_private(&file, &data_dir.join(name))?;
+        file.write_all(&payload)?;
+        file.sync_all()?;
+        drop(file);
         std::fs::rename(&temp, target)
     })();
     if result.is_err() {

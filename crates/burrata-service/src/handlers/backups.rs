@@ -12,7 +12,6 @@ use burrata_engine::backup_manager::{
     BackupInterval, BackupSchedule, RestorePreviewOptions, RestoreRequest,
 };
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{path::PathBuf, sync::Arc};
 
 pub(super) const NAMES: &[&str] = &[
@@ -116,7 +115,7 @@ fn parse<T: serde::de::DeserializeOwned>(a: &Value, keys: &[&str]) -> Result<T, 
 
 /// Binds a real restore to its dry run: the same preview, mode, components
 /// and destinations.
-fn confirmation_token(a: &Value) -> String {
+fn restore_binding(a: &Value) -> String {
     let mut ids: Vec<String> = a
         .get("componentIds")
         .and_then(Value::as_array)
@@ -133,8 +132,7 @@ fn confirmation_token(a: &Value) -> String {
         "componentIds": ids,
         "pathMappings": a.get("pathMappings"),
     });
-    let digest = Sha256::digest(crate::dispatch::canonical(&binding).as_bytes());
-    digest.iter().take(10).map(|b| format!("{b:02x}")).collect()
+    crate::dispatch::canonical(&binding)
 }
 
 /// Lifts the fields of `a[key]` to the top level, keeping the other keys
@@ -317,7 +315,7 @@ pub(super) fn call<'a>(
                 let preview_id = str_arg(&a, "previewId", 300)?;
                 let _ = string_array(&a, "componentIds", 20_100)?;
                 let request: RestoreRequest = parse(&a, &["mode", "componentIds", "pathMappings"])?;
-                let token = confirmation_token(&a);
+                let binding = restore_binding(&a);
                 if dry_run_requested(&a)? {
                     let options: RestorePreviewOptions =
                         parse(&a, &["mode", "componentIds", "pathMappings"])?;
@@ -329,18 +327,13 @@ pub(super) fn call<'a>(
                         "restore_backup",
                         json!({
                             "summary": sanitized(ctx, &summary)?,
-                            "confirmationToken": token,
+                            "confirmationToken": super::destructive::issue_for("restore_backup", &binding),
                             "restartRequired": true,
                             "warning": "Restoring stages the selected data and restarts the process to apply it",
                         }),
                     ));
                 }
-                if a.get("confirmationToken").and_then(Value::as_str) != Some(token.as_str()) {
-                    return Err(CommandError::new(
-                        ErrorCode::ConfirmationRequired,
-                        "Run restore_backup with dryRun first and repeat it with the confirmationToken it returns",
-                    ));
-                }
+                super::destructive::consume_for("restore_backup", &binding, &a)?;
                 let _guard = ctx.mutations.lock().await;
                 let host: Arc<dyn burrata_engine::backup_manager::RestoreHost> =
                     backups.host.clone();
