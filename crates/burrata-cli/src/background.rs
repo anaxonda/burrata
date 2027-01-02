@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 /// Nothing playing, downloading or asking for this long: the daemon quits.
 const QUIT_WHEN_IDLE_SECONDS: &str = "1800";
 const START_TIMEOUT: Duration = Duration::from_secs(60);
-const STOP_TIMEOUT: Duration = Duration::from_secs(30);
+/// Longer than the player's own shutdown deadline.
+const STOP_TIMEOUT: Duration = Duration::from_secs(90);
 const CHECK_INTERVAL: Duration = Duration::from_millis(100);
 const LOG_SUFFIX: &str = "-background-player.log";
 const LOG_LIMIT: u64 = 1024 * 1024;

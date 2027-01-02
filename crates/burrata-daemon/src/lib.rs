@@ -365,6 +365,23 @@ impl FileConfig {
 /// How long a stopping daemon waits for a backup or restore.
 const BACKUP_GRACE: Duration = Duration::from_secs(60);
 
+/// One deadline for the whole shutdown: a backup's grace and a little for the rest.
+const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(BACKUP_GRACE.as_secs() + 15);
+
+/// `work`, or `None` once the deadline passed. Work left running may still write, so the
+/// profile's lock is then kept until the process ends.
+async fn within<T>(
+    deadline: Duration,
+    lock: Arc<ProfileLock>,
+    work: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    let done = tokio::time::timeout(deadline, work).await;
+    if done.is_err() {
+        std::mem::forget(lock);
+    }
+    done.ok()
+}
+
 pub struct RunningDaemon {
     youtube_support: burrata_providers::youtube_support::YouTubeSupportManager,
     /// The loopback HTTP listener (discovery files, the local CLI).
@@ -410,6 +427,41 @@ impl RunningDaemon {
     /// discovery files this process wrote. `false`: a backup or restore did not end within
     /// [`BACKUP_GRACE`]; end the process now, which releases the profile.
     pub async fn shutdown(self) -> bool {
+        let data_dir = self.data_dir.clone();
+        let tokens = [
+            (
+                burrata_service::discovery::FULL_FILE,
+                self.tokens.full.clone(),
+            ),
+            (
+                burrata_service::discovery::READ_FILE,
+                self.tokens.read_only.clone(),
+            ),
+        ];
+        let lock = self._lock.clone();
+        let stage = Arc::new(std::sync::Mutex::new("open requests"));
+        match within(SHUTDOWN_DEADLINE, lock, self.stop(stage.clone())).await {
+            Some(drained) => drained,
+            None => {
+                eprintln!(
+                    "burrata-daemon: {} have not ended after {} s; stopping anyway",
+                    stage.lock().map(|stage| *stage).unwrap_or("some tasks"),
+                    SHUTDOWN_DEADLINE.as_secs()
+                );
+                for (name, token) in &tokens {
+                    burrata_service::discovery::remove_own(&data_dir, name, token);
+                }
+                false
+            }
+        }
+    }
+
+    async fn stop(self, stage: Arc<std::sync::Mutex<&'static str>>) -> bool {
+        let now = |next: &'static str| {
+            if let Ok(mut stage) = stage.lock() {
+                *stage = next;
+            }
+        };
         self.service.stream.close();
         self.service.writers.send_replace(true);
         let _ = self.shutdown.send(true);
@@ -434,6 +486,7 @@ impl RunningDaemon {
         if let Some(plain) = self.plain_server {
             let _ = plain.await;
         }
+        now("background tasks");
         self.sync_task.abort();
         self.resume_task.abort();
         let _ = self.resume_task.await;
@@ -448,8 +501,10 @@ impl RunningDaemon {
         // Stop the download workers (and wait for them) before the data-dir
         // lock is released, so a successor never races a ghost worker that
         // still moves staged files or rewrites job rows.
+        now("downloads and analyses");
         self.service.ctx.shutdown_workers().await;
         self.service.writers.closed().await;
+        now("a backup or restore");
         let mut drained = true;
         if let Some(backups) = &self.service.ctx.backups {
             drained = backups.manager.shutdown(BACKUP_GRACE).await;
@@ -460,6 +515,7 @@ impl RunningDaemon {
                 );
             }
         }
+        now("the play queue's last save");
         // Persist the queue and position (writes are otherwise coalesced).
         if let Some(playback) = &self.service.ctx.playback {
             let playback = playback.clone();
@@ -1768,4 +1824,24 @@ fn daemon_defaults_to_loopback_without_guest_sharing() {
     assert!(config.guest_http.is_none());
     assert!(!config.allow_ordinary_lan_guests);
     assert!(!config.allow_network);
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_shutdown_past_its_deadline_keeps_the_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = profile_lock::acquire(dir.path(), profile_lock::Owner::Server).unwrap();
+        let held = lock.clone();
+        let stuck = async move {
+            let _held = held;
+            std::future::pending::<()>().await
+        };
+        assert!(within(Duration::from_millis(20), lock, stuck)
+            .await
+            .is_none());
+        assert!(profile_lock::acquire(dir.path(), profile_lock::Owner::App).is_err());
+    }
 }
