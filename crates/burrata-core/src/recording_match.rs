@@ -6788,30 +6788,17 @@ fn assess_prepared_inner(
     }
     // Another recording of a classical work by the same performer, studio or
     // live, is "another performance": played only when the user allows those,
-    // otherwise left for the user to choose. The requested release wins.
-    let mut other_performance = false;
+    // otherwise left as another version (see `other_version`). The requested
+    // release wins.
     if facts.release_unconfirmed
         && !exact_recording_bound
         && isrc != Comparison::Agree
         && !hard_conflict
         && title == Comparison::Agree
     {
-        other_performance = level == MatchLevel::Flexible
-            && stage == MatchStage::Resolved
-            && options.allow_other_performances
-            && artists == Comparison::Agree
-            && guests != Comparison::Conflict
-            && version != Comparison::Conflict
-            && (flexible_runtime_eligible
-                || options.allow_different_lengths && configured_length_alternative);
-        if other_performance {
-            relationship = MatchRelationship::Alternative;
-            action = MatchAction::Accept;
-        } else {
-            relationship = MatchRelationship::Unresolved;
-            if action == MatchAction::Accept {
-                action = MatchAction::Inspect;
-            }
+        relationship = MatchRelationship::Unresolved;
+        if action == MatchAction::Accept {
+            action = MatchAction::Inspect;
         }
         reasons.push(MatchReason::ReleaseUnconfirmed);
     }
@@ -6827,8 +6814,6 @@ fn assess_prepared_inner(
         || unknown_version_substitute && !unknown_release_substitute
     {
         None
-    } else if other_performance {
-        Some(AlternativeKind::Performance)
     } else if artists == Comparison::Conflict
         || guests == Comparison::Conflict
         || actual_kind == "cover"

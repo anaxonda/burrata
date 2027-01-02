@@ -855,6 +855,8 @@ pub struct Settings {
     pub flexible_matching: crate::recording_match::FlexibleMatchingOptions,
     #[serde(default)]
     pub flexible_matching_notice_pending: bool,
+    #[serde(default)]
+    pub if_exact_recording_not_found: crate::match_policy::IfExactNotFound,
     /// Ask the connected AI service when the matching rules find no source. Off by default and
     /// kept on this device: neither synced nor backed up, because it sends data to that service.
     #[serde(default)]
@@ -1111,6 +1113,10 @@ impl Settings {
         if legacy_flexible {
             settings.flexible_matching_notice_pending = true;
         }
+        // "Other performances by the same artist" is now
+        // `if_exact_recording_not_found`, which plays one by default and only
+        // after the exact search.
+        settings.flexible_matching.allow_other_performances = false;
         // Migrate the legacy `"artistAlbum"` selection into `"lidarrJellyfin"`
         // (see the reader table in backup_state). Pre-0.1.66 rows that
         // omitted `downloadLayout` altogether continue defaulting to `Flat`.
@@ -1347,6 +1353,7 @@ impl Default for Settings {
             matching_level: new_profile_matching_level(),
             flexible_matching: Default::default(),
             flexible_matching_notice_pending: false,
+            if_exact_recording_not_found: Default::default(),
             ai_matching: AiMatchingSettings::default(),
             crossfade_enabled: false,
             soft_next_enabled: false,
@@ -2068,4 +2075,32 @@ pub struct Dependency {
     pub available: bool,
     pub version: Option<String>,
     pub message: String,
+}
+
+#[cfg(test)]
+mod if_exact_not_found_tests {
+    use super::Settings;
+    use crate::match_policy::IfExactNotFound;
+
+    #[test]
+    fn the_old_flexible_option_becomes_the_one_setting_and_playing_is_the_default() {
+        for old in [true, false] {
+            let mut stored = serde_json::to_value(Settings::default()).unwrap();
+            stored
+                .as_object_mut()
+                .unwrap()
+                .remove("ifExactRecordingNotFound");
+            stored["flexibleMatching"]["allowOtherPerformances"] = old.into();
+            let settings = Settings::from_persisted_value(stored).unwrap();
+            assert_eq!(settings.if_exact_recording_not_found, IfExactNotFound::Play);
+            assert!(!settings.flexible_matching.allow_other_performances);
+        }
+        let mut stored = serde_json::to_value(Settings::default()).unwrap();
+        stored["ifExactRecordingNotFound"] = "offer".into();
+        let settings = Settings::from_persisted_value(stored).unwrap();
+        assert_eq!(
+            settings.if_exact_recording_not_found,
+            IfExactNotFound::Offer
+        );
+    }
 }

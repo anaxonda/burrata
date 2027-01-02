@@ -873,12 +873,9 @@ fn owner_ballade_captions_name_the_work_unless_another_performer_is_named() {
                     "row {}: {title}: {a:?}",
                     index + 1
                 );
-                // No flat row names a release, so none plays by itself
-                // unless other performances are allowed.
+                // No flat row names a release, so none is the recording.
                 assert!(
-                    stage == MatchStage::Search
-                        || options.allow_other_performances
-                        || a.action != MatchAction::Accept,
+                    stage == MatchStage::Search || a.action != MatchAction::Accept,
                     "row {}: {title}: {a:?}",
                     index + 1
                 );
@@ -919,23 +916,15 @@ fn owner_ballade_without_the_requested_release_plays_nothing_by_itself() {
                 assess_with_options(&track, &candidate, level, MatchStage::Search, &options);
             assert_eq!(search.dimensions.title, Comparison::Agree, "{id}");
             let a = assess_with_options(&track, &candidate, level, MatchStage::Resolved, &options);
-            if options.allow_other_performances {
-                // "Other performances by the same artist" is on.
-                if (duration - BALLADE_SECONDS).abs() <= 45.0 {
-                    assert_eq!(a.action, MatchAction::Accept, "{id}: {a:?}");
-                    assert_eq!(
-                        a.alternative_kind,
-                        Some(AlternativeKind::Performance),
-                        "{id}: {a:?}"
-                    );
-                }
-                continue;
-            }
             assert_ne!(a.action, MatchAction::Accept, "{id}: {a:?}");
             if duration < 470.0 && duration > 450.0 {
                 // A reviewable choice, not a refusal.
                 assert_eq!(a.action, MatchAction::Inspect, "{id}: {a:?}");
                 assert!(a.reasons.contains(&MatchReason::ReleaseUnconfirmed), "{id}");
+                assert!(
+                    crate::other_version::other_version(&track, &candidate, &a).is_some(),
+                    "{id}: {a:?}"
+                );
             }
         }
     }
