@@ -1,9 +1,10 @@
 //! `burrata-cli start` and `stop`: the daemon on the existing library, left
 //! running without a window (`docs/specs/profile-ownership.md`).
 use super::{default_data_dir, detached, http, owned_daemon, resolve_endpoint, CliError, Globals};
+use burrata_core::safe_file;
 use serde_json::Value;
 use std::ffi::OsStr;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -73,7 +74,11 @@ fn app_holds(dir: &Path) -> bool {
 
 /// Whether a program holds the library (every daemon and app takes this lock).
 fn held(dir: &Path) -> bool {
-    let Ok(file) = OpenOptions::new().write(true).open(dir.join("daemon.lock")) else {
+    let path = dir.join("daemon.lock");
+    if !path.exists() {
+        return false;
+    }
+    let Ok(file) = safe_file::open_lock(&path) else {
         return false;
     };
     let free = file.try_lock().is_ok();
@@ -107,13 +112,10 @@ pub(super) fn start(options: &Start, g: &Globals) -> Result<(), CliError> {
     };
     // Beside the library, not in it: a daemon that refuses must leave it unchanged.
     let log_path = log_path(&dir);
-    let log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)
+    let log = safe_file::open_log(&log_path)
         .map_err(|error| failed("open the background player's log", error))?;
     let mut from = log.metadata().map_or(0, |data| data.len());
-    if from > LOG_LIMIT && !held(&dir) && log.set_len(0).is_ok() {
+    if from > LOG_LIMIT && !held(&dir) && safe_file::sole_name(&log) && log.set_len(0).is_ok() {
         from = 0;
     }
     let mut args: Vec<&OsStr> = vec!["--data-dir".as_ref(), dir.as_os_str()];

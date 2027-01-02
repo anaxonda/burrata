@@ -1,4 +1,5 @@
-import { readFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lstat, open } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, posix, win32 } from 'node:path';
 import { isIP } from 'node:net';
@@ -53,9 +54,28 @@ function validateDiscovery(value) {
   return { baseUrl: endpoint.origin, token: value.token };
 }
 
+// The record is taken only from a plain file of this user that nobody else can read.
+// Windows keeps that in an access list Node cannot read; a link is still refused there.
+async function readPrivate(file) {
+  if ((await lstat(file)).isSymbolicLink()) throw new Error('link');
+  const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const found = await handle.stat();
+    const foreign = process.getuid && (found.uid !== process.getuid() || (found.mode & 0o077) !== 0);
+    if (!found.isFile() || foreign || found.size > 16 * 1024) throw new Error('unsafe');
+    return await handle.readFile('utf8');
+  } finally {
+    await handle.close();
+  }
+}
+
 export async function readDiscovery(file = defaultDiscoveryPath()) {
   let value;
-  try { value = JSON.parse(await readFile(file, 'utf8')); } catch { throw new Error('PLAYER_NOT_RUNNING'); }
+  try { value = JSON.parse(await readPrivate(file)); } catch { throw new Error('PLAYER_NOT_RUNNING'); }
+  // An older player's token is a lasting one: never send it.
+  const current = Number.isInteger(value?.pid) && value.pid > 0 && ['app', 'server'].includes(value.identity)
+    && typeof value.token === 'string' && /^[0-9a-fA-F]{64}$/.test(value.token);
+  if (value && typeof value.url === 'string' && !current) throw new Error('PLAYER_OUTDATED');
   return validateDiscovery(value);
 }
 
@@ -63,6 +83,7 @@ function appErrorResult(code) {
   const safeCode = typeof code === 'string' && /^[A-Z0-9_]{1,80}$/.test(code) ? code : 'BURRATA_UNAVAILABLE';
   const messages = {
     PLAYER_NOT_RUNNING: 'Burrata is not running. Start Burrata and try again.',
+    PLAYER_OUTDATED: 'Restart Burrata, then try again.',
     REQUEST_TIMEOUT: 'Burrata did not respond before the request timeout. Check the operation status before repeating it.',
     NETWORK_UNAVAILABLE: 'Check get_bridge_status for the local app connection, then refresh the Burrata tool list.',
     DISCOVERY_CHANGED: 'The Burrata connection changed. Check get_bridge_status and refresh the tool list before trying again.',

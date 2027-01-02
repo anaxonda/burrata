@@ -52,6 +52,7 @@ pub mod relocate_log;
 pub mod romanize;
 pub mod rt;
 pub mod safe_copy;
+pub mod safe_file;
 pub mod search_plan;
 pub mod source_url;
 pub mod spotify_catalog_identity;

@@ -5,7 +5,7 @@
 use std::fs::File;
 use std::io;
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, PoisonError, RwLock};
 
 /// Prefix of the library path of a file that has no filesystem path.
 pub const SAF_SCHEME: &str = "saf://";
@@ -18,10 +18,11 @@ pub trait LocalSourceOpener: Send + Sync {
     fn open(&self, path: &str) -> io::Result<File>;
 }
 
-static OPENER: OnceLock<Arc<dyn LocalSourceOpener>> = OnceLock::new();
+/// Replaced when a host in the same process starts again.
+static OPENER: RwLock<Option<Arc<dyn LocalSourceOpener>>> = RwLock::new(None);
 
 pub fn set_opener(opener: Arc<dyn LocalSourceOpener>) {
-    let _ = OPENER.set(opener);
+    *OPENER.write().unwrap_or_else(PoisonError::into_inner) = Some(opener);
 }
 
 pub fn is_saf(path: &Path) -> bool {
@@ -31,7 +32,11 @@ pub fn is_saf(path: &Path) -> bool {
 /// Open a library file for reading.
 pub fn open(path: &Path) -> io::Result<File> {
     if is_saf(path) {
-        return match OPENER.get() {
+        let opener = OPENER
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        return match opener {
             Some(opener) => opener.open(path.to_str().unwrap_or_default()),
             None => Err(io::Error::new(
                 io::ErrorKind::NotFound,

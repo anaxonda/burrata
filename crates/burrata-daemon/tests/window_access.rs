@@ -152,19 +152,6 @@ async fn the_route_decides_what_the_one_local_value_may_do() {
         assert_eq!(reply.status(), 403, "{name}");
     }
 
-    let nonce = "abcdefghijklmnopqrstuvwxyz";
-    let hello: Value = http
-        .post(format!("{}/v1/window/hello", window.url))
-        .json(&json!({"nonce": nonce}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let (_, credential) = read_window(&data).unwrap();
-    assert_eq!(hello["proof"], credential.proof(nonce));
-    assert!(!hello.to_string().contains(&window.token));
     // Tools read `token` alone; the read-only file has no window value at all.
     let read_only = std::fs::read_to_string(data.join("automation-read.json")).unwrap();
     assert!(!read_only.contains(&window.token));

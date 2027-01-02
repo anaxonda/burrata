@@ -27,7 +27,6 @@ use burrata_service::{
     tracks::CallerScope,
     CommandError, IdempotencyCache, Principal, Request,
 };
-use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{net::SocketAddr, sync::Arc};
 use tokio::sync::{broadcast, watch};
@@ -76,7 +75,6 @@ pub(crate) fn router(
         idempotency: Arc::new(IdempotencyCache::new()),
     };
     Ok(Router::new()
-        .route("/v1/window/hello", post(hello))
         .route("/v1/window/tools", get(tools))
         .route("/v1/window/call", post(call))
         .route("/v1/window/events", get(events))
@@ -89,8 +87,7 @@ async fn guard(State(state): State<WindowState>, request: HttpRequest, next: Nex
     if !direct_local_request(request.headers(), &state.host) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    // The proof comes first: a program sends the value only after it.
-    if request.uri().path() != "/v1/window/hello" && !state.credential.accepts(request.headers()) {
+    if !state.credential.accepts(request.headers()) {
         return (
             StatusCode::UNAUTHORIZED,
             Json(envelope::unauthorized_call_body()),
@@ -98,18 +95,6 @@ async fn guard(State(state): State<WindowState>, request: HttpRequest, next: Nex
             .into_response();
     }
     next.run(request).await
-}
-
-#[derive(Deserialize)]
-struct Hello {
-    nonce: String,
-}
-
-async fn hello(State(state): State<WindowState>, Json(hello): Json<Hello>) -> Response {
-    if !(16..=128).contains(&hello.nonce.len()) {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    Json(json!({"proof": state.credential.proof(&hello.nonce)})).into_response()
 }
 
 async fn tools(State(state): State<WindowState>) -> Json<Value> {

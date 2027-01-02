@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer as createHttpServer } from 'node:http';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, posix, resolve, win32 } from 'node:path';
 import { EventEmitter, once } from 'node:events';
@@ -12,8 +12,10 @@ import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { apiRequest, CALL_TIMEOUT_MS, createServer as createBridge, defaultDiscoveryPath, MAX_RESULT_TEXT_CHARS, requestErrorCode, requestTimeoutFor } from './server.js';
 
-const token = 'fake-full-token-'.repeat(3);
-const readToken = 'fake-read-token-'.repeat(3);
+const token = 'f'.repeat(64);
+const record_at = (url, value) => JSON.stringify({ url, token: value, pid: 1, identity: 'app' });
+const record = (port, value) => record_at(`http://127.0.0.1:${port}/automation`, value);
+const readToken = 'e'.repeat(64);
 const postCount = (requests) => requests.filter(({ path }) => path === '/automation/call').length;
 const schema = {
   type: 'object',
@@ -67,7 +69,7 @@ test('stdio proxy registers app tools and forwards authenticated calls using the
   app.listen(0, '127.0.0.1');
   await once(app, 'listening');
   const { port } = app.address();
-  await writeFile(discoveryPath, JSON.stringify({ url: `http://127.0.0.1:${port}/automation`, token }));
+  await writeFile(discoveryPath, record(port, token), { mode: 0o600 });
   // The spawned production server must not inherit Node's test-worker protocol.
   const { NODE_TEST_CONTEXT: _testContext, ...serverEnvironment } = process.env;
   const transport = new StdioClientTransport({
@@ -122,7 +124,7 @@ test('stdio proxy registers app tools and forwards authenticated calls using the
     assert.equal(offline.isError, true);
     assert.equal(offline.structuredContent.code, 'PLAYER_NOT_RUNNING');
 
-    await writeFile(discoveryPath, JSON.stringify({ url: `http://127.0.0.1:${port}/automation`, token: 'b'.repeat(48) }));
+    await writeFile(discoveryPath, record(port, 'b'.repeat(64)));
     const unauthorized = await client.callTool({ name: 'library_search', arguments: { query: 'unauthorized' } });
     assert.equal(unauthorized.isError, true);
     assert.equal(unauthorized.structuredContent.code, 'NETWORK_UNAVAILABLE');
@@ -175,13 +177,13 @@ test('bridge-local status stays available with absent and stale discovery and de
     await once(app, 'listening');
     const stale = discoveryUrl();
     await new Promise((done) => app.close(done));
-    await writeFile(discoveryPath, JSON.stringify({ url: stale, token }));
+    await writeFile(discoveryPath, record_at(stale, token), { mode: 0o600 });
     assert.deepEqual((await bridgeStatus()).structuredContent, { bridge: 'running', appConnection: 'connection_refused', registry: 'unverified' });
 
     app.listen(0, '127.0.0.1');
     await once(app, 'listening');
     const current = discoveryUrl();
-    await writeFile(discoveryPath, JSON.stringify({ url: current, token }));
+    await writeFile(discoveryPath, record_at(current, token), { mode: 0o600 });
     const connected = await bridgeStatus();
     assert.deepEqual(connected.structuredContent, { bridge: 'running', appConnection: 'connected', registry: 'current' });
     for (const value of [current, discoveryPath, token, privateRegistryDetail, 'get_app_status']) {
@@ -261,7 +263,7 @@ test('a connected MCP session refreshes on app start, scope shrink, revocation a
   const call = (name, args = {}) => client.callTool({ name, arguments: args });
   const nextChange = () => once(events, 'changed', { signal: AbortSignal.timeout(8_000) });
   const publish = async (app, bearer) => {
-    await writeFile(discoveryPath, JSON.stringify({ url: `http://127.0.0.1:${app.address().port}/automation`, token: bearer }));
+    await writeFile(discoveryPath, record_at(`http://127.0.0.1:${app.address().port}/automation`, bearer), { mode: 0o600 });
   };
 
   try {
@@ -426,9 +428,7 @@ test('conditional registry refresh avoids idle payloads and fails closed on inva
     client = undefined;
     bridge = undefined;
   };
-  const publish = () => writeFile(discoveryPath, JSON.stringify({
-    url: `http://127.0.0.1:${app.address().port}/automation`, token: credential,
-  }));
+  const publish = () => writeFile(discoveryPath, record_at(`http://127.0.0.1:${app.address().port}/automation`, credential), { mode: 0o600 });
   const listed = async () => (await client.listTools()).tools.map(({ name }) => name);
   const status = async () => (await client.callTool({ name: 'get_bridge_status' })).structuredContent.appConnection;
   const expectFull = async () => assert.deepEqual(await listed(), ['search_library', 'change_playlist', 'get_bridge_status']);
@@ -565,7 +565,7 @@ test('closing stdio interrupts a registry request and exits without waiting for 
   });
   app.listen(0, '127.0.0.1');
   await once(app, 'listening');
-  await writeFile(discoveryPath, JSON.stringify({ url: `http://127.0.0.1:${app.address().port}/automation`, token }));
+  await writeFile(discoveryPath, record_at(`http://127.0.0.1:${app.address().port}/automation`, token), { mode: 0o600 });
   const { NODE_TEST_CONTEXT: _testContext, ...serverEnvironment } = process.env;
   const bridge = spawn(process.execPath, [resolve('mcp/server.js')], {
     env: { ...serverEnvironment, BURRATA_AUTOMATION_FILE: discoveryPath },
@@ -625,7 +625,7 @@ test('identify/cancel MCP tools preserve no-argument compatibility and forward o
   app.listen(0, '127.0.0.1');
   await once(app, 'listening');
   const { port } = app.address();
-  await writeFile(discoveryPath, JSON.stringify({ url: `http://127.0.0.1:${port}/automation`, token }));
+  await writeFile(discoveryPath, record_at(`http://127.0.0.1:${port}/automation`, token), { mode: 0o600 });
   const { NODE_TEST_CONTEXT: _testContext, ...serverEnvironment } = process.env;
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -691,7 +691,7 @@ test('Native output qualification is exposed as a read-only no-argument proxy to
   app.listen(0, '127.0.0.1');
   await once(app, 'listening');
   const { port } = app.address();
-  await writeFile(discoveryPath, JSON.stringify({ url: `http://127.0.0.1:${port}/automation`, token }));
+  await writeFile(discoveryPath, record_at(`http://127.0.0.1:${port}/automation`, token), { mode: 0o600 });
   const { NODE_TEST_CONTEXT: _testContext, ...serverEnvironment } = process.env;
   const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('mcp/server.js')], cwd: process.cwd(), env: { ...serverEnvironment, BURRATA_AUTOMATION_FILE: discoveryPath }, stderr: 'pipe' });
   const client = new Client({ name: 'burrata-media-inspection-test', version: '1.0.0' });
@@ -787,7 +787,7 @@ test('reviewed playlist MCP tools forward explicit tokens and reject raw candida
   app.listen(0, '127.0.0.1');
   await once(app, 'listening');
   const { port } = app.address();
-  await writeFile(discoveryPath, JSON.stringify({ url: `http://127.0.0.1:${port}/automation`, token }));
+  await writeFile(discoveryPath, record_at(`http://127.0.0.1:${port}/automation`, token), { mode: 0o600 });
   const { NODE_TEST_CONTEXT: _testContext, ...serverEnvironment } = process.env;
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -845,7 +845,7 @@ test('verification intent tools enforce approval schemas through the authenticat
     response.writeHead(404).end();
   });
   app.listen(0,'127.0.0.1');await once(app,'listening');
-  await writeFile(discoveryPath,JSON.stringify({url:`http://127.0.0.1:${app.address().port}/automation`,token}));
+  await writeFile(discoveryPath,record_at(`http://127.0.0.1:${app.address().port}/automation`, token), { mode: 0o600 });
   const {NODE_TEST_CONTEXT:_testContext,...serverEnvironment}=process.env;
   const transport=new StdioClientTransport({command:process.execPath,args:[resolve('mcp/server.js')],cwd:process.cwd(),env:{...serverEnvironment,BURRATA_AUTOMATION_FILE:discoveryPath},stderr:'pipe'});
   transport.stderr?.on('data',()=>{});
@@ -893,7 +893,7 @@ test('detailed registry listing supplies MCP annotations and the legacy listing 
   });
   app.listen(0, '127.0.0.1');
   await once(app, 'listening');
-  await writeFile(discoveryPath, JSON.stringify({ url: `http://127.0.0.1:${app.address().port}/automation`, token }));
+  await writeFile(discoveryPath, record_at(`http://127.0.0.1:${app.address().port}/automation`, token), { mode: 0o600 });
   const { NODE_TEST_CONTEXT: _testContext, ...serverEnvironment } = process.env;
   const transport = new StdioClientTransport({ command: process.execPath, args: [resolve('mcp/server.js')], cwd: process.cwd(), env: { ...serverEnvironment, BURRATA_AUTOMATION_FILE: discoveryPath }, stderr: 'pipe' });
   transport.stderr?.on('data', () => {});
@@ -908,5 +908,19 @@ test('detailed registry listing supplies MCP annotations and the legacy listing 
     await client.close().catch(() => {});
     await new Promise((resolveClose) => app.close(resolveClose));
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('a lasting token of an older player or a shared record is never used', async () => {
+  const { readDiscovery } = await import('./server.js');
+  const directory = await mkdtemp(join(tmpdir(), 'burrata-mcp-old-'));
+  const file = join(directory, 'automation.json');
+  await writeFile(file, JSON.stringify({ url: 'http://127.0.0.1:1/automation', token: 'c'.repeat(48) }), { mode: 0o600 });
+  await assert.rejects(readDiscovery(file), /PLAYER_OUTDATED/);
+  if (process.platform !== 'win32') {
+    const shared = join(directory, 'shared.json');
+    await writeFile(shared, record(1, token), { mode: 0o644 });
+    await chmod(shared, 0o644);
+    await assert.rejects(readDiscovery(shared), /PLAYER_NOT_RUNNING/);
   }
 });

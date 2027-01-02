@@ -3,10 +3,11 @@
 //! Every program that opens a profile's databases holds this for its lifetime.
 //! It is two OS file locks, because older versions know only one of them each:
 //! the app's [`APP_LOCK_FILE`] and the daemon's [`SERVER_LOCK_FILE`].
+use burrata_core::safe_file;
 use burrata_store::inspect::{self, IDENTITY_KEY};
 use burrata_store::storage::Store;
 use std::{
-    fs::{self, File, OpenOptions, TryLockError},
+    fs::{self, File, TryLockError},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -164,12 +165,7 @@ pub fn acquire_within(
         }
     }
     let open = |name: &str| {
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(dir.join(name))
+        safe_file::open_lock(&dir.join(name))
             .map_err(|error| LockError::Io(format!("cannot open the lock file {name}: {error}")))
     };
     let (app, server) = (open(APP_LOCK_FILE)?, open(SERVER_LOCK_FILE)?);
@@ -194,9 +190,9 @@ pub fn acquire_within(
     for name in ["automation.json", "automation-read.json"] {
         let _ = fs::remove_file(dir.join(name));
     }
-    let _ = fs::write(
-        dir.join(OWNER_FILE),
-        format!("{{\"owner\":\"{}\"}}", owner.name()),
+    let _ = safe_file::replace(
+        &dir.join(OWNER_FILE),
+        format!("{{\"owner\":\"{}\"}}", owner.name()).as_bytes(),
     );
     let lock = Arc::new(ProfileLock {
         dir,
@@ -482,7 +478,7 @@ mod tests {
             (SERVER_LOCK_FILE, Some(Owner::Server)),
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let old = OpenOptions::new()
+            let old = fs::OpenOptions::new()
                 .create(true)
                 .truncate(false)
                 .write(true)

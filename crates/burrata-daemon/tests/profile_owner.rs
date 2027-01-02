@@ -543,3 +543,43 @@ async fn the_token_is_new_at_every_start_and_the_file_goes_with_a_clean_stop() {
     }
     assert_ne!(seen[0], seen[1]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_that_fails_late_leaves_the_library_free_for_the_next_one() {
+    struct NoFolders;
+    impl burrata_service::saf_library::SafLibraryHost for NoFolders {
+        fn folders(&self) -> Result<Vec<burrata_service::saf_library::SafFolder>, String> {
+            Ok(Vec::new())
+        }
+        fn scan(&self, _: &str) -> Result<Vec<burrata_service::saf_library::SafAudio>, String> {
+            Ok(Vec::new())
+        }
+        fn remove(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn delete(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn open(&self, _: &str) -> Result<File, String> {
+            Err("none".into())
+        }
+    }
+    // As on Android, where the process keeps a way to open granted folders.
+    burrata_service::saf_library::set_host(std::sync::Arc::new(NoFolders));
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let blocked = dir.path().join("not-a-folder");
+    fs::write(&blocked, b"").unwrap();
+    let config = |music: PathBuf| {
+        let mut config = burrata_daemon::DaemonConfig::new(data.clone());
+        config.use_memory_credentials();
+        config.start_playback = false;
+        config.default_music_directory = Some(music);
+        config
+    };
+    assert!(burrata_daemon::start(config(blocked)).await.is_err());
+    let running = burrata_daemon::start(config(dir.path().join("music")))
+        .await
+        .expect("a second start in the same process");
+    running.shutdown().await;
+}

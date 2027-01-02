@@ -4,6 +4,7 @@
 //! read-scoped `automation-read.json`) holding a loopback URL and a bearer
 //! token. This client reads it internally and never prints the token.
 
+use burrata_core::safe_file;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::io::{Read, Write};
@@ -481,13 +482,16 @@ fn resolve_endpoint(data_dir: &Path, read_only: bool) -> Result<(Endpoint, Strin
     } else {
         "automation.json"
     };
-    let bytes = credential_bytes(&data_dir.join(name)).map_err(|error| match error.kind() {
+    let record = safe_file::read_record(&data_dir.join(name)).map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound if read_only => "Read-only automation discovery file is missing. Check that read-only automation is enabled.".to_owned(),
         std::io::ErrorKind::NotFound => NOT_RUNNING.to_owned(),
+        // These say in one sentence what is wrong and what to do.
+        std::io::ErrorKind::Unsupported => error.to_string(),
+        std::io::ErrorKind::PermissionDenied if error.raw_os_error().is_none() => error.to_string(),
         std::io::ErrorKind::PermissionDenied => format!("Permission denied reading {name}"),
         kind => format!("Cannot read {name} ({kind})"),
     })?;
-    let (mut endpoint, token) = parse_discovery(&bytes)?;
+    let (mut endpoint, token) = parse_discovery(record.to_string().as_bytes())?;
     endpoint.read_only = read_only;
     Ok((endpoint, token))
 }
@@ -5953,12 +5957,8 @@ mod tests {
             "\r",
             &"t".repeat(5000),
         ] {
-            std::fs::write(
-                &file,
-                json!({"token":token,"url":"http://127.0.0.1:1234/automation"}).to_string(),
-            )
-            .unwrap();
-            assert!(resolve_endpoint(dir.path(), true).is_err());
+            let record = json!({"token":token,"url":"http://127.0.0.1:1234/automation"});
+            assert!(parse_discovery(record.to_string().as_bytes()).is_err());
         }
         std::fs::write(&file, vec![b' '; 17 * 1024]).unwrap();
         assert!(credential_bytes(&file).is_err());
@@ -6487,23 +6487,27 @@ mod tests {
     #[test]
     fn read_only_terminal_attachments_guard_late_tool_dispatch() {
         let dir = tempfile::tempdir().unwrap();
+        let record = dir.path().join("automation-read.json");
         std::fs::write(
-            dir.path().join("automation-read.json"),
-            br#"{"url":"http://127.0.0.1:43123/automation","token":"fixture-token"}"#,
+            &record,
+            json!({"url":"http://127.0.0.1:43123/automation","token":"a".repeat(64),"pid":1,"identity":"app"})
+                .to_string(),
         )
         .unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&record, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .unwrap();
         let token_file = dir.path().join("device.token");
         std::fs::write(&token_file, "fixture-token").unwrap();
         let dir_text = dir.path().to_str().unwrap();
-        for options in [
-            vec!["--data-dir", dir_text],
-            vec![
-                "--url",
-                "http://127.0.0.1:43123/automation",
-                "--token-file",
-                token_file.to_str().unwrap(),
-            ],
-        ] {
+        // Windows takes a record only with its private access list, which the player writes.
+        let local = cfg!(unix).then(|| vec!["--data-dir", dir_text]);
+        for options in local.into_iter().chain([vec![
+            "--url",
+            "http://127.0.0.1:43123/automation",
+            "--token-file",
+            token_file.to_str().unwrap(),
+        ]]) {
             let args = [options, vec!["tui", "--line"]].concat();
             let parsed = parse_args(&s(&args), None).unwrap();
             let (ep, token) = automation_endpoint(&parsed.g).unwrap();

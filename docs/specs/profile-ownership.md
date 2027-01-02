@@ -137,6 +137,15 @@ same for read-only access. The CLI, `start`/`stop`, the MCP server and
 `burrata-daemon token|pair|guest` read these files; `--url` with a token of the
 user's stays as it was.
 
+No program here follows a link to a lock, owner marker, record or log (Windows:
+reparse points are refused), and a log with a second name is not emptied. A
+credential is written and read only as a plain file of the current user that
+nobody else can read, checked on the open file; a folder that cannot keep one
+(some network shares) gets none, and the player runs without local clients. The
+folder's own owner and permissions are not judged. A record in the older format
+is never used (its token lasted): "Restart Burrata, then try again." The MCP
+server cannot read Windows access lists and only refuses links there.
+
 ## CLI
 
 - `burrata-cli start [--daemon PATH] [--no-audio]`: if the library's

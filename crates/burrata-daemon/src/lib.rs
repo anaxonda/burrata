@@ -728,25 +728,6 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         },
     );
     burrata_service::download_ops::spawn_finished_cleanup(&store);
-    // Files of folders granted through the Android folder picker are opened through the host.
-    if let Some(host) = burrata_service::saf_library::host() {
-        burrata_core::local_source::set_opener(Arc::new(burrata_service::saf_library::SafOpener {
-            store: store.clone(),
-            host,
-        }));
-        // Which granted-folder files are gone is checked off the database lock, in the background.
-        let check = store.clone();
-        std::thread::spawn(move || {
-            // The host can still be coming up right after launch (a folder opened too early reads as missing), so a
-            // file reported missing is checked again a few times before it is left flagged.
-            for wait in [0u64, 3, 10, 30] {
-                std::thread::sleep(std::time::Duration::from_secs(wait));
-                if burrata_service::saf_library::refresh_availability(&check) == 0 {
-                    break;
-                }
-            }
-        });
-    }
     if let Some(exporter) = &config.storage_exporter {
         burrata_service::storage_export::set_host_exporter(exporter.clone());
     }
@@ -1481,13 +1462,6 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         let _ = service.restart_signal.set(restart.clone());
     }
     let identity = if desktop { "app" } else { "server" };
-    discovery::write(
-        &data_dir,
-        addr,
-        &tokens,
-        identity,
-        window_credential.as_ref(),
-    )?;
 
     // Restore only after every fallible startup step, under the host lease.
     let mut settings = service.ctx.store.settings()?;
@@ -1532,7 +1506,37 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             resolved.display()
         );
     }
-    // The last step that can fail is behind: a start that failed has left no loop running.
+    // The last step that can fail is behind: a start that failed has left no loop running,
+    // and nothing that lasts as long as the process holds the library.
+    // Files of folders granted through the Android folder picker are opened through the host.
+    if let Some(host) = burrata_service::saf_library::host() {
+        burrata_core::local_source::set_opener(Arc::new(burrata_service::saf_library::SafOpener {
+            store: service.ctx.store.clone(),
+            host,
+        }));
+        // Which granted-folder files are gone is checked off the database lock, in the background.
+        let check = service.ctx.store.clone();
+        std::thread::spawn(move || {
+            // The host can still be coming up right after launch (a folder opened too early reads as missing), so a
+            // file reported missing is checked again a few times before it is left flagged.
+            for wait in [0u64, 3, 10, 30] {
+                std::thread::sleep(std::time::Duration::from_secs(wait));
+                if burrata_service::saf_library::refresh_availability(&check) == 0 {
+                    break;
+                }
+            }
+        });
+    }
+    // Without a file that keeps the values private, programs here cannot connect; the player still runs.
+    if let Err(error) = discovery::write(
+        &data_dir,
+        addr,
+        &tokens,
+        identity,
+        window_credential.as_ref(),
+    ) {
+        eprintln!("burrata-daemon: {error}");
+    }
     let sync_task = device_sync.spawn();
     // Before anything reads or changes the music files: the workers below, the folder index and
     // the first request. A problem here (a read-only folder, a file changed by hand) is reported
