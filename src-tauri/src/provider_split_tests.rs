@@ -69,7 +69,7 @@ fn monochrome_classical_compilation_tracks_resolve_direct_candidates() {
             {"trackId":"323456789012345680","title":"Symphony No. 5 in C Minor, Op. 67: I. Allegro con brio","duration":447000,"trackNumber":2,
              "artistNames":["Ludwig van Beethoven","Berliner Philharmoniker"],"artistIds":["100000000000000002","100000000000000004"]}
         ]}),
-        &artist,
+        Some(&artist),
         &release,
     );
     for track in &tracks[..2] {
