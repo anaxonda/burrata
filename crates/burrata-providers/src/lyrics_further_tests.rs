@@ -331,8 +331,8 @@ async fn ai_gives_other_search_words_and_the_words_come_from_the_database() {
                 hear(&count, None),
             )
             .await;
-            assert_eq!(found.document.status, "unsynced");
-            assert_eq!(found.document.plain_lyrics.as_deref(), Some("la la"));
+            assert_eq!(found.document.status, "synced");
+            assert_eq!(found.document.lines.as_ref().map(Vec::len), Some(2));
             assert_eq!(answers.asked.lock().unwrap().len(), 1);
 
             // The answer is remembered.
@@ -347,7 +347,7 @@ async fn ai_gives_other_search_words_and_the_words_come_from_the_database() {
                 hear(&count, None),
             )
             .await;
-            assert_eq!(again.document.status, "unsynced");
+            assert_eq!(again.document.status, "synced");
             assert!(answers.asked.lock().unwrap().is_empty());
         })
         .await;
@@ -486,4 +486,81 @@ fn only_the_whole_song_playing_here_can_be_listened_to() {
     let mut radio = playing;
     radio["track"]["provider"] = "radio".into();
     assert_eq!(playing_here(&radio, Some("a")), None);
+}
+
+/// A song playing here with a doubtful name, for which the ordinary sources found nothing.
+fn not_found_while_playing(id: &str) -> (Value, Document) {
+    let snapshot = json!({"engine":"native","status":"playing","chapter":null,
+        "track":{"id":id,"provider":"local","title":"track 21","artist":"Somebody","durationSeconds":184.0}});
+    let (scope, _, _) = lyrics_discovery::context(&snapshot, None).unwrap();
+    let document = nothing(&scope);
+    // The ordinary answer, so that the test asks no service.
+    lyrics_discovery::keep_shown(&document);
+    (snapshot, document)
+}
+
+#[tokio::test]
+async fn the_answer_is_the_old_one_with_nothing_set_up_and_for_whoever_may_not_spend() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store(&directory);
+    let artists = crate::artists::ArtistService::new(store.clone()).unwrap();
+    let connections = Arc::new(ConnectionManager::new(store.clone()));
+    let count = AtomicUsize::new(0);
+    let (snapshot, old) = not_found_while_playing("spend");
+    let old = serde_json::to_value(&old).unwrap();
+    let call = |ask, may_spend| {
+        lyrics_for(
+            ask,
+            may_spend,
+            &snapshot,
+            None,
+            &store,
+            &artists,
+            &connections,
+            hear(&count, None),
+        )
+    };
+    // No AI key and Shazam off.
+    for ask in [Ask::Nothing, Ask::Further, Ask::Identify] {
+        let document = call(ask, true).await;
+        assert!(!document.more && !document.can_identify);
+        assert_eq!(serde_json::to_value(&document).unwrap(), old);
+    }
+    let mut settings = store.settings().unwrap();
+    settings.radio_lyrics_timing = true;
+    store.save_settings(&settings).unwrap();
+    // A guest or a read-only credential, with Shazam on.
+    for ask in [Ask::Nothing, Ask::Further, Ask::Identify] {
+        let document = call(ask, false).await;
+        assert_eq!(serde_json::to_value(&document).unwrap(), old);
+    }
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    // The owner is heard, so the switch above did count.
+    call(Ask::Further, true).await;
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn the_daily_limit_of_ai_questions_stops_quietly() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store(&directory);
+    for _ in 0..AI_PER_DAY {
+        assert!(store.spend_lyrics_match(AI_PER_DAY).unwrap());
+    }
+    assert!(!store.spend_lyrics_match(AI_PER_DAY).unwrap());
+    let count = AtomicUsize::new(0);
+    let (access, answers) = ai(&[]);
+    let document = step(
+        Ask::Further,
+        nothing("limit"),
+        &request("Some Song", "Somebody"),
+        None,
+        Some(access),
+        &store,
+        hear(&count, None),
+    )
+    .await;
+    assert!(answers.asked.lock().unwrap().is_empty());
+    assert_eq!(document.document.status, "notFound");
+    assert!(document.selection_notice.is_none() && document.candidates.is_empty());
 }

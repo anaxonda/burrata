@@ -56,7 +56,7 @@ pub struct Heard {
 }
 
 static DOUBTFUL_TITLE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\s[-–—|]\s|official|\[hd\]|video|\btrack ?\d|^\d\d[ ._-]|\.(?:mp3|flac|m4a|opus|wav)$|^(?:clip|audio|untitled|unknown)$").unwrap()
+    Regex::new(r"(?i)\s[-–—|]\s|official|\[hd\]|video|\btrack ?\d|^0\d[\s._-]|^\d{1,3}(?:\s*[._)]|\s+-)\s|^\d{1,3}_|\.(?:mp3|flac|m4a|opus|wav)$|^(?:clip|audio|untitled|unknown)$").unwrap()
 });
 static DOUBTFUL_ARTIST: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)unknown|various|varios|^v\.?a\.?$|vevo|\btopic$|\brecords\b|\bmusic$|official|channel|discos").unwrap()
@@ -150,9 +150,11 @@ async fn ai_access(store: &Arc<Store>, connections: &Arc<ConnectionManager>) -> 
 }
 
 /// The lyrics of the playing or shown track, with what Shazam and AI matching add.
+/// `may_spend`: false for a guest or a read-only credential, who get the ordinary answer.
 /// `recognize` listens to the playing song once: `Err` when it could not listen.
 pub async fn lyrics_for<R: Future<Output = Result<Option<Heard>, String>>>(
     ask: Ask,
+    may_spend: bool,
     snapshot: &Value,
     visible: Option<LyricsRequestInput>,
     store: &Arc<Store>,
@@ -161,7 +163,7 @@ pub async fn lyrics_for<R: Future<Output = Result<Option<Heard>, String>>>(
     recognize: R,
 ) -> Document {
     let document = lyrics_discovery::current(snapshot, visible.clone(), store, artists).await;
-    if !nothing_found(&document.document.status) {
+    if !may_spend || !nothing_found(&document.document.status) {
         return document;
     }
     let Some((_, request, id)) = lyrics_discovery::context(snapshot, visible.clone()) else {

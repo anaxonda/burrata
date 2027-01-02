@@ -235,6 +235,8 @@ pub(super) fn call<'a>(
                 encode(
                     &lyrics_further::lyrics_for(
                         ask,
+                        // The owner's rule for anything that costs or listens.
+                        crate::dispatch::may_spend(),
                         &snapshot,
                         visible,
                         &ctx.store,
