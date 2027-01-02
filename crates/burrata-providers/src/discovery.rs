@@ -77,6 +77,8 @@ pub struct SourceCapability {
     pub playback_enabled: Option<bool>,
 }
 
+mod sealed_cursor;
+
 /// Maximum serialized discovery buffer cursor length accepted by both the
 /// discovery decoder and the authenticated automation request boundary.
 pub const MAX_DISCOVERY_CURSOR_LENGTH: usize = 2 * 1024 * 1024;
@@ -236,10 +238,7 @@ fn music_token_fingerprint(token: &str) -> u64 {
 
 fn encode_audio_page_cursor(cursor: &AudioPageCursor) -> Result<String, String> {
     let bytes = serde_json::to_vec(cursor).map_err(|error| error.to_string())?;
-    Ok(format!(
-        "ap1:{}",
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
-    ))
+    Ok(sealed_cursor::seal("ap1:", &bytes))
 }
 
 fn decode_audio_page_cursor(
@@ -252,12 +251,7 @@ fn decode_audio_page_cursor(
     if value.len() > 32 * 1024 {
         return Err("Audio search cursor is too large".into());
     }
-    let encoded = value
-        .strip_prefix("ap1:")
-        .ok_or("Invalid audio search cursor")?;
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(encoded)
-        .map_err(|_| "Invalid audio search cursor")?;
+    let bytes = sealed_cursor::open("ap1:", value).ok_or("Invalid audio search cursor")?;
     let cursor: AudioPageCursor =
         serde_json::from_slice(&bytes).map_err(|_| "Invalid audio search cursor")?;
     if cursor.source_id != source_id
@@ -280,11 +274,14 @@ fn decode_audio_page_cursor(
     Ok(cursor)
 }
 
-/// An offline second page through the normal discovery and caching path.
+/// An offline second page through the normal discovery and caching path, as a search by this
+/// guest device would have issued it.
 #[cfg(feature = "test-support")]
-pub fn buffered_track_cursor(query: &str, track: Track) -> String {
+pub fn buffered_track_cursor(query: &str, track: Track, device_id: &str) -> String {
+    let mut guest = burrata_store::storage::GuestSearchScope::default();
+    guest.device_id = device_id.into();
     let source = track.provider.clone();
-    encode_discovery_cursor(&DiscoveryBufferCursor {
+    let cursor = DiscoveryBufferCursor {
         source_id: source.clone(),
         query: query.into(),
         kinds: vec!["track".into()],
@@ -295,16 +292,15 @@ pub fn buffered_track_cursor(query: &str, track: Track) -> String {
         complete: true,
         progress: None,
         warnings: vec![],
-    })
-    .unwrap()
+    };
+    burrata_store::storage::GUEST_CALLER
+        .sync_scope(guest, || encode_discovery_cursor(&cursor))
+        .unwrap()
 }
 
 fn encode_discovery_cursor(cursor: &DiscoveryBufferCursor) -> Result<String, String> {
     let bytes = serde_json::to_vec(cursor).map_err(|error| error.to_string())?;
-    Ok(format!(
-        "dsb1:{}",
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
-    ))
+    Ok(sealed_cursor::seal("dsb1:", &bytes))
 }
 
 #[cfg(test)]
@@ -329,12 +325,7 @@ fn decode_discovery_cursor_for(
     if value.len() > MAX_DISCOVERY_CURSOR_LENGTH {
         return Err("Discovery cursor is too large".into());
     }
-    let encoded = value
-        .strip_prefix("dsb1:")
-        .ok_or("Invalid discovery cursor")?;
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(encoded)
-        .map_err(|_| "Invalid discovery cursor")?;
+    let bytes = sealed_cursor::open("dsb1:", value).ok_or("Invalid discovery cursor")?;
     let cursor: DiscoveryBufferCursor =
         serde_json::from_slice(&bytes).map_err(|_| "Invalid discovery cursor")?;
     if cursor.source_id != source_id
@@ -1305,6 +1296,14 @@ impl DiscoveryService {
         }
         if !request.source_ids.is_empty() && !request.source_ids.iter().any(|s| s == source_id) {
             return Err("Source is not selected for this search".into());
+        }
+        // An altered, borrowed or pre-restart cursor starts the search over.
+        if request
+            .cursor
+            .as_deref()
+            .is_some_and(|c| sealed_cursor::unusable(c, MAX_DISCOVERY_CURSOR_LENGTH))
+        {
+            request.cursor = None;
         }
         // YouTube combines Innertube music pages and raw video pages. Keep each
         // public discovery page bounded at 30; cap_discovery_page retains any
@@ -3565,11 +3564,7 @@ mod tests {
             "sourceId":"youtube", "query":"query", "kinds":["video"],
             "providerCursor":null, "buffered":[]
         });
-        let encoded = format!(
-            "dsb1:{}",
-            base64::engine::general_purpose::URL_SAFE_NO_PAD
-                .encode(serde_json::to_vec(&legacy).unwrap())
-        );
+        let encoded = sealed_cursor::seal("dsb1:", &serde_json::to_vec(&legacy).unwrap());
         let decoded =
             decode_discovery_cursor(&encoded, "youtube", "query", &["video".into()], None).unwrap();
         assert!(decoded.complete);

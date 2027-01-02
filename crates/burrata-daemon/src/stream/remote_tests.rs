@@ -2418,6 +2418,7 @@ async fn guest_spotify_catalog_pages_seed_details_and_signing_but_a_forged_curso
             title: "Client edit".into(),
             ..Default::default()
         },
+        &device.id,
     );
     spotify_call(
         &remote,
@@ -2437,6 +2438,7 @@ async fn guest_spotify_catalog_pages_seed_details_and_signing_but_a_forged_curso
             title: "Disguised client edit".into(),
             ..Default::default()
         },
+        &device.id,
     );
     spotify_call(
         &remote,

@@ -4033,8 +4033,11 @@ mod tests {
                     })
                     .unwrap();
             }
-            let cursor =
-                burrata_providers::discovery::buffered_track_cursor("Fixture", result.clone());
+            let cursor = burrata_providers::discovery::buffered_track_cursor(
+                "Fixture",
+                result.clone(),
+                &member.id,
+            );
             let search = json!({"query":"Fixture","sourceIds":["deezer"],"kinds":["track"],"cursor":cursor,"limit":10});
             let page = request("search_source", search).await;
             let id = &page["results"][0]["track"]["id"];
