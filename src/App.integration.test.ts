@@ -15012,7 +15012,7 @@ describe("native playback frontend", () => {
     expect(document.querySelector(".playing-info")).toBeNull();
     expect(mocks.call.mock.calls.some(([name]) => name === "search_live_songs")).toBe(false);
     document.querySelector<HTMLButtonElement>(".concert-view .result")!.click();
-    await waitFor(() => expect(document.querySelector(".concert-view")?.textContent).toContain("no song index"));
+    await waitFor(() => expect(document.querySelector(".concert-view")?.textContent).toContain("Relisten can’t search this artist’s songs. Open shows to search their tracklists here."));
     expect(mocks.call.mock.calls.find(([name]) => name === "search_live_songs")?.[1])
       .toMatchObject({ artistId: artist.id, query: savedTrack.title });
     expect(mocks.call.mock.calls.some(([name]) => name === "playback_command")).toBe(false);

@@ -10,6 +10,8 @@ import { webDevice } from "./lib/web-device.svelte";
 import { rememberParty } from "./lib/party";
 import { GuestStore } from "./lib/guest-store";
 import App from "./App.svelte";
+// The panels App loads on first use. Compiling one takes about a second, which is all that a wait here allows.
+import "./LyricsPanel.svelte";
 import scenes from "../scripts/dev/ui-audit.scenes.json";
 
 const previous = transport();
