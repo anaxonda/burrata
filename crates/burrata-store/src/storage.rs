@@ -1107,6 +1107,7 @@ fn guest_listing_from(
             .map(str::to_owned)
     };
     Some(Track {
+        provenance: explicit_mark(&metadata["provenance"]),
         id: id.to_owned(),
         provider: provider.into(),
         provider_id: item.into(),
@@ -1120,6 +1121,38 @@ fn guest_listing_from(
             .filter(|_| public("durationSeconds")),
         ..Default::default()
     })
+}
+
+/// The provider's explicit mark is public and a party's rule reads it.
+fn explicit_mark(provenance: &serde_json::Value) -> serde_json::Value {
+    if flagged_explicit(provenance, 0) {
+        serde_json::json!({"explicit": true})
+    } else {
+        serde_json::Value::Null
+    }
+}
+
+fn flagged_explicit(value: &serde_json::Value, depth: u8) -> bool {
+    use serde_json::Value;
+    if depth > 4 {
+        return false;
+    }
+    match value {
+        Value::Object(map) => map.iter().any(|(key, value)| {
+            let named = matches!(
+                key.to_ascii_lowercase().as_str(),
+                "explicit" | "isexplicit" | "is_explicit" | "explicitcontent" | "explicit_content"
+            );
+            (named
+                && (value == &Value::Bool(true)
+                    || value
+                        .as_str()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("explicit"))))
+                || flagged_explicit(value, depth + 1)
+        }),
+        Value::Array(items) => items.iter().any(|item| flagged_explicit(item, depth + 1)),
+        _ => false,
+    }
 }
 
 fn insert_missing_listings<'a>(
@@ -4170,7 +4203,7 @@ impl Store {
         if !guest_catalog_id(&track.id) || track.id != format!("catalog:{}", track.provider_id) {
             return Ok(());
         }
-        // Playback inputs only: no artwork URL, provenance or local field.
+        // Playback inputs only: no artwork URL, local field or provenance but the explicit mark.
         let public = Track {
             id: track.id.clone(),
             provider: "catalog".into(),
@@ -4184,6 +4217,7 @@ impl Store {
             track_number: track.track_number,
             disc_number: track.disc_number,
             isrc: track.isrc.clone(),
+            provenance: explicit_mark(&track.provenance),
             ..Default::default()
         };
         if catalog_request_is_read_only() {
@@ -19721,6 +19755,18 @@ mod tests {
         let public = store.public_catalog_track(&song.id).unwrap().unwrap();
         assert_eq!(public.title, "Public");
         assert!(public.local_path.is_none() && !public.favorite && public.provenance.is_null());
+        // A guest's lookup never makes a row of the host's catalog.
+        let other = Track {
+            id: "youtube:lmnopqrstuv".into(),
+            provider_id: "lmnopqrstuv".into(),
+            provenance: serde_json::json!({"explicit":true,"rating":5}),
+            ..song
+        };
+        GUEST_CATALOG.sync_scope((), || store.cache_track(&other).unwrap());
+        assert!(store.get_track(&other.id).unwrap().is_none());
+        // The explicit mark stays, so a party's rule still applies.
+        let public = store.public_catalog_track(&other.id).unwrap().unwrap();
+        assert_eq!(public.provenance, serde_json::json!({"explicit":true}));
     }
 
     #[test]
@@ -19747,16 +19793,20 @@ mod tests {
                 [&used.id],
             )
             .unwrap();
+        // A length read from the host's file.
+        let measured = Track {
+            duration_seconds: Some(187.),
+            provenance: serde_json::json!({"durationSource":"asset"}),
+            ..song("3")
+        };
+        store.save_track(&measured).unwrap();
         store
-            .remember_guest_songs_from([used.id.as_str()], "guest")
+            .remember_guest_songs_from([used.id.as_str(), measured.id.as_str()], "guest")
             .unwrap();
         store
             .lock_connection()
             .unwrap()
-            .execute(
-                "DELETE FROM provider_cache WHERE namespace=?1",
-                [GUEST_LISTING_SEEDED],
-            )
+            .execute("DELETE FROM settings WHERE key=?1", [GUEST_LISTING_SEEDED])
             .unwrap();
         drop(store);
         let store = Store::open_for_test(&dir.path().join("library.sqlite")).unwrap();
@@ -19765,6 +19815,7 @@ mod tests {
         assert_eq!(public.source_url, "https://soundcloud.com/a/1");
         assert!(public.local_path.is_none());
         assert!(store.public_catalog_track(&unused.id).unwrap().is_none());
+        assert!(store.public_catalog_track(&measured.id).unwrap().is_none());
     }
 
     #[test]
@@ -19789,11 +19840,29 @@ mod tests {
             )
             .unwrap();
         assert!(store.public_catalog_track("itunes:2").unwrap().is_some());
+        // A guests' queued song is kept, however long unused, and does not count.
         store
-            .cache_guest_lookup(&song(GUEST_LISTING_LIMIT + 1))
+            .remember_guest_songs_from(["itunes:3"], "guest")
             .unwrap();
+        store
+            .lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE provider_cache SET expires_at=?1 WHERE namespace=?2 AND key='itunes:3'",
+                params![
+                    (chrono::Utc::now() - chrono::Duration::days(1)).to_rfc3339(),
+                    GUEST_CATALOG_TRACKS
+                ],
+            )
+            .unwrap();
+        for extra in 1..=2 {
+            store
+                .cache_guest_lookup(&song(GUEST_LISTING_LIMIT + extra))
+                .unwrap();
+        }
         assert!(store.public_catalog_track("itunes:1").unwrap().is_none());
         assert!(store.public_catalog_track("itunes:2").unwrap().is_some());
+        assert!(store.public_catalog_track("itunes:3").unwrap().is_some());
     }
 
     #[test]
