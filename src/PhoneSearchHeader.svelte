@@ -15,7 +15,7 @@
   import PhoneSheet from "./PhoneSheet.svelte";
   import FilterWindow from "./FilterWindow.svelte";
 
-  let { back, party, types, type, onType, field, typeButton = $bindable(), showType = true, pages, filters, onReset, onFilter, filterExpanded = false, filterControls, filterButton = $bindable(), badge = 0, alert = false, filterLabel = "Filters", typeLabel, typeName, filtersOpen = $bindable(false) }: Partial<PhoneSearchNav> & {
+  let { back, party, types, type, onType, field, typeButton = $bindable(), showType = true, pages, filters, onReset, onFilter, filterControl, filterPanel = false, filterExpanded = false, filterControls, filterButton = $bindable(), badge = 0, alert = false, filterLabel = "Filters", typeLabel, typeName, filtersOpen = $bindable(false) }: Partial<PhoneSearchNav> & {
     /** The field with its own controls (clear, submit, cancel). */
     field: Snippet;
     typeButton?: HTMLButtonElement;
@@ -27,6 +27,10 @@
     onReset?: () => void;
     /** For a page that has its own filter window. */
     onFilter?: () => void;
+    /** A page whose list bar already has the filter button and window puts it here. */
+    filterControl?: Snippet;
+    /** `filters` is the shared filter panel. */
+    filterPanel?: boolean;
     filterExpanded?: boolean;
     filterControls?: string;
     filterButton?: HTMLButtonElement;
@@ -66,7 +70,9 @@
     <button type="button" class="phone-search-type" aria-haspopup="dialog" aria-expanded={typesOpen} aria-label={`Show: ${typeName ?? typeLabel ?? current?.label ?? "All"}`}
       bind:this={typeButton} onclick={() => typesOpen = true}><span>{typeLabel ?? current?.label ?? "All"}</span><span aria-hidden="true">▾</span></button>
   {/if}
-  {#if filters || onFilter}
+  {#if filterControl}
+    {@render filterControl()}
+  {:else if filters || onFilter}
     <button type="button" class="phone-filters-open" class:filters-active={badge > 0 || alert} aria-haspopup="dialog" aria-expanded={onFilter ? filterExpanded : filtersOpen} aria-controls={filterControls} aria-label={label}
       bind:this={filterButton} onclick={() => { if (onFilter) onFilter(); else filtersOpen = true; }}>
       <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4" /></svg>
@@ -97,7 +103,7 @@
   </PhoneSheet>
 {/if}
 {#if filtersOpen && filters}
-  <FilterWindow {onReset} onClose={() => filtersOpen = false}>{@render filters()}</FilterWindow>
+  <FilterWindow {onReset} panel={filterPanel} onClose={() => filtersOpen = false}>{@render filters()}</FilterWindow>
 {/if}
 
 <style>

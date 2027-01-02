@@ -25,7 +25,7 @@
   import ListHeader from "./ListHeader.svelte";
   import FilterPanel from "./FilterPanel.svelte";
   import { matchesListFilter } from "./lib/list-filter";
-  import { defaultState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
+  import { chosenValues, defaultState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
   import Tabs from "./Tabs.svelte";
   import RegionalSongChart from "./RegionalSongChart.svelte";
   import ChartInfo from "./ChartInfo.svelte";
@@ -34,7 +34,6 @@
   import PopularAlbums, { type AlbumRows } from "./PopularAlbums.svelte";
   import InfoPopover from "./InfoPopover.svelte";
   import { defaultPopularFilters, periodId, periodLabel, periodYears, popularKey, FIRST_YEAR, thisYear, POPULAR_DECADES, POPULAR_TYPES, type PopularFilters, type PopularState, type PopularType } from "./lib/popular-albums";
-  import SortMenu from "./SortMenu.svelte";
   import { roundRobinPages, scrollPage } from "./lib/auto-page";
   import PhoneSearchHeader, { type PhoneSearchNav } from "./PhoneSearchHeader.svelte";
   import { initialRegionalChart } from "./lib/regional-song-chart-types";
@@ -88,8 +87,6 @@
   let sequence = 0;
   let artistPageScope = $state(0);
   const trimmed = $derived(browser.draft.trim());
-  const trimmedGenre = $derived(browser.genreDraft.trim());
-  const validGenre = $derived(/[\p{L}\p{N}]/u.test(trimmedGenre) && Array.from(trimmedGenre).length <= PLACE_GENRE_LIMIT);
   const rows = $derived(artistPlaceRows(browser, allowLibrary));
   // Narrows what is loaded; it never asks the catalogs again.
   let loadedFilter = $state("");
@@ -108,10 +105,10 @@
   const phoneTypeLabel = $derived(activeMode === "popular" ? "Popular albums" : activeMode !== "charts" ? "Artists"
     : regionalChart.countryCode ? `${territoryLabel(regionalChart.countryCode)} · Top songs` : "Top songs");
   const popularActive = $derived([!popularDefault, popularFilters.countryCode, popularFilters.genre, popularFilters.type !== "album", popularFilters.compilations].filter(Boolean).length);
-  let genreDraft = $state(""), fromDraft = $state(""), toDraft = $state("");
+  let fromDraft = $state(""), toDraft = $state("");
   $effect(() => {
     const { fromYear, toYear, genre } = popularFilters;
-    untrack(() => { fromDraft = String(fromYear); toDraft = String(Math.min(toYear, thisYear())); genreDraft = genre; });
+    untrack(() => { fromDraft = String(fromYear); toDraft = String(Math.min(toYear, thisYear())); });
   });
   // Song chart: a phone has the country in the filter window, wide layouts in the page's row.
   const chartSpec = $derived(phoneNav ? chartFilterSpec : { ...chartFilterSpec, extras: [] });
@@ -130,15 +127,21 @@
   }
   const validYears = $derived(/^\d{4}$/.test(fromDraft) && /^\d{4}$/.test(toDraft) && Number(fromDraft) >= FIRST_YEAR && Number(toDraft) >= Number(fromDraft) && Number(toDraft) <= thisYear());
   const popularSpec: ListFilterSpec = $derived({ id: "popular-albums", extras: [
-    { id: "period", label: "Period", section: "type", none: "", chips: true, choices: [...POPULAR_DECADES.map(year => ({ id: String(year), label: `${year}s` })), { id: "earlier", label: "Earlier" }] },
-    { id: "genre", label: "Genre", section: "type", none: "", chips: true, choices: [{ id: "", label: "Any" }, ...GENRES.map(name => ({ id: name.toLowerCase(), label: name })),
-      ...(popularFilters.genre && !GENRES.some(name => name.toLowerCase() === popularFilters.genre) ? [{ id: popularFilters.genre, label: popularFilters.genre }] : [])] },
-    { id: "type", label: "Type", section: "type", none: "album", chips: true, choices: POPULAR_TYPES },
+    { id: "period", label: "Period", section: "type", none: "2020", chips: true, transient: true, choices: [...POPULAR_DECADES.map(year => ({ id: String(year), label: `${year}s` })), { id: "earlier", label: "Earlier" }] },
+    { id: "genre", label: "Genre", ariaLabel: "Genre tag", section: "type", multi: { custom: true }, chips: true, placeholder: "Another genre", maxLength: 60, transient: true,
+      choices: GENRES.map(name => ({ id: name.toLowerCase(), label: name })) },
+    { id: "type", label: "Type", section: "type", none: "album", chips: true, transient: true, choices: POPULAR_TYPES },
+    { id: "compilations", label: "Compilations and live albums", section: "type", none: "out", chips: true, transient: true,
+      choices: [{ id: "out", label: "Left out" }, { id: "in", label: "Included" }] },
   ] });
-  const popularView: ListFilterState = $derived({ ...defaultState(popularSpec), extras: { period: periodId(popularFilters), genre: popularFilters.genre, type: popularFilters.type } });
+  const popularView: ListFilterState = $derived({ ...defaultState(popularSpec), extras: { period: periodId(popularFilters), genre: popularFilters.genre,
+    type: popularFilters.type, compilations: popularFilters.compilations ? "in" : "out" } });
   function choosePopular(next: ListFilterState) {
-    const { period, genre = "", type = "album" } = next.extras;
-    setPopular({ ...(period && period !== periodId(popularFilters) ? periodYears(period) : {}), genre, type: type as PopularType });
+    const { period, type = "album", compilations } = next.extras;
+    // One genre at a time: the one just added replaces the other.
+    const genres = chosenValues(next, "genre");
+    const genre = (genres.find(value => value.toLowerCase() !== popularFilters.genre) ?? genres[0] ?? "").toLowerCase();
+    setPopular({ ...(period && period !== periodId(popularFilters) ? periodYears(period) : {}), genre, type: type as PopularType, compilations: compilations === "in" });
   }
   function resetFilters() {
     if (activeMode === "charts") { chooseChart({ ...chartFilterState(regionalChart), sort: "country" }); return; }
@@ -148,12 +151,35 @@
     applyFilters({ genre: "", genreDraft: "", relationship: "any" });
   }
   const chosenGenre = $derived(GENRES.find(name => name.toLowerCase() === browser.genre.toLowerCase()) ?? browser.genre);
-  const genreSpec: ListFilterSpec = $derived({ id: "artist-places", extras: [{ id: "genre", label: "Genre", section: "type", none: "", chips: true,
-    choices: [{ id: "", label: "Any" }, ...GENRES.map(name => ({ id: name, label: name })), ...(chosenGenre && !GENRES.includes(chosenGenre) ? [{ id: chosenGenre, label: chosenGenre }] : [])] }] });
-  const genreView: ListFilterState = $derived({ ...defaultState(genreSpec), extras: { genre: chosenGenre } });
   const morePlaces = $derived(browser.places.some(place => Boolean(place.catalog.nextOffset) || Boolean(place.library.nextOffset)));
   const hasCatalog = $derived(browser.source === "all");
   const sortAvailable = $derived((!progress || progress.kind === "popularity") && browser.places.some(place => place.catalog.items.length));
+  // The artists' filter window is the shared panel.
+  const artistSpec: ListFilterSpec = $derived({ id: "artist-places",
+    ...(hasCatalog && allowPopularity && browser.places.length ? { sorts: [{ id: "name", label: "A–Z", fixed: true, disabled: !sortAvailable }, { id: "popular", label: "Popular", fixed: true, disabled: !sortAvailable }] } : {}),
+    extras: [
+      ...(allowLibrary ? [{ id: "source", label: "Source", ariaLabel: "Artist source", section: "source" as const, none: "all", chips: true, transient: true,
+        choices: [{ id: "all", label: "All matches" }, { id: "library", label: "In my library" }] }] : []),
+      ...(browser.places.length ? [{ id: "relationship", label: "Place relationship", section: "type" as const, none: "any", chips: true, transient: true,
+        choices: [{ id: "any", label: "Any" }, { id: "begin", label: "Birth or formation" }, { id: "associated", label: "Main association" }] }] : []),
+      ...(browser.places.length || browser.genre ? [{ id: "genre", label: "Genre", ariaLabel: "Genre tag", section: "type" as const, multi: { custom: true }, chips: true, placeholder: "Another genre", maxLength: PLACE_GENRE_LIMIT, transient: true,
+        choices: GENRES.map(name => ({ id: name, label: name })) }] : []),
+      ...(browser.places.length ? [{ id: "pictures", label: "Pictures", section: "view" as const, none: "shown", chips: true, transient: true,
+        choices: [{ id: "shown", label: "Shown" }, { id: "hidden", label: "Hidden" }] }] : []),
+    ] });
+  const artistView: ListFilterState = $derived({ ...defaultState(artistSpec), sort: browser.sort,
+    extras: { source: browser.source, relationship: browser.relationship, genre: chosenGenre, pictures: artistPictures.show ? "shown" : "hidden" } });
+  function chooseArtistFilter(next: ListFilterState) {
+    const { source, relationship, pictures } = next.extras;
+    if (pictures) artistPictures.show = pictures !== "hidden";
+    if (next.sort !== browser.sort && (next.sort === "name" || next.sort === "popular")) chooseSort(next.sort);
+    if (source && source !== browser.source) chooseSource(source as PlaceSource);
+    if (relationship && relationship !== browser.relationship) applyFilters({ relationship: relationship as PlaceRelationship });
+    // One genre at a time: the one just added replaces the other; pressing the chosen one removes it.
+    const genres = chosenValues(next, "genre");
+    const genre = Array.from(genres.find(value => value.toLowerCase() !== chosenGenre.toLowerCase()) ?? genres[0] ?? "").slice(0, PLACE_GENRE_LIMIT).join("");
+    if (genre.toLowerCase() !== browser.genre.toLowerCase()) chooseGenre(genre);
+  }
   const slots = $derived(PLACE_ROWS - loadedArtistPlaceRows(browser));
   const countries = $derived(browser.places.length > 0 && browser.places.every(place => isCountry(place.area)));
   const selectedIds = $derived(new Set(browser.places.map(place => place.area.mbid)));
@@ -416,30 +442,8 @@
 </script>
 
 
-{#snippet artistSource()}
-  {#if allowLibrary}
-    <label>Artist source
-      <select value={browser.source} onchange={event => chooseSource(event.currentTarget.value as PlaceSource)}>
-        <option value="all">All matches</option><option value="library">In my library</option>
-      </select>
-    </label>
-  {/if}
-{/snippet}
-
 {#snippet modeTabs()}
   <Tabs label="By place mode" value={activeMode} onchange={chooseMode} items={modes} />
-{/snippet}
-
-{#snippet draftControls()}
-  <div class="controls">
-    {@render artistSource()}
-    {#if browser.genre}
-      <button type="button" class="draft-genre" aria-label={`Remove genre ${browser.genre}`}
-        onclick={() => browser = { ...browser, genre: "", genreDraft: "" }}>
-        Genre · {browser.genre} <span aria-hidden="true">×</span>
-      </button>
-    {/if}
-  </div>
 {/snippet}
 
 {#snippet countryButtons()}
@@ -496,29 +500,29 @@
   {/if}
 {/snippet}
 
+<!-- What the popular albums' window adds to the shared panel. -->
+{#snippet popularMore()}
+  <form class="years" aria-label="Own years" onsubmit={event => { event.preventDefault(); if (validYears) setPopular({ fromYear: Number(fromDraft), toYear: Number(toDraft) }); }}>
+    <label>From<input inputmode="numeric" maxlength="4" bind:value={fromDraft} /></label>
+    <label>To<input inputmode="numeric" maxlength="4" bind:value={toDraft} /></label>
+    <button type="submit" disabled={!validYears}>Apply years</button>
+  </form>
+  {#if phoneNav}
+    <label class="popular-country">Country {@render popularCountrySelect()}</label>
+    <InfoPopover label="About this ranking">{@render popularInfo()}</InfoPopover>
+  {/if}
+{/snippet}
+
 {#snippet popularChoices()}
-  <div class="controls popular-window">
-    <div class="popular-panel"><FilterPanel spec={popularSpec} noDefaults bind:filter={() => popularView, choosePopular} /></div>
-    <form class="years" aria-label="Own years" onsubmit={event => { event.preventDefault(); if (validYears) setPopular({ fromYear: Number(fromDraft), toYear: Number(toDraft) }); }}>
-      <label>From<input inputmode="numeric" maxlength="4" bind:value={fromDraft} /></label>
-      <label>To<input inputmode="numeric" maxlength="4" bind:value={toDraft} /></label>
-      <button type="submit" disabled={!validYears}>Apply years</button>
-    </form>
-    <form aria-label="Another genre" onsubmit={event => { event.preventDefault(); setPopular({ genre: genreDraft.trim().toLowerCase() }); }}>
-      <input type="search" class="genre-other" maxlength="60" placeholder="Another genre" aria-label="Genre tag" enterkeyhint="search" bind:value={genreDraft} />
-      <button type="submit" class="sr-only">Apply genre</button>
-    </form>
-    {#if phoneNav}<label>Country {@render popularCountrySelect()}</label>{/if}
-    <label class="check"><input type="checkbox" checked={popularFilters.compilations} onchange={event => setPopular({ compilations: event.currentTarget.checked })} /> Include compilations and live albums</label>
-    {#if phoneNav}<details><summary>About this ranking</summary>{@render popularInfo()}</details>{/if}
-  </div>
+  <FilterPanel spec={popularSpec} noDefaults bind:filter={() => popularView, choosePopular} externalActive={popularActive > 0} onExternalReset={resetFilters} children={popularMore} />
+{/snippet}
+
+{#snippet chartMore()}
+  {#if phoneNav && regionalChart.result}<InfoPopover label="About this chart"><ChartInfo result={regionalChart.result} /></InfoPopover>{/if}
 {/snippet}
 
 {#snippet chartChoices()}
-  <div class="controls">
-    <div class="popular-panel"><FilterPanel spec={chartSpec} noDefaults bind:filter={() => chartFilterState(regionalChart), chooseChart} /></div>
-    {#if phoneNav && regionalChart.result}<details><summary>About this chart</summary><ChartInfo result={regionalChart.result} /></details>{/if}
-  </div>
+  <FilterPanel spec={chartSpec} noDefaults bind:filter={() => chartFilterState(regionalChart), chooseChart} externalActive={chartActive > 0} onExternalReset={resetFilters} children={chartMore} />
 {/snippet}
 
 {#snippet phoneField()}
@@ -534,74 +538,34 @@
   {/if}
 {/snippet}
 
-{#snippet placeSort()}
-  {#if hasCatalog && allowPopularity}
-    <SortMenu label="Sort artists" showOrder field={browser.sort} dir="asc" defaultField="name"
-      options={[{ id: "name", label: "A–Z", fixed: true, group: "Order" }, { id: "popular", label: "Popular", fixed: true, group: "Order" }]}
-      disabled={!sortAvailable}
-      onchange={order => { if (order === "name" || order === "popular") chooseSort(order); }} />
-  {/if}
+{#snippet matchesInfo()}
+  <p>Matches use exact MusicBrainz places and country associations. Birth or formation can miss artists listed under a city within the selected country.</p>
+  {#if allowLibrary}<p>Your library results cover artists with known locations or exact matches among the loaded MusicBrainz artists.</p>{/if}
+  {#if browser.genre}<p>Genre tags can include narrower styles. Choosing Folk also finds folk rock.</p>{/if}
+  {#if browser.sort === "popular"}<p>Popular ranks the loaded catalog matches by their lifetime worldwide ListenBrainz listeners. Artists without counts appear last.</p>{/if}
 {/snippet}
 
-<!-- The genre choice of the shared filter panel: chips, with a field for any other genre. -->
-{#snippet genreChoice()}
-  <div class="genre">
-    <FilterPanel spec={genreSpec} noDefaults bind:filter={() => genreView, next => chooseGenre(next.extras.genre ?? "")} />
-    <form aria-label="Filter artists by genre" onsubmit={event => { event.preventDefault(); if (validGenre) chooseGenre(trimmedGenre); }}>
-      <input type="search" class="genre-other" maxlength={PLACE_GENRE_LIMIT * 2} value={browser.genreDraft} placeholder="Another genre" aria-label="Genre tag" enterkeyhint="search"
-        oninput={event => browser = { ...browser, genreDraft: Array.from(event.currentTarget.value).slice(0, PLACE_GENRE_LIMIT).join("") }} />
-      <button type="submit" class="sr-only" disabled={!validGenre || trimmedGenre.toLowerCase() === browser.genre.toLowerCase()}>Apply genre</button>
-    </form>
-  </div>
+{#snippet loadedOnly()}
+  {#if rows.length && morePlaces}<p class="loaded-only">The text filter covers only the {rows.length} loaded; more exist.</p>{/if}
 {/snippet}
 
-<!-- Order: sort, filters, then the source. -->
-{#snippet placeFilters()}
-  <div class="controls">
-    {@render placeSort()}
-    <label>Place relationship
-      <select value={browser.relationship} onchange={event => applyFilters({ relationship: event.currentTarget.value as PlaceRelationship })}>
-        <option value="any">Any relationship</option>
-        <option value="begin">Birth or formation</option>
-        <option value="associated">Main association</option>
-      </select>
-    </label>
-    {@render genreChoice()}
-    {@render artistSource()}
-    <fieldset class="view-choice"><legend>View</legend><label class="check"><input type="checkbox" checked={artistPictures.show} onchange={event => artistPictures.show = event.currentTarget.checked} /> Show pictures</label></fieldset>
-  </div>
-{/snippet}
-
-{#snippet coverage()}
-  <div class="coverage">
-    {#if rows.length}<strong>{rows.length} {rows.length === 1 ? "artist" : "artists"} loaded</strong>{/if}
-    {#if browser.genre}<span>Genre filter · {browser.genre}</span>{/if}
-    {#if browser.sort === "popular"}<span>Worldwide listeners · ListenBrainz</span>{/if}
-    <details>
-      <summary>About matches</summary>
-      <p>Matches use exact MusicBrainz places and country associations. Birth or formation can miss artists listed under a city within the selected country.</p>
-      {#if allowLibrary}<p>Your library results cover artists with known locations or exact matches among the loaded MusicBrainz artists.</p>{/if}
-      {#if browser.genre}<p>Genre tags can include narrower styles. Choosing Folk also finds folk rock.</p>{/if}
-      {#if browser.sort === "popular"}<p>Popular ranks the loaded catalog matches by their lifetime worldwide ListenBrainz listeners. Artists without counts appear last.</p>{/if}
-    </details>
-  </div>
-{/snippet}
-
-{#snippet narrowLoaded()}
-  {#if rows.length}
-    <ListHeader bind:value={loadedFilter} ariaLabel="Filter loaded artists" listName="loaded artists" resultCount={shownRows.length} totalCount={rows.length} noun="artist" />
-    {#if morePlaces}<p class="loaded-only">Covers only the {rows.length} loaded; more exist.</p>{/if}
-  {/if}
+{#snippet artistMore()}
+  {@render loadedOnly()}
+  {#if phoneNav && browser.places.length}<InfoPopover label="About matches">{@render matchesInfo()}</InfoPopover>{/if}
 {/snippet}
 
 {#snippet phoneFilters()}
   {@render modeChoice()}
-  {#if activeMode === "popular"}{@render popularChoices()}{:else if activeMode === "charts"}{@render chartChoices()}{:else if filterable}{@render filterChoices()}{/if}
-{/snippet}
-
-{#snippet filterChoices()}
-  {#if activeMode === "artists"}
-    {#if browser.places.length}{@render narrowLoaded()}{@render placeFilters()}{@render coverage()}{:else}{@render draftControls()}{/if}
+  {#if activeMode === "popular"}
+    {@render popularChoices()}
+  {:else if activeMode === "charts"}
+    {@render chartChoices()}
+  {:else if filterable}
+    {#if rows.length}
+      <ListHeader bind:value={loadedFilter} ariaLabel="Filter loaded artists" listName="loaded artists" resultCount={shownRows.length} totalCount={rows.length} noun="artist" />
+    {/if}
+    <FilterPanel spec={artistSpec} noDefaults bind:filter={() => artistView, chooseArtistFilter} count={rows.length ? shownRows.length : undefined} noun="artist"
+      externalActive={activeFilters > 0} onExternalReset={resetFilters} children={artistMore} />
   {/if}
 {/snippet}
 
@@ -610,7 +574,7 @@
     {#if phoneNav}
       <PhoneSearchHeader {...phoneNav} field={phoneField} bind:filtersOpen onReset={activeMode === "artists" && activeFilters || activeMode === "popular" && popularActive || activeMode === "charts" && chartActive ? resetFilters : undefined}
         typeLabel={phoneTypeLabel} typeName={`${phoneTypeLabel} by place`}
-        filters={modes.length > 1 || activeMode === "popular" || filterable ? phoneFilters : undefined}
+        filterPanel filters={modes.length > 1 || activeMode === "popular" || filterable ? phoneFilters : undefined}
         badge={activeMode === "artists" ? activeFilters : activeMode === "popular" ? popularActive : chartActive} />
     {/if}
     <div class="heading"><h1 tabindex="-1" bind:this={heading}>{title}</h1></div>
@@ -634,18 +598,24 @@
     {#if modes.length > 1 && !phoneNav}{@render modeTabs()}{/if}
     {#if activeMode === "popular" && !phoneNav}
       {@render popularChips()}
-      <ListHeader compact ariaLabel="Filters" listName="popular albums" options={popularChoices} activeCount={popularActive} onClear={popularActive ? resetFilters : undefined} />
+      <ListHeader compact ariaLabel="Filters" listName="popular albums" spec={popularSpec} bind:filter={() => popularView, next => choosePopular(next!)} panelExtra={popularMore}
+        activeCount={popularActive} badgeCount={popularActive} onClear={resetFilters} />
       <InfoPopover label="About this ranking">{@render popularInfo()}</InfoPopover>
     {/if}
     {#if activeMode === "charts" && !phoneNav}
-      <ListHeader compact ariaLabel="Filters" listName="top songs" options={chartChoices} activeCount={chartActive} onClear={chartActive ? resetFilters : undefined} />
+      <ListHeader compact ariaLabel="Filters" listName="top songs" spec={chartSpec} bind:filter={() => chartFilterState(regionalChart), next => chooseChart(next!)}
+        activeCount={chartActive} badgeCount={chartActive} onClear={resetFilters} />
       {#if regionalChart.result}
         <small class="chart-date">Shazam · to <time datetime={regionalChart.result.asOf}>{regionalChart.result.asOf}</time></small>
         <InfoPopover label="About this chart"><ChartInfo result={regionalChart.result} /></InfoPopover>
       {/if}
     {/if}
     {#if activeMode === "artists" && !phoneNav}
-      {#if filterable}<ListHeader compact ariaLabel="Filters" listName="artists" options={filterChoices} activeCount={activeFilters} onClear={activeFilters ? resetFilters : undefined} />{/if}
+      {#if filterable}
+        <ListHeader compact sortName="Sort artists" sortText fieldInPanel={rows.length > 0} bind:value={loadedFilter} ariaLabel="Filters" listName="loaded artists" spec={artistSpec} bind:filter={() => artistView, next => chooseArtistFilter(next!)}
+          resultCount={rows.length ? shownRows.length : undefined} totalCount={rows.length} noun="artist" panelExtra={artistMore} activeCount={activeFilters} badgeCount={activeFilters} onClear={resetFilters} />
+        {#if browser.places.length}<InfoPopover label="About matches">{@render matchesInfo()}</InfoPopover>{/if}
+      {/if}
     {/if}
     </div>
     {#if activeMode === "charts"}
@@ -769,8 +739,6 @@
 {/if}
 
 <style>
-  .view-choice { border: 0; margin: 0; padding: 0; min-width: 0; }
-  .view-choice legend { padding: 0; font-size: 12px; color: var(--muted); }
   .artists { list-style: none; margin: 0; padding: 0; }
   .mode-choice { display: grid; grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr)); gap: 6px; }
   .mode-choice button { min-width: 0; min-height: 44px; margin: 0; padding-inline: 4px; white-space: normal; }
@@ -778,10 +746,7 @@
   .place-row:not(.phone) { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-bottom: .5rem; }
   .place-row :global(.country-chips) { margin: 0; }
   .row-label { font-weight: 700; }
-  .genre { display: grid; gap: 6px; min-width: 0; flex: 1 1 100%; }
   /* One extra in the shared panel: its section heading and footer have nothing to add. */
-  .genre :global(:is(h3, .fp-footer)) { display: none; }
-  .genre-other { width: 100%; max-width: 20rem; min-height: 40px; box-sizing: border-box; }
   .loaded-only { margin: 0; color: var(--muted); font-size: 12px; }
   form.phone-field { display: flex; flex: 1; flex-wrap: nowrap; min-width: 0; margin: 0; }
   .phone-field .place-query { flex: 1; width: 100%; }
@@ -801,13 +766,12 @@
   .popular-chips { display: flex; align-items: center; gap: 4px; min-width: 0; }
   .popular-chip { flex: none; white-space: nowrap; }
   span.popular-chip { font-size: 12px; font-weight: 600; padding: .3rem .65rem; border: 1px solid var(--line); border-radius: var(--preset-corner, 999px); }
-  .popular-window { align-items: start; }
-  .popular-panel { flex: 1 1 100%; min-width: 0; }
-  .popular-panel :global(:is(h3, .fp-footer)) { display: none; }
   .years { margin: 0; }
   .years input { width: 5.5rem; }
   .check { display: flex; align-items: center; gap: .4rem; width: 100%; }
   .check input { width: auto; min-height: 0; }
+  .popular-country { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
+  .popular-country select { width: 100%; }
   .heading, .selection, form, .controls { display: flex; flex-wrap: wrap; gap: .5rem; align-items: end; }
   .place-continuations { display: flex; flex-wrap: wrap; gap: .5rem; margin-block-start: .5rem; }
   .heading { justify-content: space-between; align-items: center; margin-bottom: .3rem; }
@@ -828,15 +792,9 @@
     padding: .35rem .65rem; white-space: normal; text-align: start; overflow-wrap: anywhere;
   }
   .country-shortcut span { font-size: 1.15rem; line-height: 1; }
-  .genre { margin: 0; }
   /* A wide page keeps the selects on one row and the genre choice under them. */
-  :global(.app-shell:not(.phone)) .genre { order: 1; }
-  .draft-genre { white-space: normal; overflow-wrap: anywhere; }
-  .genre .place-query { flex-basis: 8rem; }
   input, select, button { min-width: 0; max-width: 100%; min-height: 34px; }
   input { width: 100%; }
-  .coverage { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem .8rem; margin-block: .6rem; font-size: .8rem; color: var(--muted); }
-  .coverage strong { color: var(--text); }
   details[open] { flex-basis: 100%; }
   summary { cursor: pointer; color: var(--accent); padding-block: .35rem; }
   ul { margin: .6rem 0; padding: 0; list-style: none; }
@@ -844,13 +802,9 @@
   .result { display: grid; width: 100%; gap: .18rem; padding: .5rem .65rem; white-space: normal; text-align: start; }
   @container (max-width: 22rem) {
     .place-query { flex-basis: 55%; }
-    .selection, .controls, .genre { column-gap: .35rem; }
+    .selection, .controls { column-gap: .35rem; }
     .country-heading { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     .selection:has(.country-heading:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
-    .genre { flex-basis: 12rem; }
-    .genre .place-query { flex-basis: 5rem; }
-    .genre button, .selection button { padding-inline: .5rem; }
-    .coverage { column-gap: .5rem; }
   }
   .country-chips { display: flex; flex-wrap: wrap; gap: .35rem; margin: 0; }
   .country-chips li { margin: 0; }
