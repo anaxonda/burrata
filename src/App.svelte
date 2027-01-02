@@ -309,6 +309,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { CannotSaveFileError } from "./lib/save-text-file";
   import { ADDRESS_CHANGE_NOTE, getGuestPlaylistStore } from "./lib/guest-playlists";
   import InfoPopover from "./InfoPopover.svelte";
+  import { shortPlayTime } from "./lib/play-time";
   import { trackArtworkSources } from "./lib/catalog-artwork";
   import BrandMark from "./BrandMark.svelte";
   import AppearanceSettings from "./AppearanceSettings.svelte";
@@ -8418,13 +8419,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (revision !== guestPermissionRevision || view !== "favorites" || Boolean(options) !== hasReleaseRange
         || (options && JSON.stringify(options) !== JSON.stringify(localPageOptions()))) return;
     void playTrackList(list, shuffle);
-  }
-  /** "Jan 1, 10:58 PM"; a play older than twelve months says its date and year instead of the hour. */
-  function shortPlayTime(playedAt: string) {
-    const date = new Date(playedAt);
-    const yearAgo = new Date();
-    yearAgo.setFullYear(yearAgo.getFullYear() - 1);
-    return date.toLocaleString(undefined, date < yearAgo ? { month: "short", day: "numeric", year: "numeric" } : { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   }
   function playHistoryList(shuffle: boolean) {
     void playTrackList(displayedHistoryItems.map(item => item.track), shuffle);
