@@ -38,6 +38,7 @@ pub use burrata_engine::backup_frontend_preferences;
 pub use burrata_engine::backup_manager;
 pub use burrata_engine::backup_staging;
 pub use burrata_engine::backup_state;
+use burrata_engine::profile_lock;
 pub use burrata_providers::bandcamp;
 pub use burrata_providers::bandcamp_artist_catalog;
 pub use burrata_providers::bandcamp_artist_http;
@@ -3882,7 +3883,7 @@ pub(crate) struct AppState {
     discovery: Arc<discovery::DiscoveryService>,
     autotag: Arc<autotag::AutoTagger>,
     store: Arc<Store>,
-    _profile_lock: backup_manager::ProfileLock,
+    _profile_lock: Arc<profile_lock::ProfileLock>,
     profile_dir: PathBuf,
     factory_reset_freeze: Arc<std::sync::Mutex<Option<storage::RestorePermit>>>,
     backup_manager: Arc<backup_manager::BackupManager>,
@@ -10085,6 +10086,28 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
     }))
 }
 
+/// The library belongs to another program: say so and leave without touching it.
+fn quit_without_profile(app: &tauri::AppHandle, error: &profile_lock::LockError) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+    eprintln!("Burrata: {error}");
+    let message = match error {
+        profile_lock::LockError::Busy { holder: Some(profile_lock::Owner::Server), .. } =>
+            "Burrata's background player has your library open. Stop it (burrata-cli stop), then open Burrata again.".to_owned(),
+        profile_lock::LockError::Busy { .. } =>
+            "Your library is already open in another Burrata. Close it, then open Burrata again.".to_owned(),
+        profile_lock::LockError::Io(message) => message.clone(),
+    };
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+    let handle = app.clone();
+    app.dialog()
+        .message(message)
+        .title("Burrata")
+        .kind(MessageDialogKind::Error)
+        .show(move |_| handle.exit(1));
+}
+
 /// Mark entry into the desktop executable before CLI mode selection.
 #[doc(hidden)]
 pub fn mark_process_start() {
@@ -10164,13 +10187,18 @@ pub fn run() {
             let dir = override_data_dir.map(PathBuf::from).unwrap_or(app.path().app_data_dir()?);
             std::fs::create_dir_all(&dir)?;
             let dir = std::fs::canonicalize(&dir)?;
+            // One owner, before anything touches the profile. Tauri restart starts
+            // its replacement process before this process exits; it waits here, so
+            // a restored database pair is never swapped under open writers.
+            let profile_lock = match profile_lock::acquire(&dir, profile_lock::Owner::App) {
+                Ok(lock) => lock,
+                Err(error) => {
+                    quit_without_profile(app.handle(), &error);
+                    return Ok(());
+                }
+            };
             burrata_store::sqlite_tmp::init(&dir);
             failure_log::initialize(&dir);
-            // Tauri restart starts its replacement process before this process
-            // exits. Keep the profile locked until process teardown so a
-            // restored database pair is never swapped under open writers.
-            let profile_lock = backup_manager::acquire_profile_lock(&dir)
-                .map_err(std::io::Error::other)?;
             let reset_at_startup = factory_reset::prepare_startup(
                 &dir, backup_manager::pending_restore_exists(&dir).map_err(std::io::Error::other)?,
             ).map_err(std::io::Error::other)?;
@@ -10259,7 +10287,12 @@ pub fn run() {
             ).map_err(std::io::Error::other)?);
             store.set_play_stats_source(history.clone());
             history.spawn_stats_backfill();
+            // Both databases are open and current: a daemon of this version may open them.
+            let recorded = profile_lock::record_app_version(&dir, env!("CARGO_PKG_VERSION"));
             let mut diagnostics=Vec::new();
+            if let Err(error) = recorded {
+                diagnostics.push(error);
+            }
             if let Err(error) = backup_manager::finalize_pending_restore(&dir) {
                 diagnostics.push(format!("Restore cleanup needs review: {error}"));
             }
@@ -10990,7 +11023,8 @@ pub fn run() {
         .expect("Cannot start Burrata")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
-                let state = app.state::<AppState>();
+                // Absent when another program had the library.
+                let Some(state) = app.try_state::<AppState>() else { return };
                 if let Some(share) = network_share::global() { share.shutdown_for_exit(); }
                 // Stop download workers so unfinished jobs are left resumable, not half-written.
                 let workers = state.automation.service_ctx();

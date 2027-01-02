@@ -1,5 +1,5 @@
 use burrata_daemon::{default_data_dir, start, DaemonConfig, FileConfig, DEFAULT_LISTEN};
-use std::{net::SocketAddr, path::PathBuf, process::ExitCode};
+use std::{net::SocketAddr, path::PathBuf, process::ExitCode, time::Duration};
 
 const HELP: &str = "burrata-daemon: headless Burrata automation server
 
@@ -35,6 +35,10 @@ OPTIONS:
                         UNSUPPORTED (use a browser or app as the player)
     --shutdown-on-stdin-eof
                         stop gracefully when the launching process closes stdin
+    --quit-when-idle SECONDS
+                        quit after this long with nothing playing, no download
+                        running and no request; `burrata-cli stop` may also ask
+                        it to quit (what `burrata-cli start` uses)
     --secrets-file PATH keep connector credentials (Lidarr, Jellyfin, slskd, ...)
                         in this encrypted owner-only file (key in PATH.key)
                         instead of the OS keyring. Without it the daemon uses
@@ -68,6 +72,7 @@ enum Parsed {
     Run {
         config: DaemonConfig,
         shutdown_on_stdin_eof: bool,
+        quit_when_idle: Option<Duration>,
     },
     Token(PathBuf, Vec<String>),
     Fingerprint(PathBuf),
@@ -88,6 +93,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     let mut web_ui: Option<PathBuf> = None;
     let mut secrets_file: Option<PathBuf> = None;
     let mut shutdown_on_stdin_eof = false;
+    let mut quit_when_idle = None;
     let mut args = args;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -119,6 +125,14 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
             "--no-speakers" => speakers = false,
             "--shutdown-on-stdin-eof" => shutdown_on_stdin_eof = true,
             "--remote-manage" => remote_manage = true,
+            "--quit-when-idle" => {
+                let seconds: u64 = args
+                    .next()
+                    .and_then(|text| text.parse().ok())
+                    .filter(|seconds| *seconds > 0)
+                    .ok_or("--quit-when-idle needs a number of seconds")?;
+                quit_when_idle = Some(Duration::from_secs(seconds));
+            }
             "--secrets-file" => {
                 secrets_file = Some(PathBuf::from(
                     args.next().ok_or("--secrets-file needs a value")?,
@@ -244,9 +258,11 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     config.chain = chain;
     config.secrets_file = secrets_file.or_else(|| file.secrets_file.map(PathBuf::from));
     config.web_ui = web_ui.or_else(|| file.web_ui.map(PathBuf::from));
+    config.quit_on_request = quit_when_idle.is_some();
     Ok(Parsed::Run {
         config,
         shutdown_on_stdin_eof,
+        quit_when_idle,
     })
 }
 
@@ -262,6 +278,28 @@ async fn termination() {
     }
     #[cfg(not(unix))]
     let _ = tokio::signal::ctrl_c().await;
+}
+
+/// Resolve when a daemon started with `--quit-when-idle` should go: asked to, or unused.
+async fn no_longer_wanted(daemon: &burrata_daemon::RunningDaemon, quiet: Option<Duration>) {
+    let Some(quiet) = quiet else {
+        return std::future::pending().await;
+    };
+    let mut unused_since = tokio::time::Instant::now();
+    let every = (quiet / 4).min(Duration::from_secs(60));
+    let mut check = tokio::time::interval(every);
+    loop {
+        tokio::select! {
+            _ = daemon.quit.notified() => return,
+            _ = check.tick() => {
+                if daemon.in_use(quiet) {
+                    unused_since = tokio::time::Instant::now();
+                } else if unused_since.elapsed() >= quiet {
+                    return;
+                }
+            }
+        }
+    }
 }
 
 /// Only an owned launch opts into watching stdin. The detached thread avoids
@@ -295,11 +333,12 @@ fn main() -> ExitCode {
 
 #[tokio::main]
 async fn run_with_runtime() -> ExitCode {
-    let (config, shutdown_on_stdin_eof) = match parse(std::env::args().skip(1)) {
+    let (config, shutdown_on_stdin_eof, quit_when_idle) = match parse(std::env::args().skip(1)) {
         Ok(Parsed::Run {
             config,
             shutdown_on_stdin_eof,
-        }) => (config, shutdown_on_stdin_eof),
+            quit_when_idle,
+        }) => (config, shutdown_on_stdin_eof, quit_when_idle),
         Ok(Parsed::Exit(code)) => return code,
         Ok(Parsed::Fingerprint(data_dir)) => {
             return match burrata_daemon::tls::read_fingerprint(&data_dir) {
@@ -416,6 +455,7 @@ async fn run_with_runtime() -> ExitCode {
     let restarting = tokio::select! {
         _ = termination() => false,
         _ = stdin_eof(shutdown_on_stdin_eof) => false,
+        _ = no_longer_wanted(&daemon, quit_when_idle) => false,
         _ = restart.wait() => true,
     };
     if restarting {

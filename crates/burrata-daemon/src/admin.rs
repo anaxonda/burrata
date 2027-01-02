@@ -63,6 +63,15 @@ fn backend(data_dir: &Path) -> Result<Backend, String> {
                 _lock: lock,
             });
         }
+        // The app holds the same lock but has no device routes to ask.
+        if burrata_engine::profile_lock::holder(data_dir)
+            == Some(burrata_engine::profile_lock::Owner::App)
+        {
+            return Err(
+                "the Burrata app has this library open: manage devices in the app, or close it first"
+                    .into(),
+            );
+        }
         let discovery = std::fs::read(data_dir.join(FULL_FILE))
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok());

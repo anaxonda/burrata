@@ -105,6 +105,17 @@ pub fn stage(profile: &Path, protected_paths: &[PathBuf]) -> Result<(), String> 
     )
 }
 
+/// A reset the app has staged but not finished: nothing else may open the
+/// databases it is about to move.
+pub fn pending(profile: &Path) -> Result<bool, String> {
+    Ok(read_journal(profile)?.is_some_and(|journal| {
+        matches!(
+            journal.phase,
+            Phase::Staged | Phase::Moving { .. } | Phase::Applied
+        )
+    }))
+}
+
 pub fn prepare_startup(profile: &Path, restore_pending: bool) -> Result<Startup, String> {
     let Some(mut journal) = read_journal(profile)? else {
         return Ok(Startup::Idle);

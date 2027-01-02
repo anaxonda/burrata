@@ -208,7 +208,7 @@ pub fn offline_guest_defaults(
     {
         return Err("Share on network must be on to manage guest sessions or admission".into());
     }
-    let _lock = crate::lock_data_dir(data_dir)?;
+    let _lock = crate::lock_for_host(data_dir)?;
     let devices = tokens::TokenStore::open(data_dir)?;
     if tool == "get_guest_access" {
         return Ok(json!({
@@ -1314,7 +1314,7 @@ pub struct EmbeddedHost {
     /// Answers devices on the network that search for a typed owner code.
     _announce: Option<burrata_remote::discover::Responder>,
     _sync_permissions: Option<Arc<dyn burrata_service::device_sync::TokenMinter>>,
-    _lock: crate::DataDirLock,
+    _lock: std::sync::Arc<burrata_engine::profile_lock::ProfileLock>,
 }
 
 impl EmbeddedHost {
@@ -1532,7 +1532,7 @@ pub async fn start_embedded(
     let data_dir = config.data_dir.clone();
     std::fs::create_dir_all(&data_dir)
         .map_err(|error| format!("cannot create {}: {error}", data_dir.display()))?;
-    let lock = crate::lock_data_dir(&data_dir)?;
+    let lock = crate::lock_for_host(&data_dir)?;
     let chosen = match config.visible {
         Some(visible) => {
             let (tailscale_ip, lan_ip) = if config.physical_lan_only {
@@ -2319,7 +2319,7 @@ mod listening_tests {
         assert!(set(json!({"permissions": policy, "guestId": "fixture"})).is_err());
         assert_eq!(std::fs::read(&token_file).unwrap(), original);
 
-        let running_lease = crate::lock_data_dir(data).unwrap();
+        let running_lease = crate::lock_for_host(data).unwrap();
         assert!(set(json!({"permissions": policy})).is_err());
         drop(running_lease);
 

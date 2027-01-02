@@ -43,57 +43,10 @@ const OWNED_ARCHIVES_KEY: &str = "backupOwnedArchives.v1";
 const RESTORE_SNAPSHOT_ATTEMPTS: u32 = 4;
 const RESTORE_PERMIT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 const PENDING_RESTORE_FILE: &str = ".burrata-pending-restore.json";
-const PROFILE_LOCK_FILE: &str = ".burrata-profile.lock";
 const MAX_ARCHIVE_FILE_NAME: usize = 128;
-const PROFILE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 const FRONTEND_CHECKPOINT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 const MAX_FRONTEND_CHECKPOINT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FRONTEND_CHECKPOINTS: usize = 4;
-
-/// An exclusive advisory lock held for the lifetime of the application
-/// process. Tauri restart starts the replacement process before the old
-/// process exits, so cold restore waits on this lock before touching stores.
-pub struct ProfileLock {
-    _file: File,
-}
-
-pub fn acquire_profile_lock(data_dir: &Path) -> Result<ProfileLock, String> {
-    acquire_profile_lock_with_timeout(data_dir, PROFILE_LOCK_WAIT)
-}
-
-fn acquire_profile_lock_with_timeout(
-    data_dir: &Path,
-    timeout: std::time::Duration,
-) -> Result<ProfileLock, String> {
-    let profile_dir = fs::canonicalize(data_dir)
-        .map_err(|error| format!("Cannot resolve Burrata profile directory: {error}"))?;
-    let path = profile_dir.join(PROFILE_LOCK_FILE);
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&path)
-        .map_err(|error| format!("Cannot open Burrata profile lock: {error}"))?;
-    let started = std::time::Instant::now();
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(ProfileLock { _file: file }),
-            Err(std::fs::TryLockError::Error(error)) => {
-                return Err(format!("Cannot lock Burrata profile: {error}"));
-            }
-            Err(std::fs::TryLockError::WouldBlock) => {
-                if started.elapsed() >= timeout {
-                    return Err(
-                        "Another Burrata process still owns this profile; retry after it closes."
-                            .into(),
-                    );
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-        }
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -5709,20 +5662,6 @@ mod tests {
         fs::remove_file(marker_path).unwrap();
         assert!(!destination_is_mounted(destination.path(), Some(&marker)));
         assert!(!destination_is_mounted(destination.path(), None));
-    }
-
-    #[test]
-    fn profile_lock_reports_contention_and_releases_with_owner() {
-        let profile = tempfile::tempdir().unwrap();
-        let owner =
-            acquire_profile_lock_with_timeout(profile.path(), std::time::Duration::ZERO).unwrap();
-        assert!(
-            acquire_profile_lock_with_timeout(profile.path(), std::time::Duration::ZERO).is_err()
-        );
-        drop(owner);
-        assert!(
-            acquire_profile_lock_with_timeout(profile.path(), std::time::Duration::ZERO).is_ok()
-        );
     }
 
     #[test]
