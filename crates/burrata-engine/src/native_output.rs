@@ -8297,6 +8297,7 @@ esac
                 input: "fixture.wav".into(),
                 ffmpeg: "unused".into(),
                 headers: vec![],
+                transport: Default::default(),
                 decoder_hint: None,
                 cenc: None,
             },

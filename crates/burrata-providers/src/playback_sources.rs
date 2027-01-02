@@ -29949,6 +29949,7 @@ mod play_anyway_tests {
                 input: String::new(),
                 ffmpeg: std::path::PathBuf::new(),
                 headers: vec![],
+                transport: Default::default(),
                 decoder_hint: None,
                 cenc: None,
             },
