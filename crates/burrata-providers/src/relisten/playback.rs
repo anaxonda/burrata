@@ -5,6 +5,7 @@
 use super::{calendar_date, LiveError, Relisten, ShowDetails, Source, Track as TapeSong};
 use burrata_core::{
     audio_quality::{HiResCap, QualityTarget},
+    audio_source::TransportPolicy,
     models::Track,
 };
 use chrono::NaiveDate;
@@ -65,13 +66,7 @@ impl Audio {
 
 /// HTTPS on archive.org or one of its servers, with nothing else in the address.
 fn archive_url(url: &Url) -> bool {
-    url.scheme() == "https"
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.port().is_none()
-        && url
-            .host_str()
-            .is_some_and(|host| host == "archive.org" || host.ends_with(".archive.org"))
+    TransportPolicy::ArchiveOnly.allows(url)
 }
 
 fn download_url(raw: &str) -> Option<Url> {
@@ -170,6 +165,24 @@ pub fn library_track(detail: &ShowDetails, source: &Source, index: usize) -> Opt
         provenance,
         ..Default::default()
     })
+}
+
+/// The song as the archive itself describes it, with nothing from this library.
+pub async fn public_track(relisten: &Relisten, provider_id: &str) -> Option<Track> {
+    let identity = Identity::parse(provider_id)?;
+    let detail = relisten
+        .load_show(&identity.artist_id, &identity.show_id)
+        .await
+        .ok()?;
+    let source = detail
+        .sources
+        .iter()
+        .find(|source| source.id == identity.source_id)?;
+    let index = source
+        .tracks
+        .iter()
+        .position(|song| song.id == identity.track_id)?;
+    library_track(&detail, source, index)
 }
 
 /// One request without following redirects: the status and where it points.

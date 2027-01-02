@@ -581,6 +581,7 @@ mod tests {
             headers: vec![],
             decoder_hint: None,
             cenc: None,
+            transport: Default::default(),
         }
     }
 
@@ -846,6 +847,7 @@ mod tests {
             decoder_hint: None,
 
             cenc: None,
+            transport: Default::default(),
         };
         registry.register(7, "youtube:video12345".into(), source, None, false, None);
         assert!(registry.matches_registered_youtube_source(7, "youtube:video12345"));
@@ -859,6 +861,7 @@ mod tests {
             decoder_hint: None,
 
             cenc: None,
+            transport: Default::default(),
         };
         registry.register(9, "youtube:video12345".into(), radio, None, true, None);
         assert!(!registry.matches_registered_youtube_source(9, "youtube:video12345"));

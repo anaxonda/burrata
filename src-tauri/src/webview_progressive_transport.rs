@@ -968,6 +968,7 @@ mod tests {
                 headers: Vec::new(),
                 decoder_hint: None,
                 cenc: None,
+                transport: Default::default(),
             },
             0.,
             f64::from(SECONDS),
@@ -1195,6 +1196,7 @@ mod tests {
                             headers: Vec::new(),
                             decoder_hint: None,
                             cenc: None,
+                            transport: Default::default(),
                         })
                     })
                 }

@@ -236,8 +236,16 @@ async fn show(
         }
     }
     let store = ctx.store.clone();
+    // Read before leaving this call's thread, which takes who is calling with it.
+    let guest = burrata_store::storage::is_guest_call();
     tokio::task::spawn_blocking(move || {
         store.cache_missing_tracks(&tracks)?;
+        // Guests read concert listings from their own list, filled by what they opened.
+        if guest {
+            for track in &tracks {
+                store.remember_guest_concert_track(track)?;
+            }
+        }
         // The songs were saved when the concert opened, before their names were known.
         for track in &tracks {
             if track.provenance["concert"]["titleSource"].is_object()
@@ -265,7 +273,7 @@ async fn show(
 }
 
 /// The owner's setlist.fm key, when this concert lacks song names and the caller may use it:
-/// not a guest, and not a read-only credential.
+/// the owner only. A paired device that may control playback is not the owner.
 async fn setlist_key(ctx: &ServiceCtx, detail: &ShowDetails) -> Option<String> {
     let lacking = |source: &Source| {
         source
@@ -273,7 +281,11 @@ async fn setlist_key(ctx: &ServiceCtx, detail: &ShowDetails) -> Option<String> {
             .iter()
             .any(|song| setlistfm::unclear(&song.title))
     };
-    if !crate::dispatch::may_spend() || !detail.sources.iter().any(lacking) {
+    // No remote caller at all: the app itself.
+    let owner = crate::device_sync::CALLER
+        .try_with(|caller| caller.owner)
+        .unwrap_or(true);
+    if !owner || !crate::dispatch::may_spend() || !detail.sources.iter().any(lacking) {
         return None;
     }
     let connections = ctx.connections.clone();

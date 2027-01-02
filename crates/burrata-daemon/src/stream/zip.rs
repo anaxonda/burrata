@@ -667,6 +667,7 @@ fn reason(code: &str) -> &'static str {
         "LOOKUP_TIMEOUT" => "finding it took too long",
         "TOO_LARGE" => "too large",
         "LIVE_SOURCE" => "a live station cannot be saved",
+        "DOWNLOAD_REFUSED" => "concert recordings can only be played",
         "BUSY" | "RATE_LIMITED" => "the server was too busy",
         _ => UNREADABLE,
     }
