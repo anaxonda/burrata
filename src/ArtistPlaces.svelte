@@ -28,12 +28,15 @@
   import { chosenValues, defaultState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
   import Tabs from "./Tabs.svelte";
   import RegionalSongChart from "./RegionalSongChart.svelte";
+  import ChartInfo from "./ChartInfo.svelte";
+  import { territoryLabel } from "./lib/territory-label";
+  import { applyChartFilter, chartFilterSpec, chartFilterState, regionalChartCountries } from "./lib/regional-song-chart";
   import PopularAlbums, { type AlbumRows } from "./PopularAlbums.svelte";
   import InfoPopover from "./InfoPopover.svelte";
   import { defaultPopularFilters, periodId, periodLabel, periodYears, popularKey, FIRST_YEAR, thisYear, POPULAR_DECADES, POPULAR_TYPES, type PopularFilters, type PopularState, type PopularType } from "./lib/popular-albums";
   import { roundRobinPages, scrollPage } from "./lib/auto-page";
   import PhoneSearchHeader, { type PhoneSearchNav } from "./PhoneSearchHeader.svelte";
-  import { initialRegionalChart, type RegionalChartEntry } from "./lib/regional-song-chart-types";
+  import { initialRegionalChart } from "./lib/regional-song-chart-types";
   import { getScrollTop, setScrollTop } from "./lib/page-scroll";
   import {
     areaQualifier, artistPlaceRows, confirmsArtistPlace, emptyPlaceBrowse, emptyPlacePage,
@@ -45,7 +48,7 @@
     isBusyError, MUSICBRAINZ_BUSY, savedAgo,
   } from "./lib/artist-places";
 
-  let { phoneNav, call, entry, initialState, allowLibrary, allowPopularity, allowChart = false, albumRows, onModeChange, onOpenArtist, onOpenChartSong }: {
+  let { phoneNav, call, entry, initialState, allowLibrary, allowPopularity, allowChart = false, albumRows, onModeChange, onOpenArtist }: {
     /** Phone: this page draws the one top row, with the place field in it. */
     phoneNav?: PhoneSearchNav;
     call: <T>(command: string, args: Record<string, unknown>) => Promise<T>;
@@ -59,7 +62,6 @@
     /** The app's title names the page: "Popular albums" has its own. */
     onModeChange?: (mode: "artists" | "charts" | "popular") => void;
     onOpenArtist: (artist: ArtistPlace) => void;
-    onOpenChartSong?: (song: RegionalChartEntry) => void;
   } = $props();
 
   type BrowseMode = "initial" | "more" | "retry";
@@ -99,14 +101,26 @@
   const popularDefault = $derived(periodId(popularFilters) === "2020");
   // One country for all three choices: the places chosen for artists, else the one chosen for albums.
   const sharedCountries = $derived(countryCodes.length ? countryCodes : popularFilters.countryCode ? [popularFilters.countryCode] : []);
-  // A phone has no row for the choice: its type button reads it. The chips already say the country.
-  const phoneTypeLabel = $derived(activeMode === "popular" ? "Popular albums" : activeMode === "charts" ? "Top songs" : "Artists");
+  // A phone has no row for the choice: its type button reads it. Chips already say the country, except for the song chart.
+  const phoneTypeLabel = $derived(activeMode === "popular" ? "Popular albums" : activeMode !== "charts" ? "Artists"
+    : regionalChart.countryCode ? `${territoryLabel(regionalChart.countryCode)} · Top songs` : "Top songs");
   const popularActive = $derived([!popularDefault, popularFilters.countryCode, popularFilters.genre, popularFilters.type !== "album", popularFilters.compilations].filter(Boolean).length);
   let fromDraft = $state(""), toDraft = $state("");
   $effect(() => {
     const { fromYear, toYear, genre } = popularFilters;
     untrack(() => { fromDraft = String(fromYear); toDraft = String(Math.min(toYear, thisYear())); });
   });
+  // Song chart: a phone has the country in the filter window, wide layouts in the page's row.
+  const chartSpec = $derived(phoneNav ? chartFilterSpec : { ...chartFilterSpec, extras: [] });
+  const chartActive = $derived(regionalChart.sort === "country" ? 0 : 1);
+  function chooseChart(next: ListFilterState) {
+    const updated = applyChartFilter(regionalChart, next);
+    const moved = updated.countryCode !== regionalChart.countryCode;
+    regionalChart = updated;
+    // One country for the page's choices, unless artist places already name it.
+    if (moved && !countryCodes.length) setPopular({ countryCode: updated.countryCode });
+  }
+  const chooseChartCountry = (country: string) => chooseChart({ ...chartFilterState(regionalChart), extras: { country } });
   function setPopular(patch: Partial<PopularFilters>) {
     const filters = { ...popularFilters, ...patch };
     if (popularKey(filters) !== popularKey(popularFilters)) browser = { ...browser, popular: { ...popular, filters } };
@@ -130,6 +144,7 @@
     setPopular({ ...(period && period !== periodId(popularFilters) ? periodYears(period) : {}), genre, type: type as PopularType, compilations: compilations === "in" });
   }
   function resetFilters() {
+    if (activeMode === "charts") { chooseChart({ ...chartFilterState(regionalChart), sort: "country" }); return; }
     if (activeMode === "popular") { setPopular(defaultPopularFilters()); return; }
     loadedFilter = "";
     browser = { ...browser, source: "all", sort: "name" };
@@ -141,7 +156,7 @@
   const sortAvailable = $derived((!progress || progress.kind === "popularity") && browser.places.some(place => place.catalog.items.length));
   // The artists' filter window is the shared panel.
   const artistSpec: ListFilterSpec = $derived({ id: "artist-places",
-    ...(hasCatalog && allowPopularity && browser.places.length ? { sorts: [{ id: "name", label: "A–Z", fixed: true }, { id: "popular", label: "Popular", fixed: true, disabled: !sortAvailable }] } : {}),
+    ...(hasCatalog && allowPopularity && browser.places.length ? { sorts: [{ id: "name", label: "A–Z", fixed: true, disabled: !sortAvailable }, { id: "popular", label: "Popular", fixed: true, disabled: !sortAvailable }] } : {}),
     extras: [
       ...(allowLibrary ? [{ id: "source", label: "Source", ariaLabel: "Artist source", section: "source" as const, none: "all", chips: true, transient: true,
         choices: [{ id: "all", label: "All matches" }, { id: "library", label: "In my library" }] }] : []),
@@ -502,6 +517,14 @@
   <FilterPanel spec={popularSpec} noDefaults bind:filter={() => popularView, choosePopular} externalActive={popularActive > 0} onExternalReset={resetFilters} children={popularMore} />
 {/snippet}
 
+{#snippet chartMore()}
+  {#if phoneNav && regionalChart.result}<InfoPopover label="About this chart"><ChartInfo result={regionalChart.result} /></InfoPopover>{/if}
+{/snippet}
+
+{#snippet chartChoices()}
+  <FilterPanel spec={chartSpec} noDefaults bind:filter={() => chartFilterState(regionalChart), chooseChart} externalActive={chartActive > 0} onExternalReset={resetFilters} children={chartMore} />
+{/snippet}
+
 {#snippet phoneField()}
   {#if activeMode === "popular"}
     <div class="phone-places">{@render popularChips()}</div>
@@ -535,6 +558,8 @@
   {@render modeChoice()}
   {#if activeMode === "popular"}
     {@render popularChoices()}
+  {:else if activeMode === "charts"}
+    {@render chartChoices()}
   {:else if filterable}
     {#if rows.length}
       <ListHeader bind:value={loadedFilter} ariaLabel="Filter loaded artists" listName="loaded artists" resultCount={shownRows.length} totalCount={rows.length} noun="artist" />
@@ -547,16 +572,22 @@
 <section class="places" aria-label={title} bind:this={section}>
   <div class="content">
     {#if phoneNav}
-      <PhoneSearchHeader {...phoneNav} field={phoneField} bind:filtersOpen onReset={activeMode === "artists" && activeFilters || activeMode === "popular" && popularActive ? resetFilters : undefined}
+      <PhoneSearchHeader {...phoneNav} field={phoneField} bind:filtersOpen onReset={activeMode === "artists" && activeFilters || activeMode === "popular" && popularActive || activeMode === "charts" && chartActive ? resetFilters : undefined}
         typeLabel={phoneTypeLabel} typeName={`${phoneTypeLabel} by place`}
         filterPanel filters={modes.length > 1 || activeMode === "popular" || filterable ? phoneFilters : undefined}
-        badge={activeMode === "artists" ? activeFilters : activeMode === "popular" ? popularActive : 0} />
+        badge={activeMode === "artists" ? activeFilters : activeMode === "popular" ? popularActive : chartActive} />
     {/if}
     <div class="heading"><h1 tabindex="-1" bind:this={heading}>{title}</h1></div>
     <!-- Wide layouts: one row with the page choice, the place and the filter window. -->
     <div class="place-row" class:phone={Boolean(phoneNav)}>
     <!-- Wide layouts: the country first, then what to list for it. -->
     {#if activeMode === "popular" && !phoneNav}{@render popularCountrySelect()}{/if}
+    {#if activeMode === "charts" && !phoneNav}
+      <select aria-label="Chart country" value={regionalChart.countryCode} onchange={event => chooseChartCountry(event.currentTarget.value)}>
+        <option value="" disabled>Choose a country</option>
+        {#each regionalChartCountries as option (option.code)}<option value={option.code}>{option.label}</option>{/each}
+      </select>
+    {/if}
     {#if activeMode === "artists" && !phoneNav}
       {#if browser.places.length}
         {#if countries}<span class="row-label" aria-hidden="true">Countries</span>{@render countryButtons()}
@@ -571,16 +602,24 @@
         activeCount={popularActive} badgeCount={popularActive} onClear={resetFilters} />
       <InfoPopover label="About this ranking">{@render popularInfo()}</InfoPopover>
     {/if}
+    {#if activeMode === "charts" && !phoneNav}
+      <ListHeader compact ariaLabel="Filters" listName="top songs" spec={chartSpec} bind:filter={() => chartFilterState(regionalChart), next => chooseChart(next!)}
+        activeCount={chartActive} badgeCount={chartActive} onClear={resetFilters} />
+      {#if regionalChart.result}
+        <small class="chart-date">Shazam · to <time datetime={regionalChart.result.asOf}>{regionalChart.result.asOf}</time></small>
+        <InfoPopover label="About this chart"><ChartInfo result={regionalChart.result} /></InfoPopover>
+      {/if}
+    {/if}
     {#if activeMode === "artists" && !phoneNav}
       {#if filterable}
-        <ListHeader compact fieldInPanel={rows.length > 0} bind:value={loadedFilter} ariaLabel="Filters" listName="loaded artists" spec={artistSpec} bind:filter={() => artistView, next => chooseArtistFilter(next!)}
+        <ListHeader compact sortName="Sort artists" sortText fieldInPanel={rows.length > 0} bind:value={loadedFilter} ariaLabel="Filters" listName="loaded artists" spec={artistSpec} bind:filter={() => artistView, next => chooseArtistFilter(next!)}
           resultCount={rows.length ? shownRows.length : undefined} totalCount={rows.length} noun="artist" panelExtra={artistMore} activeCount={activeFilters} badgeCount={activeFilters} onClear={resetFilters} />
         {#if browser.places.length}<InfoPopover label="About matches">{@render matchesInfo()}</InfoPopover>{/if}
       {/if}
     {/if}
     </div>
     {#if activeMode === "charts"}
-      <RegionalSongChart {call} selectedCountries={sharedCountries} bind:state={regionalChart} onOpenSong={song => onOpenChartSong?.(song)} />
+      <RegionalSongChart {call} selectedCountries={sharedCountries} bind:state={regionalChart} />
     {:else if activeMode === "popular" && albumRows}
       <PopularAlbums {call} state={popular} rows={albumRows} onState={next => browser = { ...browser, popular: next }} />
     {:else}
@@ -723,6 +762,7 @@
   :global(.app-shell:not(.phone)) .places { padding-inline: .75rem; padding-block-start: .25rem; }
   :global(.app-shell:not(.phone)) .place-row select { width: auto; }
   :global(.app-shell.phone) .places { padding-block-start: .25rem; }
+  .chart-date { color: var(--muted); font-size: .75rem; }
   .popular-chips { display: flex; align-items: center; gap: 4px; min-width: 0; }
   .popular-chip { flex: none; white-space: nowrap; }
   span.popular-chip { font-size: 12px; font-weight: 600; padding: .3rem .65rem; border: 1px solid var(--line); border-radius: var(--preset-corner, 999px); }

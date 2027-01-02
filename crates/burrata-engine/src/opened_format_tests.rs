@@ -40,6 +40,7 @@ fn generate(directory: &std::path::Path, fixture: &Fixture) -> AudioSource {
         headers: vec![],
         decoder_hint: None,
         cenc: None,
+        transport: Default::default(),
     }
 }
 
@@ -357,6 +358,7 @@ fn ffmpeg_samples_wait_for_the_description_when_lower_quality_is_skipped() {
         headers: vec![],
         decoder_hint: None,
         cenc: None,
+        transport: Default::default(),
     };
     // The description comes after `delay_ms`, or never; the reading thread ends right after it, or never.
     let check = |guarded: bool, codec: Option<&'static str>, delay_ms: u64, ends: bool| {

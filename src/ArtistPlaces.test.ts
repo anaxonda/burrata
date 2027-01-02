@@ -61,11 +61,8 @@ function setup(props: Record<string, unknown>) {
       await tick();
       expect(button.getAttribute("aria-expanded")).toBe("false");
     },
-    select: (label: string, value: string) => {
-      const select = [...target.querySelectorAll<HTMLSelectElement>("select")].find(node => node.parentElement?.textContent?.trim().startsWith(label))!;
-      select.value = value;
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    },
+    select: (label: string, choice: string) => [...target.querySelectorAll<HTMLButtonElement>(`[role="group"][aria-label="${label}"] button`)]
+      .find(node => node.textContent?.trim() === choice)!.click(),
   };
 }
 
@@ -161,7 +158,7 @@ it("merges exact local membership and sends only public artist IDs to optional p
   expect(call).toHaveBeenLastCalledWith("get_artist_popularity", { artistMbids: [catalogA, catalogB] });
   expect(view.rows()[0]!.textContent).toContain("Zulu");
   await view.sort("name");
-  view.select("Artist source", "library");
+  view.select("Artist source", "In my library");
   await settle();
   expect(view.rows().map(row => row.querySelector("strong")?.textContent)).toEqual(["Private Row", "Zulu"]);
   expect(call).toHaveBeenCalledTimes(4);
@@ -217,7 +214,7 @@ it("adds no Back step for choosing places or filters and has no second Back butt
   await settle();
   view.button("Folk")!.click();
   await settle();
-  view.select("Place relationship", "born");
+  view.select("Place relationship", "Birth or formation");
   await settle();
   view.button("Change place")?.click();
   view.action("Remove Chile")?.click();
@@ -268,8 +265,8 @@ it("adds Argentina to Chile without reloading Chile, keeping Folk, worldwide pop
   expect(view.rows().map(row => row.querySelector("strong")?.textContent)).toEqual(["Fixture Duo", "Fixture Ensemble"]);
   expect(view.rows()[1]?.textContent).toContain("chilean folk, folk rock");
   expect(view.target.textContent).toContain("lifetime worldwide ListenBrainz listeners");
-  expect(view.target.querySelector(".coverage > span:last-of-type")?.textContent).toContain("Worldwide listeners");
-  expect(view.target.querySelector(".coverage details")?.hasAttribute("open")).toBe(false);
+  // "About matches" stays folded behind the (i).
+  expect(view.target.querySelector(".place-row details.info-popover")?.hasAttribute("open")).toBe(false);
   expect(view.rows()[0]!.closest("details")).toBeNull();
   expect(call.mock.calls.filter(([tool, args]) => tool === "list_artists_by_area" && args.areaMbid === chile.mbid)).toHaveLength(2);
   view.button("Show more artists · Argentina")!.click();
@@ -310,10 +307,10 @@ it("applies custom genre only on submit and ignores an obsolete result after gen
   await settle();
   view.choose("Chile");
   await settle();
-  view.input('[aria-label="Filter artists by genre"] input', "música folk");
+  view.input('input[aria-label="Genre tag"]', "música folk");
   await settle();
   expect(call).toHaveBeenCalledTimes(2);
-  view.submit('[aria-label="Filter artists by genre"]');
+  view.button("Add")!.click();
   await settle();
   expect(call).toHaveBeenLastCalledWith("list_artists_by_area", {
     areaMbid: chile.mbid, relationship: "any", genre: "música folk", offset: 0, limit: 25,
@@ -355,9 +352,8 @@ const testChart = (countryCode = "CL", title = "Fixture title"): RegionalChart =
   })),
 });
 
-it("compares one selected country only after a click and retains artists and chart navigation state", async () => {
+it("loads the chart of one selected country when shown and retains artists and chart navigation state", async () => {
   const call = vi.fn().mockResolvedValue(testChart());
-  const onOpenChartSong = vi.fn();
   const initialState = {
     ...initialArtistPlaces(), genre: "Folk", genreDraft: "Folk", sort: "popular" as const,
     places: [
@@ -365,52 +361,51 @@ it("compares one selected country only after a click and retains artists and cha
       emptyPlaceBrowse(argentina),
     ],
   };
-  const props = { call, allowLibrary: false, allowPopularity: true, allowChart: true, onOpenChartSong };
+  const props = { call, allowLibrary: false, allowPopularity: true, allowChart: true };
   const view = setup({ ...props, initialState });
   await settle();
-  expect(view.target.textContent).toContain("Genre filter · Folk");
+  expect(view.target.querySelector('[aria-label="Genre tag"] [aria-pressed="true"]')?.textContent).toBe("Folk");
   view.button("Top songs")!.click();
   await settle();
-  expect(view.target.querySelector<HTMLSelectElement>(".song-chart form select")?.value).toBe("CL");
-  expect(call).not.toHaveBeenCalled();
-  view.submit();
-  await settle();
-  expect(call).toHaveBeenCalledExactlyOnceWith("get_regional_song_chart", { countryCode: "CL" });
+  const chosen = () => view.target.querySelector<HTMLSelectElement>('select[aria-label="Chart country"]')?.value;
+  expect(chosen()).toBe("CL");
+  expect(view.button("Compare with world")).toBeUndefined();
+  expect(call.mock.calls).toEqual([
+    ["get_regional_song_chart", { countryCode: "CL", worldRanks: false }], ["get_regional_song_chart", { countryCode: "CL" }],
+  ]);
   expect(view.target.textContent).toContain("2026-12-30");
-  expect(view.target.textContent).toContain("200 rank positions in each chart");
-  const method = view.target.querySelector<HTMLDetailsElement>(".song-chart details")!;
+  const method = view.target.querySelector<HTMLDetailsElement>(".place-row .info-popover")!;
   expect(method.open).toBe(false);
-  expect(method.textContent).toContain("share of listeners");
-  expect(view.target.querySelector('[aria-label="Chart songs"] li')!.closest("details")).toBeNull();
-  expect(view.target.textContent).toContain("Ambiguous global match");
+  expect(method.textContent).toContain("not listening");
+  const played = () => view.target.querySelectorAll('.song-chart li[data-track-index]');
   expect(view.target.querySelector(".sources a")?.getAttribute("href")).toBe(testChart().countryUrl);
-  expect(view.target.querySelectorAll('[aria-label="Chart songs"] li')).toHaveLength(25);
+  expect(played()).toHaveLength(25);
   view.button("Show more songs")!.click();
   await settle();
-  expect(view.target.querySelectorAll('[aria-label="Chart songs"] li')).toHaveLength(50);
-  view.select("Chart order", "higher");
-  await settle();
-  expect(view.target.querySelectorAll('[aria-label="Chart songs"] li')).toHaveLength(1);
-  expect(view.target.textContent).toContain("+11 places");
-  const descriptionId = view.action("Search for Fixture title 1 by Fixture Artist").getAttribute("aria-describedby");
-  expect(document.getElementById(descriptionId!)?.textContent).toBe("Chile #1 · World #12 · +11 places");
-  view.action("Search for Fixture title 1 by Fixture Artist").click();
-  expect(onOpenChartSong).toHaveBeenCalledExactlyOnceWith(testChart().entries[0]);
-  view.select("Chart order", "unmatched");
-  await settle();
-  expect(view.target.textContent).toContain("No exact global text match");
-  expect(view.target.textContent).not.toContain("Ambiguous global match");
+  expect(played()).toHaveLength(50);
+  const order = async (id: string) => {
+    if (!document.querySelector(`[data-sort="${id}"]`)) view.target.querySelector<HTMLButtonElement>(".place-row .list-header button")!.click();
+    await settle();
+    document.querySelector<HTMLButtonElement>(`[data-sort="${id}"]`)!.click();
+    await settle();
+  };
+  await order("higher");
+  expect(document.querySelector(".fp-dir")).toBeNull();
+  expect(played()).toHaveLength(1);
+  expect(view.target.textContent).toContain("#12 worldwide");
+  await order("unmatched");
+  expect(view.target.querySelector(".song-chart")?.textContent).not.toContain("worldwide");
 
   const snapshot = view.api.captureNavigation();
   await close();
   const restored = setup({ ...props, initialState: snapshot });
   await settle();
-  expect(restored.target.textContent).toContain("No exact global text match");
+  expect(restored.target.querySelectorAll(".song-chart li[data-track-index]").length).toBeGreaterThan(0);
   restored.button("Artists")!.click();
   await settle();
-  expect(restored.target.textContent).toContain("Genre filter · Folk");
+  expect(restored.target.querySelector('[aria-label="Genre tag"] [aria-pressed="true"]')?.textContent).toBe("Folk");
   expect(restored.rows()[0]?.textContent).toContain("Fixture Ensemble");
-  expect(call).toHaveBeenCalledTimes(1);
+  expect(call).toHaveBeenCalledTimes(2);
 });
 
 it("omits the chart tab without permission and discards a stale comparison after a country change", async () => {
@@ -427,22 +422,16 @@ it("omits the chart tab without permission and discards a stale comparison after
   const view = setup({ call, allowLibrary: false, allowPopularity: false, allowChart: true,
     initialState: { ...initialArtistPlaces(), mode: "charts", places: [emptyPlaceBrowse(chile)] } });
   await settle();
-  view.submit();
-  await settle();
-  expect(view.button("Compare with world")?.disabled).toBe(true);
-  view.select("Chart country", "AR");
-  await settle();
-  expect(view.button("Compare with world")?.disabled).toBe(false);
-  expect(call).toHaveBeenCalledTimes(1);
-  view.submit();
+  expect(call).toHaveBeenCalledTimes(2);
+  const select = view.target.querySelector<HTMLSelectElement>('select[aria-label="Chart country"]')!;
+  select.value = "AR";
+  select.dispatchEvent(new Event("change", { bubbles: true }));
   await settle();
   finishChile(testChart("CL", "Old chart"));
   await settle();
   expect(view.target.textContent).toContain("New chart");
   expect(view.target.textContent).not.toContain("Old chart");
-  expect(call.mock.calls).toEqual([
-    ["get_regional_song_chart", { countryCode: "CL" }], ["get_regional_song_chart", { countryCode: "AR" }],
-  ]);
+  expect(call.mock.calls.map(([, args]) => args.countryCode)).toEqual(["CL", "CL", "AR", "AR"]);
 });
 
 it("keeps same-name place search available and hides the shortcut only when the country is already listed", async () => {

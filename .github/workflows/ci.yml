@@ -660,7 +660,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.native == 'true' && !inputs.live_only && !inputs.test_filter && !inputs.vitest_files && (needs.changes.outputs.webui == 'true' || needs.changes.outputs.full == 'true')
     runs-on: ubuntu-22.04
-    timeout-minutes: 20
+    timeout-minutes: 40 # a cold compile alone takes 19
     env:
       RUSTC_WRAPPER: sccache
       SCCACHE_GHA_ENABLED: "true"

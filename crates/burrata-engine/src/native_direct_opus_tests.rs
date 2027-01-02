@@ -258,6 +258,7 @@ impl Fixture {
                 decoder_fingerprint: None,
             }),
             cenc: None,
+            transport: Default::default(),
         }
     }
 }

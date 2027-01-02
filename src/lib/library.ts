@@ -177,7 +177,7 @@ export const LIBRARY_ORIGIN_OPTIONS: ReadonlyArray<{ id: string; label: string }
   { id: "soundcloud", label: "SoundCloud" },
   { id: "deezer", label: "Deezer" },
   { id: "monochrome", label: "Monochrome" },
-  { id: "radio_song", label: "Radio metadata" },
+  { id: "radio_song", label: "Matched by name" },
 ];
 
 export const LIBRARY_ORIGIN_LABELS: Readonly<Record<string, string>> = {

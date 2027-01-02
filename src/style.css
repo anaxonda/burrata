@@ -811,18 +811,6 @@ tbody tr.rejected {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--raised) 82%, var(--accent));
 }
-.row-actions .row-download {
-  color: var(--accent-ink);
-  background: var(--accent);
-  border-color: var(--accent);
-  font-weight: 750;
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 18%, transparent);
-}
-.row-actions .row-download:hover:not(:disabled) {
-  color: var(--base);
-  filter: brightness(1.08);
-  box-shadow: 0 3px 12px color-mix(in srgb, var(--accent) 28%, transparent);
-}
 .row-actions .favorite {
   width: 27px;
   min-height: 0;
@@ -3105,7 +3093,7 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
   font-variant-numeric: tabular-nums;
 }
 /* Rave casts no shadows: no glow under filled buttons or the playing mark. */
-.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.row-actions .row-download, .row-actions .row-download:hover, .primary, .primary:active, .notification-stack .banner, .dropdown-menu, .bookmark-marker, .portrait, .info-content, .playlist-hero-cover) {
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.primary, .primary:active, .notification-stack .banner, .dropdown-menu, .bookmark-marker, .portrait, .info-content, .playlist-hero-cover) {
   box-shadow: none;
 }
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) .playing-indicator {

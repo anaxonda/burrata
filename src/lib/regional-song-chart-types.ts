@@ -12,6 +12,8 @@ export interface RegionalChart {
   windowDays: 7;
   countryUrl: string;
   worldUrl: string;
+  /** False when the list carries no worldwide ranks. */
+  worldAvailable?: boolean;
   entries: RegionalChartEntry[];
 }
 
@@ -24,6 +26,10 @@ export interface RegionalChartState {
   visible: number;
   failed?: boolean;
   evicted?: boolean;
+  /** The page's countries this country was last taken from. */
+  from?: string;
+  /** The list is shown and its worldwide ranks are still being read. */
+  ranksPending?: boolean;
 }
 
 export const CHART_PAGE_SIZE = 25;

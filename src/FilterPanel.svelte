@@ -160,8 +160,10 @@
           </button>
         {/each}
       </div>
-      <button type="button" class="fp-dir" aria-label={filter.dir === "asc" ? "Ascending" : "Descending"} aria-pressed={filter.dir === "desc"}
-        onclick={() => set({ ...filter, dir: filter.dir === "asc" ? "desc" : "asc" })}>{filter.dir === "asc" ? "Ascending ↑" : "Descending ↓"}</button>
+      {#if !spec.sorts.find(option => option.id === filter.sort)?.fixed}
+        <button type="button" class="fp-dir" aria-label={filter.dir === "asc" ? "Ascending" : "Descending"} aria-pressed={filter.dir === "desc"}
+          onclick={() => set({ ...filter, dir: filter.dir === "asc" ? "desc" : "asc" })}>{filter.dir === "asc" ? "Ascending ↑" : "Descending ↓"}</button>
+      {/if}
     </section>
   {/if}
 

@@ -4335,6 +4335,7 @@ mod webview_cenc_boundary_tests {
                         .unwrap(),
                 )
             }),
+            transport: Default::default(),
         }
     }
 
@@ -5254,6 +5255,7 @@ mod playback_metadata_tests {
             headers: vec![],
             decoder_hint: None,
             cenc: None,
+            transport: Default::default(),
         };
         assert!(!playback_relay_required(
             &direct_source,
@@ -7984,6 +7986,7 @@ async fn resolve_candidate_audio(
             }),
 
             cenc: None,
+            transport: Default::default(),
         };
         hls_transport = webview_audio_transport::is_hls(&source);
         if webview_audio_transport::needs_relay_for_normalization(
@@ -8039,6 +8042,7 @@ async fn resolve_candidate_audio(
                     decoder_hint: None,
 
                     cenc: None,
+                    transport: Default::default(),
                 },
                 detection_source_identity,
                 false,

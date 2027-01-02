@@ -90,6 +90,7 @@ fn audio_source(source: &RemoteSource, ffmpeg: &PathBuf) -> AudioSource {
         headers: Vec::new(),
         decoder_hint: hint,
         cenc: None,
+        transport: Default::default(),
     }
 }
 
