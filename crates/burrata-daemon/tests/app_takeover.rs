@@ -1,7 +1,7 @@
 //! The player taking over the app's library: the saved queue, a staged factory reset and a
 //! restore cut short. Made-up data only; credentials stay in memory.
 use burrata_daemon::{start, DaemonConfig, RunningDaemon};
-use burrata_engine::profile_lock;
+use burrata_engine::{playback_history::PlaybackHistory, profile_lock};
 use burrata_service::discovery::read_window;
 use burrata_store::{hooks::NoopStoreHooks, storage::Store};
 use reqwest::Client;
@@ -37,7 +37,9 @@ fn collections(dir: &Path) -> Vec<String> {
 /// An app library of this version with one collection.
 fn app_library(dir: &Path, collection: &str) {
     let store = library(dir);
-    profile_lock::record_app(&store, env!("CARGO_PKG_VERSION")).unwrap();
+    // The app's version, not this crate's.
+    let version = burrata_daemon::version::server_info().app_version;
+    profile_lock::record_app(&store, &version).unwrap();
     store
         .save_playback_checkpoint_and_engine(None, None, Some(&json!("native")))
         .unwrap();
@@ -60,14 +62,20 @@ async fn window_call(dir: &Path, name: &str, arguments: Value) -> Value {
     reply["structuredContent"]["result"].clone()
 }
 
+/// One queue entry with every field 0.1.67 writes (its `Track`, serialized): the unset ones
+/// are `null`, and only `playbackRange` and `dateAdded` are left out.
 fn track(id: &str, title: &str) -> Value {
     json!({
         "id": id, "provider": "youtube", "providerId": id,
         "sourceUrl": format!("https://www.youtube.com/watch?v={id}"),
         "artist": "Made Up", "title": title, "version": null, "album": null,
-        "label": null, "genre": null, "normalizedGenre": null,
-        "durationSeconds": 200.0, "bpm": null, "key": null, "artworkUrl": null,
-        "addedAt": null, "releaseDate": null, "year": null,
+        "albumArtist": null, "recordingDate": null, "trackNumber": null, "trackTotal": null,
+        "discNumber": null, "discTotal": null, "remixers": null, "label": null,
+        "genre": null, "normalizedGenre": null, "durationSeconds": 200.0, "bpm": null,
+        "key": null, "releaseDate": null, "artworkUrl": null, "isrc": null,
+        "catalogNumber": null, "rank": null, "previewUrl": null, "favorite": false,
+        "disposition": null, "localPath": null, "localAvailability": "none",
+        "assetId": null, "provenance": null,
     })
 }
 
@@ -77,7 +85,8 @@ fn old_queue() -> (Value, Value) {
     let tracks = [track("aaaaaaaaaaa", "One"), track("bbbbbbbbbbb", "Two")];
     (
         json!({"tracks": [tracks[0], tracks[1], tracks[0]],
-               "entryIds": ["e1", "e2", "e3"], "queueRevision": 7}),
+               "entryIds": ["e1", "e2", "e3"], "queueRevision": 7,
+               "queueLoudnessContexts": {}}),
         json!({"index": 1, "currentEntryId": "e2", "queueRevision": 7, "position": 23.5,
                "volume": 0.3, "repeat": "all", "shuffle": true, "finished": false}),
     )
@@ -228,9 +237,10 @@ async fn a_staged_reset_is_carried_out_exactly_once_by_whoever_starts_first() {
 async fn a_restore_cut_short_is_rolled_back_by_the_player() {
     for own_window in [true, false] {
         let dir = tempfile::tempdir().unwrap();
+        // Made without a player: one run in this process may still hold the files, and
+        // Windows then refuses to move them.
         app_library(dir.path(), "Old");
-        let first = running(dir.path(), true).await;
-        first.shutdown().await;
+        drop(PlaybackHistory::open(&dir.path().join("playback-history.sqlite")).unwrap());
 
         let data = fs::canonicalize(dir.path()).unwrap();
         let id = "5b1c8c1e-52d0-4c7e-9a53-2f4a3f0b9a11";
@@ -247,6 +257,14 @@ async fn a_restore_cut_short_is_rolled_back_by_the_player() {
                 }
             }
         }
+        // The backup made before every restore; its presence is required.
+        fs::create_dir_all(data.join("backup-recovery")).unwrap();
+        fs::write(
+            data.join("backup-recovery")
+                .join(format!("pre-restore-{id}.burrata-backup")),
+            b"made up",
+        )
+        .unwrap();
         let journal = json!({
             "transactionId": id, "snapshotId": id,
             "stageDirectory": stage, "recoveryDirectory": recovery,

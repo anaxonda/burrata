@@ -224,6 +224,20 @@ mod windows {
 
         #[test]
         fn a_handle_that_was_not_listed_stays_here() {
+            // In a process of its own: a child that another test starts at the same time
+            // takes every inheritable handle, this one included.
+            if std::env::var_os("BURRATA_HANDLE_TEST").is_none() {
+                let (_, module) = module_path!().split_once("::").unwrap();
+                let test = format!("{module}::a_handle_that_was_not_listed_stays_here");
+                let ran = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", &test, "--nocapture"])
+                    .env("BURRATA_HANDLE_TEST", "1")
+                    .output()
+                    .unwrap();
+                let said = String::from_utf8_lossy(&ran.stdout);
+                assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+                return;
+            }
             let dir = tempfile::tempdir().unwrap();
             let exclusive = || {
                 let mut options = File::options();
