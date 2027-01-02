@@ -29,10 +29,9 @@ fn library(files: usize) -> (tempfile::TempDir, Store) {
 }
 
 /// After an upgrade, listings are brought up to date in batches while the app
-/// is idle. Nothing to do must cost next to nothing. A batch still reads every
-/// waiting listing to find its own (measured 1 January 2027: 207 hundred steps
-/// for a batch of 50 with 100 files, 1,328 with 2,000): the budget keeps that
-/// from getting worse.
+/// is idle. Nothing to do must cost next to nothing, and a batch reads only its
+/// own listings, oldest first (1 January 2027: a batch of 50 with 500 files
+/// cost 443 hundred steps when every waiting listing was read first).
 #[test]
 fn a_listing_backfill_batch_stays_within_its_budget() {
     let files = 500;
@@ -51,5 +50,20 @@ fn a_listing_backfill_batch_stays_within_its_budget() {
     });
     println!("{files} files, hundred steps: nothing to do {idle}, one batch of 50 {batch}");
     assert!(idle <= 2, "nothing to do cost {idle} hundred steps");
-    assert!(batch <= 500, "one batch cost {batch} hundred steps");
+    assert!(batch <= 250, "one batch cost {batch} hundred steps");
+    let out_of_order: i64 = store
+        .lock_connection()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM (SELECT search_text, ROW_NUMBER() OVER (ORDER BY rowid) place
+                 FROM catalog_listings)
+             WHERE (place<=50) != (search_text IS NOT NULL)",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        out_of_order, 0,
+        "the batch is the oldest 50 waiting listings"
+    );
 }
