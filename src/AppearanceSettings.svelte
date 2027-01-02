@@ -57,20 +57,10 @@
   </SettingRow>
   {#if printTheme.enabled}
     <SettingRow label="Print palette" indent>
-      <select aria-label="Print palette" value={printTheme.palette} onchange={event => {
-        const choice = PRINT_PALETTES.find(option => option.value === event.currentTarget.value);
-        if (choice) onPrintTheme({ ...printTheme, palette: choice.value });
-      }}>
-        {#each PRINT_PALETTES as { value, label } (value)}<option {value}>{label}</option>{/each}
-      </select>
+      <SettingChoice label="Print palette" value={printTheme.palette} options={PRINT_PALETTES} onchange={value => { const choice = PRINT_PALETTES.find(option => option.value === value); if (choice) onPrintTheme({ ...printTheme, palette: choice.value }); }} />
     </SettingRow>
     <SettingRow label="Button corners" indent>
-      <select aria-label="Button corners" value={printTheme.corners} onchange={event => {
-        const choice = PRINT_CORNERS.find(option => option.value === event.currentTarget.value);
-        if (choice) onPrintTheme({ ...printTheme, corners: choice.value });
-      }}>
-        {#each PRINT_CORNERS as { value, label } (value)}<option {value}>{label}</option>{/each}
-      </select>
+      <SettingChoice label="Button corners" value={printTheme.corners} options={PRINT_CORNERS} onchange={value => { const choice = PRINT_CORNERS.find(option => option.value === value); if (choice) onPrintTheme({ ...printTheme, corners: choice.value }); }} />
     </SettingRow>
     <SettingRow label="Print theme defaults" indent wrap={false}>
       <button type="button" aria-label="Reset print theme" onclick={resetPrintTheme}>Reset</button>

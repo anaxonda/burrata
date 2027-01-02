@@ -58,7 +58,7 @@
   let {
     metadata, artworkLookup, albumTracks, resolveAlbumTracks, actionTrackCount = albumTracks.length, ownershipTotal = actionTrackCount, ownershipRelease, analysisIdentity, loading = false, ownsScroll = true, onArtistClick,
     onPlayAlbum, onQueueAlbum, playAlbumLabel = "▶︎ Play album", queueAlbumLabel = "＋ Queue album", onDownloadAlbum, downloadAlbumLabel = "Download album", onSearchAlbumSoulseek, onSearchAlbumYouTube, onChooseSources, soulseekSearchAvailable = false,
-    onAddAlbumToPlaylist, onSaveAlbum, saveAlbumLabel = "Save album", saving = false,
+    onAddAlbumToPlaylist, onSaveAlbum, saveAlbumLabel = "Save to Library", saving = false,
     trackListProps,
     filterValue = "", onFilterChange, sortValue = "sourceOrder", sortOptions = [], onSortChange, mobileListActions, mobileBack,
     sortDirection = "asc", onDirectionChange, availabilityValue = "all", availabilityOptions = [], onAvailabilityChange,
@@ -289,7 +289,7 @@
     shuffle: !webDevice.party && compactHeader ? { run: () => void shuffleAlbum(), disabled: actionTrackCount < 1 || loading } : undefined,
     queue: webDevice.party ? undefined : { run: () => void queueAlbum(), label: queueAlbumLabel.replace(/^＋\s*/, "").replace("Queue album", "Add to queue"), disabled: actionTrackCount < 1 || loading },
     playlist: onAddAlbumToPlaylist ? { run: () => void runAlbumCallback("Could not add album to playlist", items => onAddAlbumToPlaylist?.(items, metadata.title)), disabled: actionTrackCount < 1 || loading } : undefined,
-    save: saveAlbum ? { run: () => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items)), label: saveAlbumLabel === "Save album" ? "Save to Library" : saveAlbumLabel, disabled: actionTrackCount < 1 || loading || saving } : undefined,
+    save: saveAlbum ? { run: () => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items)), label: saveAlbumLabel, disabled: actionTrackCount < 1 || loading || saving } : undefined,
     download: downloadAllowed ? { run: () => void downloadAlbum(), label: serverAlbum ? `Download ${serverLabel().replace(/^On/, "on")}` : downloadAlbumLabel, disabled: actionTrackCount < 1 || loading, className: "download-album-action" } : undefined,
     zip: webDevice.canZip ? { run: () => void zipAlbum(), disabled: actionTrackCount < 1 || loading } : undefined,
     select: listProps.tracks.length ? () => { selectRequest++; } : undefined,
@@ -307,7 +307,7 @@
     meta={[metadata.year, compactHeader && metadata.trackCountLabel, metadata.scopeLabel, ownership.label(analysisIdentity)]}
     artworkUrl={headerArtwork} artworkFallback={musicBrainzCover(metadata.sourceUrl)} artworkLookup={headerLookup} ariaLabel="Album overview" oncontextmenu={openAlbumContextMenu}
     disabled={actionTrackCount < 1 || loading} playTitle={playAlbumLabel.replace(/^▶︎\s*/, "")} onPlay={() => void playAlbum()} onShuffle={() => void shuffleAlbum()}
-    onSave={saveAlbum ? () => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items)) : undefined} saveLabel={saveAlbumLabel === "Save album" ? "Save album to library" : saveAlbumLabel} saving={saving}
+    onSave={saveAlbum ? () => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items)) : undefined} saveLabel={saveAlbumLabel} saving={saving}
     moreLabel={`More album actions for ${metadata.title}`} moreExpanded={albumMenuOpen} onMore={openAlbumMenu}>
     {#snippet extra()}
       {#if lidarrStanding !== "absent"}<p class="album-meta"><span class="lidarr-badge" data-standing={lidarrStanding}>{lidarrBadgeLabel(lidarrStanding)}</span></p>{/if}

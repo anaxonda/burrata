@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { pushLayer } from "./lib/back-stack";
   import { copyText } from "./lib/copy-text";
   import { untrack } from "svelte";
   import { call } from "./lib/api";
@@ -119,7 +120,8 @@
   $effect(() => {
     const key = (event: KeyboardEvent) => event.key === "Escape" && close();
     window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
+    const releaseBack = untrack(() => pushLayer(close));
+    return () => { releaseBack(); window.removeEventListener("keydown", key); };
   });
 </script>
 

@@ -663,7 +663,7 @@
         {#if smallPhone && artistGroups(entry).length}
           <button type="button" aria-label={`More actions for ${entry.name}`} onclick={() => artistMenu = { entry, anchor: null }}><MenuIcon name="more" /></button>
         {:else if canBrowseEntry(entry)}<button onclick={() => onBrowse(entry)}>Browse catalog</button>{/if}
-        {#if webDevice.hostTool('remove_library_entity_save') && browserState.entity?.explicitlySaved}<button class="danger" onclick={() => void removeSave()}>Remove artist save</button>{/if}
+        {#if webDevice.hostTool('remove_library_entity_save') && browserState.entity?.explicitlySaved}<button class="danger" onclick={() => void removeSave()}>Remove from Library</button>{/if}
       {/snippet}
     </ArtistBanner>
   {/if}
@@ -711,7 +711,7 @@
         {#if canBrowse}<button type="button" class="sheet-row" onclick={() => { close(); onBrowse(album, familyProvider); }}><MenuIcon name="search" /><span>{browseLabel}</span></button>{/if}
         {#if localAlbumIds.length}<button type="button" class="sheet-row" onclick={() => { close(); showLocalMatch = true; }}><MenuIcon name="folder" /><span>Match local files</span></button>{/if}
       {/if}
-      {#if album.explicitlySaved && webDevice.hostTool('remove_library_entity_save')}<button class="danger" onclick={() => void removeSave()}>Remove album save</button>{/if}
+      {#if album.explicitlySaved && webDevice.hostTool('remove_library_entity_save')}<button class="danger" onclick={() => void removeSave()}>Remove from Library</button>{/if}
     {/snippet}
     <AlbumDetailView
       {mobileListActions} {mobileBack}

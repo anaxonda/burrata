@@ -32,7 +32,7 @@ describe("PlaylistSettings", () => {
   it("shows the Favorites destination, nine playlist slots, and editable key bindings", async () => {
     const target = render(vi.fn(async () => ({})));
     await settle();
-    expect(target.textContent).toContain("Favorites playlist");
+    expect(target.textContent).toContain("Liked Songs playlist");
     expect(target.querySelectorAll('button[aria-label^="Playlist shortcut "]')).toHaveLength(0);
     await openShortcuts(target);
     expect(target.querySelectorAll('button[aria-label^="Playlist shortcut "]')).toHaveLength(9);
@@ -44,7 +44,7 @@ describe("PlaylistSettings", () => {
       ? { favoritesPlaylistId: "set-a", shortcuts: ["set-a", null, null, null, null, null, null, null, null], shortcutBindings: ["Alt+1", "Alt+2", "Alt+3", "Alt+4", "Alt+5", "Alt+6", "Alt+7", "Alt+8", "Alt+9"] }
       : { favoritesPlaylistId: "favorites", shortcuts: ["set-a", null, null, null, null, null, null, null, null], shortcutBindings: ["Ctrl+1", "Alt+2", "Alt+3", "Alt+4", "Alt+5", "Alt+6", "Alt+7", "Alt+8", "Alt+9"] });
     const target = render(call);
-    await pickChoice(target.querySelector<HTMLButtonElement>('[aria-label^="Favorites playlist"]')!, "Warmup", settle);
+    await pickChoice(target.querySelector<HTMLButtonElement>('[aria-label^="Liked Songs playlist"]')!, "Warmup", settle);
     expect(call).toHaveBeenCalledWith("set_favorites_playlist", { collectionId: "set-a" });
     await openShortcuts(target);
     const key = target.querySelector<HTMLInputElement>('[aria-label="Shortcut key 1"]')!;

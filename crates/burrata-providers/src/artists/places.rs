@@ -1,5 +1,7 @@
 //! Exact MusicBrainz place evidence and optional public ListenBrainz popularity.
-use super::{lucene_escape, valid_mbid, ArtistRef, ArtistService, PROFILE_TTL, SEARCH_TTL};
+use super::{
+    lucene_escape, temporary, valid_mbid, ArtistRef, ArtistService, BUSY, PROFILE_TTL, SEARCH_TTL,
+};
 use burrata_core::matching;
 use icu_normalizer::ComposingNormalizerBorrowed;
 use reqwest::{header, redirect, Client};
@@ -14,6 +16,9 @@ use std::{
 const AREA_CACHE: &str = "artists.places.musicbrainz.area.v1";
 const AREA_SEARCH: &str = "artists.places.musicbrainz.area-search.v1";
 const ARTIST_SEARCH: &str = "artists.places.musicbrainz.artist-search.v1";
+const SAVED: &str = "artists.places.musicbrainz.saved.v1";
+const SAVED_TTL: u64 = 30 * 24 * 60 * 60;
+const LOOKUP_LIMIT: Duration = Duration::from_secs(10);
 const POPULARITY_URL: &str = "https://api.listenbrainz.org/1/popularity/artist";
 const POPULARITY_CACHE: &str = "artists.places.listenbrainz.popularity.v1";
 const MAX_POPULARITY_BYTES: usize = 32 * 1024;
@@ -27,6 +32,7 @@ pub const MAX_POPULARITY_ARTISTS: usize = 50;
 pub enum PlaceError {
     Invalid,
     Unavailable,
+    Busy,
     InvalidResponse,
 }
 
@@ -135,6 +141,8 @@ pub struct PlacePage<T> {
     pub items: Vec<T>,
     pub next_offset: Option<u32>,
     pub source_total: u32,
+    /// When MusicBrainz refused and this is an earlier answer.
+    pub saved_at: Option<String>,
 }
 
 pub(super) fn public_client() -> Result<&'static Client, PlaceError> {
@@ -164,10 +172,11 @@ impl ArtistService {
     ) -> Result<PlacePage<ArtistArea>, PlaceError> {
         validate_page(offset, limit)?;
         let term = area_search_term(query)?;
-        let payload = self
-            .place_search("area", &term, AREA_SEARCH, offset, limit)
+        let deadline = tokio::time::Instant::now() + LOOKUP_LIMIT;
+        let (payload, saved_at) = self
+            .place_search("area", &term, AREA_SEARCH, offset, limit, deadline)
             .await?;
-        parse_page(&payload, "areas", offset, limit, |row| {
+        let mut page = parse_page(&payload, "areas", offset, limit, |row| {
             let area = parse_area(row)?;
             // A country selected in the offline-library tab still has public ISO evidence.
             if area.association_country_code().is_some() {
@@ -176,7 +185,9 @@ impl ArtistService {
                     .set_provider_cache(AREA_CACHE, &area.mbid, row, SEARCH_TTL);
             }
             Some(area)
-        })
+        })?;
+        page.saved_at = saved_at;
+        Ok(page)
     }
 
     pub fn cached_artist_area(&self, area_mbid: &str) -> Option<ArtistArea> {
@@ -198,26 +209,25 @@ impl ArtistService {
         validate_page(offset, limit)?;
         let id = normalized_mbid(area_mbid).ok_or(PlaceError::Invalid)?;
         let genre = genre.map(PlaceGenre::parse).transpose()?;
+        let deadline = tokio::time::Instant::now() + LOOKUP_LIMIT;
         let area = if let Some(country) = embedded_country(&id) {
             country
         } else {
-            let payload = self
-                .musicbrainz_json(
+            let (payload, _) = self
+                .place_json(
                     &format!("area/{id}"),
                     &[("inc", "area-rels".into())],
-                    AREA_CACHE,
-                    &id,
-                    PROFILE_TTL,
+                    (AREA_CACHE, &id, PROFILE_TTL),
+                    deadline,
                 )
-                .await
-                .map_err(|_| PlaceError::Unavailable)?;
+                .await?;
             matches_area(&payload, &id).ok_or(PlaceError::InvalidResponse)?
         };
         let query = artist_place_term(&area, relationship, genre.as_ref());
-        let payload = self
-            .place_search("artist", &query, ARTIST_SEARCH, offset, limit)
+        let (payload, saved_at) = self
+            .place_search("artist", &query, ARTIST_SEARCH, offset, limit, deadline)
             .await?;
-        let page = parse_page(&payload, "artists", offset, limit, |row| {
+        let mut page = parse_page(&payload, "artists", offset, limit, |row| {
             let mut artist = parse_artist_place(
                 row,
                 &id,
@@ -232,6 +242,7 @@ impl ArtistService {
             }
             Some(artist)
         })?;
+        page.saved_at = saved_at;
         Ok((area, page))
     }
 
@@ -242,20 +253,59 @@ impl ArtistService {
         namespace: &str,
         offset: u32,
         limit: u32,
-    ) -> Result<Value, PlaceError> {
-        self.musicbrainz_json(
+        deadline: tokio::time::Instant,
+    ) -> Result<(Value, Option<String>), PlaceError> {
+        self.place_json(
             kind,
             &[
                 ("query", term.to_owned()),
                 ("offset", offset.to_string()),
                 ("limit", limit.to_string()),
             ],
-            namespace,
-            &format!("{term}:{offset}:{limit}"),
-            SEARCH_TTL,
+            (namespace, &format!("{term}:{offset}:{limit}"), SEARCH_TTL),
+            deadline,
         )
         .await
-        .map_err(|_| PlaceError::Unavailable)
+    }
+
+    /// One official lookup; the last successful answer stands in for a refusal.
+    async fn place_json(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        (namespace, key, ttl): (&str, &str, u64),
+        deadline: tokio::time::Instant,
+    ) -> Result<(Value, Option<String>), PlaceError> {
+        let saved_key = format!("{namespace}:{key}");
+        let fresh = matches!(self.store.get_provider_cache(namespace, key), Ok(Some(_)));
+        let error = match tokio::time::timeout_at(
+            deadline,
+            self.musicbrainz_json(path, query, namespace, key, ttl),
+        )
+        .await
+        {
+            Ok(Ok(value)) => {
+                if !fresh {
+                    let saved = json!({"at": chrono::Utc::now().to_rfc3339(), "payload": value});
+                    let _ = self
+                        .store
+                        .set_provider_cache(SAVED, &saved_key, &saved, SAVED_TTL);
+                }
+                return Ok((value, None));
+            }
+            Ok(Err(error)) => error,
+            Err(_) => BUSY.into(),
+        };
+        if !temporary(&error) {
+            return Err(PlaceError::Unavailable);
+        }
+        match self.store.get_provider_cache(SAVED, &saved_key) {
+            Ok(Some(mut saved)) => match saved["at"].as_str().map(str::to_owned) {
+                Some(at) => Ok((saved["payload"].take(), Some(at))),
+                None => Err(PlaceError::Busy),
+            },
+            _ => Err(PlaceError::Busy),
+        }
     }
 
     pub async fn get_artist_popularity(
@@ -500,6 +550,7 @@ fn parse_page<T>(
         items: rows.iter().filter_map(filter).collect(),
         next_offset: (next < source_total && next <= MAX_PLACE_OFFSET).then_some(next),
         source_total,
+        saved_at: None,
     })
 }
 
@@ -679,7 +730,7 @@ mod tests {
             artists
                 .list_artists_by_area(CITY, PlaceRelationship::Any, None, 0, 25)
                 .await,
-            Err(PlaceError::Unavailable)
+            Err(PlaceError::Busy)
         ));
         server.abort();
     }

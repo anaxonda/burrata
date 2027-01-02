@@ -50,6 +50,10 @@ fn provider_error(provider: &str, error: PlaceError) -> CommandError {
         PlaceError::Unavailable => {
             CommandError::failed(format!("{provider} is temporarily unavailable"))
         }
+        PlaceError::Busy => CommandError::new(
+            ErrorCode::Busy,
+            "MusicBrainz is busy. Try again in a moment.",
+        ),
         PlaceError::InvalidResponse => CommandError::new(
             ErrorCode::InvalidResponse,
             format!("{provider} returned incomplete artist discovery metadata"),
@@ -102,6 +106,13 @@ pub(super) fn call<'a>(
     })
 }
 
+fn with_saved_at(mut page: Value, saved_at: Option<String>) -> Value {
+    if let Some(saved_at) = saved_at {
+        page["savedAt"] = saved_at.into();
+    }
+    page
+}
+
 async fn public_read(ctx: &ServiceCtx, name: &str, value: Value) -> Result<Value, CommandError> {
     Ok(match name {
         "search_artist_areas" => {
@@ -115,7 +126,10 @@ async fn public_read(ctx: &ServiceCtx, name: &str, value: Value) -> Result<Value
                 )
                 .await
                 .map_err(|error| provider_error("MusicBrainz", error))?;
-            json!({"provider":"musicbrainz","items":page.items,"nextOffset":page.next_offset})
+            with_saved_at(
+                json!({"provider":"musicbrainz","items":page.items,"nextOffset":page.next_offset}),
+                page.saved_at,
+            )
         }
         "list_artists_by_area" => {
             let args: ArtistsByArea = args(value)?;
@@ -130,8 +144,11 @@ async fn public_read(ctx: &ServiceCtx, name: &str, value: Value) -> Result<Value
                 )
                 .await
                 .map_err(|error| provider_error("MusicBrainz", error))?;
-            json!({"provider":"musicbrainz","area":area,"items":page.items,
-                "nextOffset":page.next_offset,"sourceTotal":page.source_total})
+            with_saved_at(
+                json!({"provider":"musicbrainz","area":area,"items":page.items,
+                    "nextOffset":page.next_offset,"sourceTotal":page.source_total}),
+                page.saved_at,
+            )
         }
         "get_artist_popularity" => {
             let args: Popularity = args(value)?;

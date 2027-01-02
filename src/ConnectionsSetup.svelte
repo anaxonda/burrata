@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { confirmDialog } from "./lib/confirm.svelte";
+  import { approveDeletion } from "./lib/undo-removal.svelte";
   import SettingsDisclosure from "./SettingsDisclosure.svelte";
   import LanguagePicker from "./LanguagePicker.svelte";
   import { languageName } from "./lib/languages";
@@ -118,9 +120,10 @@
     finally { sharesBusy = false; }
   }
   async function removeManagedShare(shareId: string) {
+    if (!await confirmDialog("Other Soulseek users can no longer download from it. No files are deleted.", { title: "Stop sharing this folder?", confirmLabel: "Stop sharing", danger: true })) return;
     sharesBusy = true; sharesMessage = "";
     try {
-      slskdSharesStatus = await call<SlskdSharesStatus>("remove_managed_slskd_share", { shareId });
+      slskdSharesStatus = await approveDeletion({ tools: ["remove_managed_slskd_share"], target: shareId }, () => call<SlskdSharesStatus>("remove_managed_slskd_share", { shareId }));
       sharesMessage = "Folder removed from the managed slskd shares.";
     } catch (error) { sharesMessage = `Could not remove folder: ${String(error)}`; }
     finally { sharesBusy = false; }
@@ -274,7 +277,7 @@
         <label>Automatic retry attempts<input aria-label="Automatic retry attempts" type="number" min="1" max="100" step="1" bind:value={downloadDraft.retryAttempts} /></label>
         <label>Initial retry delay (ms)<input aria-label="Initial retry delay (ms)" type="number" min="0" max="3600000" step="100" bind:value={downloadDraft.retryDelayMs} /></label>
         <label>Maximum retry delay (ms)<input aria-label="Maximum retry delay (ms)" type="number" min="0" max="3600000" step="100" bind:value={downloadDraft.retryMaxDelayMs} /></label>
-        <label>Partial download handling<select aria-label="Partial download handling" bind:value={downloadDraft.partialPolicy}><option value="resume">Resume partial files</option><option value="overwrite">Always overwrite partial files</option></select></label>
+        <label>Partial download handling<SettingChoice label="Partial download handling" value={downloadDraft.partialPolicy} options={[{ value: "resume", label: "Resume partial files" }, { value: "overwrite", label: "Always overwrite partial files" }]} onchange={value => { downloadDraft!.partialPolicy = value as NonNullable<typeof downloadDraft>["partialPolicy"]; }} /></label>
         <p class="share-setup-note">{downloadState.guidance}</p>
         <button disabled={downloadBusy} onclick={() => void saveDownloadSettings()}>{downloadBusy ? "Applying…" : "Apply download settings"}</button>
       {:else if downloadState}

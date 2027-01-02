@@ -13,7 +13,7 @@
   let {
     title, artists = [], meta = [], artworkUrl, artworkFallback, artworkLookup, ariaLabel, oncontextmenu, class: className = "",
     disabled = false, busy = false, playTitle, onPlay, onShuffle, onArtist,
-    compact, back, onSave, saveLabel = "Save album to library", saveTitle, saved = false, saving = false,
+    compact, back, onSave, saveLabel = "Save to Library", saveTitle, saved = false, saving = false,
     moreLabel = "More album actions", moreExpanded, onMore, extra, children,
   }: {
     title: string; artists?: string[]; meta?: Array<string | number | null | undefined | false>;
@@ -44,7 +44,7 @@
   {/snippet}
   {#snippet actions()}
     <CollectionActions class="album-header-actions" name={title} {disabled} {busy} {playTitle} {onPlay} onShuffle={compact ? undefined : onShuffle}>
-      {#if onSave && !compact}<button type="button" class="collection-save" aria-label={saved ? "Saved to library" : saveLabel} aria-pressed={saved} title={saved ? "Saved to library" : (saveTitle ?? saveLabel)} disabled={disabled || saving} onclick={onSave}><MenuIcon name="heart" /></button>{/if}
+      {#if onSave && !compact}<button type="button" class="collection-save" aria-label={saved ? "Saved to Library" : saveLabel} aria-pressed={saved} title={saved ? "Saved to Library" : (saveTitle ?? saveLabel)} disabled={disabled || saving} onclick={onSave}><MenuIcon name={saved ? "check" : "plus"} /></button>{/if}
       <button type="button" class="collection-more more-trigger" aria-label={moreLabel} aria-haspopup="dialog" aria-expanded={moreExpanded} onclick={event => onMore(event.currentTarget)}><MenuIcon name="more" /></button>
     </CollectionActions>
     {@render children?.()}
@@ -59,5 +59,5 @@
   .artists :global(.artist-credit) { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; color: inherit; padding: 0; border: 0; background: none; min-height: 0; text-align: start; }
   .artists :global(.artist-credit:hover) { text-decoration: underline; }
   :global(.album-hero .collection-save) { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border-radius: 50%; }
-  :global(.album-hero .collection-save[aria-pressed="true"]) { color: var(--accent); }
+  :global(.album-hero .collection-save[aria-pressed="true"]) { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
 </style>

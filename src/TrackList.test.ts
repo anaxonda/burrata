@@ -90,7 +90,7 @@ describe("TrackList", () => {
     const bar = target.querySelector('[aria-label="Track selection"]')!;
     expect(bar.textContent).toContain("2 selected");
     const labels = [...bar.querySelectorAll("button.selection-action")].map(b => b.getAttribute("aria-label") ?? b.textContent?.trim());
-    expect(labels).toEqual(["Play", "Play next", "Add to queue", "Add to playlist…", "Like", "Download…", "More selection actions", "Cancel"]);
+    expect(labels).toEqual(["Play", "Play next", "Add to queue", "Add to playlist…", "Add to Liked Songs", "Download…", "More selection actions", "Cancel"]);
     // Right-click on a selected row opens the menu for the whole selection.
     const items = target.querySelectorAll("li");
     items[1]!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 })); await tick();
@@ -126,7 +126,7 @@ describe("TrackList", () => {
     expect(list).toContain("lib/track-actions");
     expect(PRIMARY_ACTIONS.every(id => TRACK_ACTIONS.some(action => action.id === id))).toBe(true);
     expect([...PRIMARY_ACTIONS, ...OVERFLOW_ACTIONS].sort()).toEqual(TRACK_ACTIONS.map(action => action.id).sort());
-    expect(TRACK_ACTIONS.slice(0, 6).map(action => action.label)).toEqual(["Play", "Play next", "Add to queue", "Add to playlist…", "Like", "Download…"]);
+    expect(TRACK_ACTIONS.slice(0, 6).map(action => action.label)).toEqual(["Play", "Play next", "Add to queue", "Add to playlist…", "Add to Liked Songs", "Download…"]);
     // No list keeps its own ad-hoc selection buttons.
     for (const [file, text] of Object.entries(sources).filter(([name]) => !["./SelectionBar.svelte", "./SearchPanel.svelte"].includes(name))) {
       expect(text, file).not.toMatch(/>Queue selected<\/button>|>Add selected to playlist<\/button>/);
@@ -636,7 +636,7 @@ describe("TrackList", () => {
     expect(row.querySelector(".track-subtitle")?.textContent).toContain("Artist Name");
     expect(row.querySelector(".track-subtitle")?.textContent).toContain("Album");
     row.querySelector<HTMLButtonElement>('[aria-label="Play Song Title"]')!.click();
-    row.querySelector<HTMLButtonElement>('[aria-label="Add Song Title to favorites"]')!.click();
+    row.querySelector<HTMLButtonElement>('[aria-label="Add Song Title to Liked Songs"]')!.click();
     row.querySelector<HTMLButtonElement>('[aria-label="Download Song Title"]')!.click();
     expect(onPlay).toHaveBeenCalledWith(tracks[0], tracks, 0); expect(onFavorite).toHaveBeenCalledWith(tracks[0]); expect(onDownload).toHaveBeenCalledWith(tracks[0]);
   });

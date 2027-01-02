@@ -40,7 +40,6 @@ export function ravePaperForView(view: string): RavePaper {
     case "charts": return "orange";
     case "favorites": return "pink";
     case "concerts":
-    case "venues":
     case "history": return "coral";
     default: return "yellow";
   }

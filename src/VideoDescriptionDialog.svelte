@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { pushLayer } from "./lib/back-stack";
   import VideoDescriptionText from "./VideoDescriptionText.svelte";
 
   let { title, text, onClose }: { title: string; text: string; onClose: () => void } = $props();
@@ -15,7 +16,8 @@
       onClose();
     }
     window.addEventListener("keydown", escape, true);
-    return () => window.removeEventListener("keydown", escape, true);
+    const releaseBack = pushLayer(onClose);
+    return () => { releaseBack(); window.removeEventListener("keydown", escape, true); };
   });
 </script>
 

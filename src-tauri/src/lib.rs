@@ -2411,11 +2411,12 @@ async fn search_artists(
     page: Option<u32>,
     page_size: Option<u32>,
     musicbrainz_only: Option<bool>,
+    quick: Option<bool>,
 ) -> Result<serde_json::Value> {
     service_tool(
         &state,
         "search_artists",
-        serde_json::json!({"query": query, "page": page, "pageSize": page_size, "musicbrainzOnly": musicbrainz_only}),
+        serde_json::json!({"query": query, "page": page, "pageSize": page_size, "musicbrainzOnly": musicbrainz_only, "quick": quick}),
     )
     .await
 }
@@ -2819,7 +2820,7 @@ async fn get_release_tracks(
     state
         .provider_reads
         .run(request_id, || async {
-            burrata_service::shared::release_tracks(
+            burrata_service::shared::browse_release_tracks(
                 &state.store,
                 &state.artists,
                 &release,
@@ -8542,13 +8543,13 @@ async fn get_current_youtube_transcript(
 async fn get_current_track_lyrics(
     state: State<'_, AppState>,
     visible_track: Option<serde_json::Value>,
+    search: Option<String>,
 ) -> Result<serde_json::Value> {
-    service_tool(
-        &state,
-        "get_lyrics",
-        serde_json::json!({"visibleTrack": visible_track}),
-    )
-    .await
+    let mut arguments = serde_json::json!({"visibleTrack": visible_track});
+    if let Some(search) = search {
+        arguments["search"] = search.into();
+    }
+    service_tool(&state, "get_lyrics", arguments).await
 }
 #[tauri::command]
 async fn search_current_track_lyric_candidates(

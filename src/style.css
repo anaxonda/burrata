@@ -514,11 +514,10 @@ h3 {
   flex: 1;
 }
 /* Action rows use the one button system: secondary buttons (the default), one primary where a step is being confirmed, and
-   destructive actions as a ghost with a red label, never a second outlined style. Scope/status text sits at the end. */
+   destructive actions as a ghost with a red label, never a second outlined style. */
 .toolbar > button { min-height: 32px; font-size: 12px; font-weight: 600; }
 .toolbar > button.danger { background: transparent; border-color: transparent; color: var(--danger); }
 .toolbar > button.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 12%, transparent); border-color: transparent; }
-.toolbar > .playlist-action-scope { order: 90; margin-inline-start: auto; font-size: 12px; color: var(--muted); }
 .banner {
   margin: 0 28px 13px;
   padding: 11px 13px;
@@ -3034,7 +3033,6 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
   --context-menu-muted: var(--muted);
   --rave-paper: #ffe94d;
   --rave-rule: var(--accent);
-  --rave-ticks: repeating-linear-gradient(to right, var(--muted) 0 1px, transparent 1px 8px);
 }
 .app-shell[data-theme="rave"] {
   --base: var(--rave-paper);
@@ -3107,21 +3105,6 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
   box-shadow: inset 0 -1px var(--line);
   font-variant-numeric: tabular-nums;
 }
-/* The static tuner scale adds no control, pointer target or layout height. */
-.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) footer.player :is(.seek-control:has(> .seek:enabled), .waveform-seek:has(> .waveform-range:enabled))::after {
-  content: "";
-  position: absolute;
-  inset-inline: 4px;
-  inset-block-end: -5px;
-  height: 3px;
-  background: var(--rave-ticks);
-  opacity: .65;
-  pointer-events: none;
-}
-.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) footer.player .waveform-seek::after {
-  inset-block-end: 2px;
-}
-
 /* Okabe–Ito follows the base light/dark choice. Keep the original colors available for accents. */
 .app-shell[data-theme="okabe-ito"] {
   --okabe-black: #000000;

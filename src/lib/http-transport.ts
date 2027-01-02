@@ -87,6 +87,8 @@ export interface DeletionConfirmation {
   songCount?: number;
   undoGuestRemoval?: boolean;
   tool: string;
+  /** What the refused call asked to delete. */
+  args?: Record<string, unknown>;
   /** The server's dry-run preview of what would be deleted (shape varies by tool). */
   preview: unknown;
 }
@@ -663,7 +665,7 @@ export class HttpTransport implements Transport {
       const preview = await this.send<{ requiresConfirmation?: boolean; confirmationToken?: string; preview?: unknown }>(
         tool, args, { dryRun: true });
       if (!preview?.requiresConfirmation || !preview.confirmationToken) throw failure;
-      const request: DeletionConfirmation = { tool, preview: preview.preview };
+      const request: DeletionConfirmation = { tool, args, preview: preview.preview };
       if (tool === "remove_playlist_entries" || tool === "remove_from_collection") {
         if (args.undoGuestRemoval === true) request.undoGuestRemoval = true;
         const playlists = await this.call<Collection[]>("list_collections");

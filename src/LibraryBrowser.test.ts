@@ -775,7 +775,7 @@ describe('saved library views', () => {
     destroy = () => unmount(instance); await settle();
     target.querySelector<HTMLButtonElement>('button')!.click(); await settle();
     expect(call).toHaveBeenCalledWith('save_library_artist', expect.objectContaining({ entry: expect.objectContaining({ name: 'Artist', providerId: 'one' }) }));
-    expect(target.querySelector('button')?.textContent).toBe('Remove artist save');
+    expect(target.querySelector('button')?.textContent).toBe('Remove from Library');
     target.querySelector<HTMLButtonElement>('button')!.click(); await settle();
     expect(call).toHaveBeenCalledWith('remove_library_entity_save', { id: artist.id });
     expect(call.mock.calls.some(([command]) => command === 'save_library_tracks')).toBe(false);
@@ -805,7 +805,7 @@ describe('saved library views', () => {
     const instance=mount(SaveArtistButton,{target,props:{name:'Spotify spelling',provider:'spotify',providerId:'one',call:call as never}});
     destroy=()=>unmount(instance);await settle();
     expect(call).toHaveBeenCalledWith('get_library_entity',{id:artist.id});
-    expect(target.querySelector('button')?.textContent).toBe('Remove artist save');
+    expect(target.querySelector('button')?.textContent).toBe('Remove from Library');
   });
 
   it('does not let an older saved-status lookup overwrite a completed save', async () => {
@@ -817,7 +817,7 @@ describe('saved library views', () => {
     destroy=()=>unmount(instance);await settle();
     target.querySelector<HTMLButtonElement>('button')!.click();await settle();
     finishLookup(null);await settle();
-    expect(target.querySelector('button')?.textContent).toBe('Remove artist save');
+    expect(target.querySelector('button')?.textContent).toBe('Remove from Library');
   });
 });
 

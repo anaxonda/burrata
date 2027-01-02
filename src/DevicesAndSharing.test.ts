@@ -19,10 +19,11 @@ vi.mock("./lib/api", () => ({
   },
 }));
 import DevicesAndSharing from "./DevicesAndSharing.svelte";
-import { answerConfirm } from "./lib/confirm.svelte";
 import ServerDownloadSettings from "./ServerDownloadSettings.svelte";
+import { pickChoice } from "./test-choice";
 
 let destroy: (() => void) | undefined;
+import { answerConfirm, confirmState } from "./lib/confirm.svelte";
 afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; calls.length = 0; });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); }
 function render(props: { active?: boolean } = {}) {
@@ -153,7 +154,8 @@ describe("Devices and Sharing", () => {
       click(downloads.querySelector('[aria-label="Remove download access for Desktop downloads"]'));
       await settle();
       expect(calls.some((entry) => entry.command === "revoke_paired_device")).toBe(false);
-      click(menuItem(downloads, "Remove access"));
+      expect(confirmState.current?.title).toBe("Remove access for Desktop downloads?");
+      answerConfirm(true);
       await settle();
       expect(calls.filter((entry) => entry.command === "revoke_paired_device")).toEqual([
         { command: "revoke_paired_device", args: { deviceId: downloadGrant.id } },
@@ -417,7 +419,8 @@ describe("Devices and Sharing", () => {
     click(menuItem(rowOf(target, "Tablet"), "Remove"));
     await settle();
     expect(calls.some((c) => c.command === "revoke_paired_device")).toBe(false);
-    click([...rowOf(target, "Tablet").querySelectorAll("button")].find((b) => b.textContent === "Remove" && b.classList.contains("danger"))!);
+    expect(confirmState.current?.title).toBe("Remove Tablet?");
+    answerConfirm(true);
     await settle();
     expect(calls.find((c) => c.command === "revoke_paired_device")!.args).toEqual({ deviceId: "2" });
   });
@@ -575,9 +578,7 @@ describe("Devices and Sharing", () => {
     const paste = document.querySelector("[data-testid=paste-link]")!;
     expect(paste).not.toBeNull();
     expect(paste.closest("details")).toBeNull();
-    const role = document.querySelector<HTMLSelectElement>("select[aria-label='Add it as']")!;
-    role.value = "remote";
-    role.dispatchEvent(new Event("change", { bubbles: true }));
+    await pickChoice(document.querySelector<HTMLButtonElement>("[aria-label^='Add it as']")!, "A remote library", settle);
     const input = paste.querySelector("input")!;
     input.value = "https://100.64.0.9:7878/#pair=12345678&fp=SHA256:CD";
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -606,13 +607,11 @@ describe("Devices and Sharing", () => {
     expect(target.querySelector("[data-testid=sync-network]")).toBeNull();
     click(menuItem(rowOf(target, "Studio server"), "Manage"));
     await settle();
-    const select = () => target.querySelector<HTMLSelectElement>("[data-testid=sync-network]")!;
-    expect(select().value).toBe("auto");
+    const select = () => target.querySelector<HTMLButtonElement>("[data-testid=sync-network] button")!;
+    expect(select().textContent).toContain("Automatic");
     for (const choice of ["tailscale", "localNetwork"]) {
-      select().value = choice;
-      select().dispatchEvent(new Event("change", { bubbles: true }));
-      await settle();
-      expect(select().value).toBe("tailscale");
+      await pickChoice(select(), choice === "tailscale" ? "Tailscale only" : "Local network only", settle);
+      expect(select().textContent).toContain("Tailscale only");
     }
     expect(calls.filter((c) => c.command === "start_device_sync").map((c) => c.args)).toEqual([
       { action: "setNetwork", peer: "p1", network: "tailscale" },

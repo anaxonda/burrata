@@ -7,6 +7,7 @@ vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-cli
 const callMock = vi.fn();
 vi.mock("./lib/api", () => ({ call: (...args: unknown[]) => callMock(...args) }));
 import LibraryNotes from "./LibraryNotes.svelte";
+import { commitRemoval, undoRemoval } from "./lib/undo-removal.svelte";
 import { OPEN_NOTE_EDITOR } from "./lib/note-editor";
 
 let instance: ReturnType<typeof mount> | undefined;
@@ -14,7 +15,7 @@ afterEach(async () => { if (instance) await unmount(instance); instance = undefi
 const settle = async () => { for (let i = 0; i < 4; i++) { await new Promise(resolve => setTimeout(resolve, 0)); await tick(); } };
 const note = (id: string, targetKind: string, label: string, body: string) => ({ id, targetKind, targetKey: `key-${id}`, targetLabel: label, body, createdAt: "", updatedAt: "" });
 
-it("lists notes with their level, filters through the backend, edits and confirms deletion", async () => {
+it("lists notes with their level, filters through the backend, edits and deletes with Undo", async () => {
   const items = [note("n1", "track", "Marea — Fred again..", "**great** drop"), note("n2", "playlist", "Night drive", "for driving")];
   callMock.mockImplementation(async (command: string) => command === "notes_list" ? { notes: items, total: 2, nextCursor: null } : { deleted: true });
   const onQuery = vi.fn();
@@ -37,9 +38,12 @@ it("lists notes with their level, filters through the backend, edits and confirm
 
   const remove = document.querySelector<HTMLButtonElement>(".actions .danger")!;
   remove.click(); await tick();
-  expect(remove.textContent).toBe("Confirm delete");
+  expect(document.querySelectorAll("li")).toHaveLength(1);
   expect(callMock).not.toHaveBeenCalledWith("notes_delete", expect.anything());
-  remove.click(); await settle();
+  undoRemoval(); await tick();
+  expect(document.querySelectorAll("li")).toHaveLength(2);
+  document.querySelector<HTMLButtonElement>(".actions .danger")!.click();
+  await commitRemoval(); await settle();
   expect(callMock).toHaveBeenCalledWith("notes_delete", { args: { kind: "track", targetKey: "key-n1" } });
 });
 

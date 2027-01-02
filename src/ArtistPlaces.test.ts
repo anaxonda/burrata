@@ -200,6 +200,29 @@ const chileanGroup = {
   matchedAssociated: true, genres: ["chilean folk"],
 };
 
+it("adds no Back step for choosing places or filters and has no second Back button", async () => {
+  const call = vi.fn(async (tool: string) => {
+    if (tool === "search_artist_areas") return { items: [chile], nextOffset: null };
+    return { area: chile, items: [chileanGroup], nextOffset: null };
+  });
+  const onNavigate = vi.fn();
+  const view = setup({ call, entry: { draft: "Chile" }, allowLibrary: false, allowPopularity: false, onNavigate });
+  await settle();
+  view.submit();
+  await settle();
+  view.choose("Chile");
+  await settle();
+  view.button("Folk")!.click();
+  await settle();
+  view.select("Place relationship", "born");
+  await settle();
+  view.button("Change place")?.click();
+  view.action("Remove Chile")?.click();
+  await settle();
+  expect(onNavigate).not.toHaveBeenCalled();
+  expect(view.button("Back")).toBeUndefined();
+});
+
 it("adds Argentina to Chile without reloading Chile, keeping Folk, worldwide popularity and per-country evidence", async () => {
   const call = vi.fn(async (tool: string, args: Record<string, unknown>) => {
     if (tool === "search_artist_areas") return { items: args.query === "Chile" ? [chile] : [argentina, place], nextOffset: null };
@@ -517,4 +540,24 @@ it("loads a bundled country on selection and can add a second country with the g
   });
   expect(view.api.captureNavigation().places.map(place => place.area.mbid)).toEqual([chile.mbid, argentina.mbid]);
   expect(call).toHaveBeenCalledTimes(4);
+});
+
+it("says when MusicBrainz is busy and marks a saved country answer", async () => {
+  const chile = musicBrainzCountries.find(area => area.countryCode === "CL")!;
+  let busy = true;
+  const call = vi.fn(async () => {
+    if (busy) throw new Error("MusicBrainz is busy. Try again in a moment.");
+    return { area: chile, items: [], nextOffset: null, savedAt: new Date(Date.now() - 2 * 86_400_000).toISOString() };
+  });
+  const view = setup({ call, allowLibrary: false, allowPopularity: false });
+  await settle();
+  view.input('input[placeholder="City, region, or country"]', "Chile");
+  await settle();
+  view.target.querySelector<HTMLButtonElement>(".country-shortcut")!.click();
+  await settle();
+  expect(view.target.textContent).toContain("MusicBrainz is busy. Try again in a moment.");
+  busy = false;
+  view.button("Retry")!.click();
+  await settle();
+  expect(view.target.textContent).toContain("Saved 2 days ago");
 });

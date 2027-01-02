@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { approveDeletion } from "./lib/undo-removal.svelte";
   import { errorText } from "./lib/party";
   import { copyText } from "./lib/copy-text";
   import InvitationQr from "./InvitationQr.svelte";
@@ -408,14 +409,9 @@
         <p class="settings-group-hint">Guests can use what you allow. They never receive your credentials.</p>
       {/if}
       <label><span>Your Spotify account</span>
-        <select value={p.spotify} onchange={(e) => put({ spotify: e.currentTarget.value as Perms["spotify"] })}>
-          <option value="off">Off</option><option value="matching">Matching and metadata</option>
-          <option value="search">Also Spotify search</option><option value="playlists">Also my Spotify playlists</option>
-        </select></label>
+        <SettingChoice label="Your Spotify account" value={p.spotify} options={[{ value: "off", label: "Off" }, { value: "matching", label: "Matching and metadata" }, { value: "search", label: "Also Spotify search" }, { value: "playlists", label: "Also my Spotify playlists" }]} onchange={value => put({ spotify: value as Perms["spotify"] })} /></label>
       <label><span>Your YouTube account</span>
-        <select value={p.youtube} onchange={(e) => put({ youtube: e.currentTarget.value as Perms["youtube"] })}>
-          <option value="off">Off</option><option value="playlists">Also my YouTube playlists</option>
-        </select></label>
+        <SettingChoice label="Your YouTube account" value={p.youtube} options={[{ value: "off", label: "Off" }, { value: "playlists", label: "Also my YouTube playlists" }]} onchange={value => put({ youtube: value as Perms["youtube"] })} /></label>
     </details>
     <div class="permission-group">
       <GuestAiPermission checked={p.aiMatching} onchange={(aiMatching) => put({ aiMatching })} />
@@ -546,12 +542,7 @@
         <details class="permission-group">
           <summary><span>Guest link<small>{duration(defaultsDraft)} · {defaultsDraft.requireCode ? "Code required" : "No code"}</small></span></summary>
           <label><span>Link duration</span>
-            <select value={defaultsDraft.duration} onchange={(e) => {
-              defaultsDraft = change(defaultsDraft, { duration: e.currentTarget.value as Perms["duration"] });
-              defaultsChanged = true;
-            }}>
-              <option value="oneHour">1 hour</option><option value="today">Today</option><option value="untilStopped">Until I stop it</option>
-            </select>
+            <SettingChoice label="Link duration" value={defaultsDraft.duration} options={[{ value: "oneHour", label: "1 hour" }, { value: "today", label: "Today" }, { value: "untilStopped", label: "Until I stop it" }]} onchange={value => { defaultsDraft = change(defaultsDraft, { duration: value as Perms["duration"] }); defaultsChanged = true; }} />
           </label>
           <label><span>Require a code</span><input type="checkbox" checked={defaultsDraft.requireCode} onchange={(e) => {
             defaultsDraft = change(defaultsDraft, { requireCode: e.currentTarget.checked });
@@ -575,7 +566,11 @@
                     void act("give_guest_lasting_access", { guestId: guest.id, name: `Guest device ${guest.id.slice(0, 8)}` }, "Could not give lasting access.");
                   }
                 }}>Give lasting access</button>{/if}
-                <button type="button" class="danger" data-testid="guest-remove" disabled={busy} onclick={() => void act("revoke_paired_device", { deviceId: guest.id }, "Could not remove the guest.")}>Remove</button>
+                <button type="button" class="danger" data-testid="guest-remove" disabled={busy} onclick={async () => {
+                  if (await confirmDialog("Their access stops at once. To let them back in, share a new link.", { title: `Remove ${guest.name}?`, confirmLabel: "Remove", danger: true })) {
+                    void approveDeletion({ tools: ["revoke_paired_device"], target: guest.id }, () => act("revoke_paired_device", { deviceId: guest.id }, "Could not remove the guest."));
+                  }
+                }}>Remove</button>
               </span>
             </div>
             {#if open === guest.id}{@render editor({ ...minimal(), ...guest.permissions }, guest.id)}{/if}

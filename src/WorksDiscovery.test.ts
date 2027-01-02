@@ -4,8 +4,11 @@ import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js
 import { afterEach, expect, it, vi } from "vitest";
 // @ts-expect-error Match the component to the browser runtime used above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+const library = vi.hoisted(() => ({ snapshot: null as unknown }));
+vi.mock("./lib/classical-library", async original => ({ ...await original<typeof import("./lib/classical-library")>(),
+  loadClassicalLibrary: async () => library.snapshot, cachedClassicalLibrary: () => null }));
 import WorksDiscovery from "./WorksDiscovery.svelte";
-import { invalidateClassicalLibrary } from "./lib/classical-library";
+import * as phoneLayout from "./lib/phone.svelte";
 import { initialWorksDiscovery } from "./lib/works-discovery";
 import type { Track } from "./lib/types";
 
@@ -14,10 +17,10 @@ const work = "22222222-2222-4222-8222-222222222222";
 let instance: ReturnType<typeof mount> | undefined;
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   if (instance) await unmount(instance);
   instance = undefined;
   document.body.innerHTML = "";
-  invalidateClassicalLibrary();
   vi.unstubAllGlobals();
 });
 
@@ -36,35 +39,52 @@ function setup(props: Record<string, unknown>) {
   };
 }
 
-it("reuses saved movement, catalogue and work identities and opens the existing library target", async () => {
+it("searches composers only, points to Library Works, and plays own recordings", async () => {
   const track: Track = {
     id: "local:fixture", provider: "local", providerId: "/music/example.flac", sourceUrl: "",
-    localPath: "/music/example.flac", title: "Prélude", artist: "Fixture Cellist", favorite: false,
-    provenance: { source: "local file tags", embeddedClassical: { version: 1, work: "Cello Suite No. 1, BWV 1007", movement: "Prélude",
-      movementNumber: 1, movementTotal: 1, composers: ["J. S. Bach"] } },
+    localPath: "/music/example.flac", title: "Prélude", artist: "Fixture Cellist", favorite: false, provenance: {},
   };
-  const call = vi.fn().mockResolvedValue({ total: 1, tracks: [track] });
-  const searchComposers = vi.fn();
-  const onOpenSaved = vi.fn();
-  const view = setup({ call, allowLibrary: true, allowPublic: true, initialDraft: "Bach BWV 1007 Prelude", searchComposers, onOpenSaved });
+  library.snapshot = { truncated: false, index: { composers: [{ musicbrainzId: artist, works: [{
+    musicbrainzId: work, key: "suite", composerKey: "bach", title: "Cello Suite No. 1",
+    recordings: [{ key: "one", performers: ["Fixture Cellist"], album: "", tracks: [track], complete: true }] }] }] } };
+  const summary = { mbid: work, title: "Cello Suite No. 1", composers: [{ mbid: artist, name: "J. S. Bach", joinPhrase: "" }], parents: [], catalogueNumbers: [], parts: [] };
+  const call = vi.fn(async (command: string) => command === "list_composer_works" ? { items: [summary], hasMore: false } : { work: summary });
+  const searchComposers = vi.fn().mockResolvedValue([{ artist: { provider: "musicbrainz", id: artist }, name: "J. S. Bach" }]);
+  const onOpenLibrary = vi.fn(), onPlayTrack = vi.fn(), onOpenArtist = vi.fn();
+  const view = setup({ call, allowLibrary: true, allowPublic: true, initialDraft: "Bach", searchComposers, onOpenLibrary, onPlayTrack, onOpenArtist });
   await settle();
-  expect(call).not.toHaveBeenCalled();
+  expect(view.target.querySelector("select")).toBeNull();
+  expect(view.target.textContent).not.toContain("Saved works");
+  expect(view.button("Back")).toBeUndefined();
+  view.button("Library works")!.click();
+  expect(onOpenLibrary).toHaveBeenCalledExactlyOnceWith();
   view.submit();
   await settle();
-  expect(call).toHaveBeenCalledExactlyOnceWith("list_tracks_page", { view: "works", limit: 500, offset: 0 });
-  expect(searchComposers).not.toHaveBeenCalled();
-  const result = view.target.querySelector<HTMLButtonElement>(".result")!;
-  expect(result.textContent).toContain("Cello Suite No. 1");
-  result.click();
-  expect(onOpenSaved).toHaveBeenCalledExactlyOnceWith("bach", "bach|c:bwv 1007");
-  const query = view.target.querySelector<HTMLInputElement>("input")!;
-  query.value = "Bach BWV 10070 Prelude";
-  query.dispatchEvent(new Event("input", { bubbles: true }));
+  view.target.querySelector<HTMLButtonElement>(".result")!.click();
+  await settle();
+  view.button(summary.title)!.click();
+  await settle();
+  view.button("J. S. Bach")!.click();
+  expect(onOpenArtist).toHaveBeenCalledExactlyOnceWith({ provider: "musicbrainz", id: artist }, "J. S. Bach");
+  const play = [...view.target.querySelectorAll("button")].find(button => button.textContent?.trim().startsWith("Play "));
+  expect(play).toBeDefined();
+  play!.click();
+  await settle();
+  expect(onPlayTrack).toHaveBeenCalledTimes(1);
+  expect(onPlayTrack.mock.calls[0]![0].id).toBe(track.id);
+});
+
+it("on a phone keeps the field alone in its row and offers Library works only while there are no results", async () => {
+  vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+  const searchComposers = vi.fn().mockResolvedValue([{ artist: { provider: "musicbrainz", id: artist }, name: "J. S. Bach" }]);
+  const view = setup({ call: vi.fn(), allowLibrary: true, allowPublic: true, initialDraft: "Bach", searchComposers, onOpenLibrary: vi.fn() });
+  await settle();
+  expect(view.target.querySelector("form")!.textContent).not.toContain("Library works");
+  expect(view.target.querySelector('form button[type="submit"]')?.classList.contains("sr-only")).toBe(true);
+  expect(view.button("Library works")).toBeDefined();
   view.submit();
   await settle();
-  expect(view.target.querySelector(".result")).toBeNull();
-  expect(view.target.textContent).toContain("No saved works matched");
-  expect(call).toHaveBeenCalledTimes(1);
+  expect(view.button("Library works")).toBeUndefined();
 });
 
 it("keeps the guest search public, retries safely and restores the chosen work without refetching", async () => {
@@ -75,10 +95,9 @@ it("keeps the guest search public, retries safely and restores the chosen work w
     ? { items: [summary], hasMore: false } : { work: summary });
   const searchComposers = vi.fn().mockRejectedValueOnce(new Error("upstream details")).mockResolvedValue([selection]);
   const props = { call, allowLibrary: false, allowPublic: true, initialDraft: selection.name, searchComposers };
-  const view = setup({ ...props, initialState: initialWorksDiscovery("Unshared owner draft", true) });
+  const view = setup({ ...props, initialState: initialWorksDiscovery(selection.name) });
   await settle();
-  expect(view.target.querySelector("select")).toBeNull();
-  expect(view.target.textContent).not.toContain("Unshared owner draft");
+  expect(view.button("Library works")).toBeUndefined();
   expect(searchComposers).not.toHaveBeenCalled();
   expect(call).not.toHaveBeenCalled();
   view.submit();

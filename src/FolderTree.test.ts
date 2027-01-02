@@ -9,6 +9,7 @@ import FolderTree from "./FolderTree.svelte";
 import { proxy } from "../node_modules/svelte/src/internal/client/proxy.js";
 
 let cleanup: (() => void) | undefined;
+import { answerConfirm } from "./lib/confirm.svelte";
 afterEach(() => { cleanup?.(); cleanup = undefined; document.body.innerHTML = ""; vi.restoreAllMocks(); });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await tick(); }
 function render(props: Record<string, unknown> = {}) {
@@ -172,6 +173,8 @@ describe("FolderTree", () => {
     props.selectedFolder = { rootId: "root-2", relativePath: "" };
     await settle();
     target.querySelector<HTMLButtonElement>('[aria-label="Unregister folder Archive"]')!.click();
+    await settle();
+    answerConfirm(true);
     await settle();
     expect(call).toHaveBeenCalledWith("remove_directory_browser_root", { rootId: "root-2" });
     expect(target.textContent).not.toContain("Archive");

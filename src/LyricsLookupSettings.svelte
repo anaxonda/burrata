@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SettingChoice from "./SettingChoice.svelte";
   import SettingRow from "./SettingRow.svelte";
   import { onDestroy } from "svelte";
   import { cleanErrorText } from "./lib/not-shared";
@@ -36,10 +37,7 @@
 {/if}
 {#if lyricsLookup.on}
   <SettingRow indent wrap={false} label="Click or tap in lyrics" hint={lyricsLookup.click === "jump" ? "Press and hold a word to look it up." : "Press and hold a word to jump to its line."}>
-    <select id="lyrics-click-setting" aria-label="Click or tap in lyrics" value={lyricsLookup.click} onchange={event => lyricsLookup.setClick(event.currentTarget.value === "word" ? "word" : "jump")}>
-      <option value="jump">Jump to that position</option>
-      <option value="word">Look up the word</option>
-    </select>
+    <SettingChoice label="Click or tap in lyrics" value={lyricsLookup.click} id="lyrics-click-setting" options={[{ value: "jump", label: "Jump to that position" }, { value: "word", label: "Look up the word" }]} onchange={value => lyricsLookup.setClick(value === "word" ? "word" : "jump")} />
   </SettingRow>
 {/if}
 {#if lyricsLookup.on && manage}

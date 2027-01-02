@@ -1,7 +1,7 @@
 # Discover music and control playback
 
 Open **Search** with the search box empty to browse **Radio**, **Concerts**,
-**Venues**, **Works**, or **By place**. Which pages and actions you see depends on the
+**Works**, or **By place**. Which pages and actions you see depends on the
 connections and permissions available in your session.
 
 You can also start with a regular online search in **All**. Try one of these
@@ -66,7 +66,7 @@ as of January 1, 2027. See the [MusicBrainz core data license](https://musicbrai
 **Birth or formation** requires the exact recorded place. A band formed in
 Santiago can be missing from that filter for Chile. **Any relationship**
 includes the artist’s main association and reported country. A concert
-venue describes where the artist performed. Look for that under **Venues**.
+venue describes where the artist performed. Look for that under **Venues** in Concerts.
 
 **Popular** orders the loaded catalog matches by lifetime worldwide
 ListenBrainz listeners. Artists without counts appear last. This answers

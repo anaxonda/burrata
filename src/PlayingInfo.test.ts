@@ -1015,7 +1015,7 @@ describe("PlayingInfo for a browser guest", () => {
     // Docked desktop and phone Now Playing both hide the panel header.
     expect(target.querySelector('.track-hero [aria-label="More track actions"]')).not.toBeNull();
     expect(buttons(target)).toEqual(["Play", "", "Add to playlist"]);
-    target.querySelector<HTMLButtonElement>('[aria-label="Add to favorites"]')!.click();
+    target.querySelector<HTMLButtonElement>('[aria-label="Add to Liked Songs"]')!.click();
     expect(onFavorite).toHaveBeenCalledOnce();
     expect(target.querySelector("dialog.track-info-menu")).toBeNull();
     const menu = await moreTrackActions(target);
@@ -1027,6 +1027,16 @@ describe("PlayingInfo for a browser guest", () => {
     await settle();
     expect(onLiveVersions).toHaveBeenCalledOnce();
     expect(menu.isConnected).toBe(false);
+  });
+  it("hands its track actions to the host instead of showing its own menu", async () => {
+    const onLiveVersions = vi.fn(), onMenuItems = vi.fn();
+    const target = render(radioTrack, { onLiveVersions, onRadio: vi.fn(), onMenuItems });
+    await settle();
+    expect(target.querySelector('[aria-label="More track actions"]')).toBeNull();
+    const items = onMenuItems.mock.lastCall![0] as { id: string; onSelect: () => void }[];
+    expect(items.map(item => item.id)).toEqual(["songRadio", "liveVersions", "downloadTrack"]);
+    items[1]!.onSelect();
+    expect(onLiveVersions).toHaveBeenCalledOnce();
   });
   it("keeps cancellation visible while identifying a song", async () => {
     const cancel = vi.fn();

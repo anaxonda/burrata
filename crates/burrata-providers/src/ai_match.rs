@@ -56,7 +56,7 @@ impl MatchingStatus {
         }
     }
 
-    fn paused(&self) -> bool {
+    pub(crate) fn paused(&self) -> bool {
         self.last
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -93,7 +93,7 @@ impl MatchingStatus {
             .ok()
     }
 
-    async fn request(
+    pub(crate) async fn request(
         &self,
         connection: &LyricsTranslationConnection,
         request: Value,
@@ -702,7 +702,11 @@ fn bounded_request(mut high: usize, prepare: impl Fn(usize) -> Value) -> Option<
     (request.to_string().len() <= MAX_REQUEST_BYTES).then_some((low, request))
 }
 
-fn request_body(connection: &LyricsTranslationConnection, prompt: &str, question: &str) -> Value {
+pub(crate) fn request_body(
+    connection: &LyricsTranslationConnection,
+    prompt: &str,
+    question: &str,
+) -> Value {
     let mut body = json!({
         "model": connection.model,
         // Room for models that think before they answer.

@@ -66,6 +66,18 @@ Setting `radioLyricsTiming` (off by default); needs radio recognition.
 - Earlier, Later and Set timing from a line apply only to the current radio play. They ignore saved shifts and reset on a song change, station change or stop. There is no seeking by line on radio.
 - A browser that plays the station itself has no such clock: see below.
 
+## Songs without lyrics
+
+Order, for the lyrics that are open:
+
+1. The names as written. If that has not found words after 300 ms, their other spellings are asked beside it (`lyrics_forms.rs`). If still nothing, a typing mistake is allowed for: same performer, length within 2 s, title one or two letters off.
+2. YouTube Music.
+3. Words from another performer's recording are offered as a labelled one-tap choice without times. They are never shown on their own.
+4. Shazam, only with `radioLyricsTiming` on ("Use Shazam for lyrics"): the song playing natively, not paused, once per file; result and miss are saved. By itself only when the title or performer looks wrong, otherwise "Identify with Shazam" in the lyrics menu. A recognized song that fits neither title nor performer is only offered. Times only from a record of this song's length. It changes no tags or history.
+5. AI matching, only when it is set up and on: last. It first picks among records already found; only if none fits does it propose search words. It never writes words. The same performer's words are shown (timed only within 2 s of the length; plain words more than 20 % off in length are a choice). Another performer's record is always a choice. A title that is only a track number is never asked about. At most 100 questions a day; answers are saved. Measured with GPT-6.2 Sol at low reasoning (113 songs, 201 calls, 0.28 USD). GPT-6 Luna, about 20 times cheaper, is not measured.
+
+The first answer of `get_lyrics` never waits for 4 or 5: it says `more` or `canIdentify`, and a second call with `search` does the work. Without a key and with Shazam off neither field appears. Guests get steps 1 to 3 only.
+
 ## Not yet done
 
 - The desktop still uses the PCM tap for detection and for radio. Concrete reasons it cannot be removed yet: the desktop app has no `SourceSliceHost` (the resolver and stream policy live in the daemon crate), and web-view playback (sources played inside an app window with no refetchable URL) has no stream to re-read. Moving the slice reader into a shared crate and giving the desktop context a host removes the first; the second remains tap/capture only.

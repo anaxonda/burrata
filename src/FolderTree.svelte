@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { confirmDialog } from "./lib/confirm.svelte";
+  import { approveDeletion } from "./lib/undo-removal.svelte";
   import { grantAndroidMusicFolder } from "./lib/android-folder";
   import { supports } from "./lib/api";
   import MenuIcon from "./MenuIcon.svelte";
@@ -198,10 +200,11 @@
 
   async function removeFolder(node: FolderNode) {
     if (!call || rootBusy || !node.root) return;
+    if (!await confirmDialog("Its music leaves the folder view. No files are deleted.", { title: `Remove the folder “${node.name}”?`, confirmLabel: "Remove", danger: true })) return;
     rootBusy = true;
     const rootId = node.rootId;
     try {
-      await call("remove_directory_browser_root", { rootId });
+      await approveDeletion({ tools: ["remove_directory_root"], target: rootId }, () => call!("remove_directory_browser_root", { rootId }));
       const wasSelected = selectedFolder?.rootId === rootId;
       await refreshRoots();
       onRootsChanged();

@@ -1,4 +1,7 @@
 <script lang="ts">
+  import SettingChoice from "./SettingChoice.svelte";
+  import { confirmDialog } from "./lib/confirm.svelte";
+  import { approveDeletion } from "./lib/undo-removal.svelte";
   import { dismissWhile } from "./lib/dismiss";
   import { call, capabilities } from "./lib/api";
   import type { PairingPayload, RemoteStatus } from "./lib/remote-server";
@@ -42,7 +45,6 @@
   let custom = $state(8787);
   let menu = $state<string | null>(null);
   let renaming = $state<{ key: string; value: string } | null>(null);
-  let removing = $state<string | null>(null);
   let codes = $state<Record<string, string>>({});
   /** Devices known when the Add panel opened: a new one afterwards gets the short question. */
   let known = $state<Set<string> | null>(null);
@@ -328,7 +330,7 @@
   }
 
   async function remove(row: DeviceRow): Promise<void> {
-    removing = null;
+    if (!await confirmDialog("It stops working at once and must be added again.", { title: `Remove ${row.name}?`, confirmLabel: "Remove", danger: true })) return;
     menu = null;
     if (row.server) {
       const wasEnabled = row.server.enabled;
@@ -338,7 +340,7 @@
       } else if (await run("remote_forget", {}, "Could not remove the server.") && wasEnabled) location.reload();
       return;
     }
-    if (row.client && !(await run("revoke_paired_device", { deviceId: row.client.id }, "Could not remove the device."))) return;
+    if (row.client && !(await approveDeletion({ tools: ["revoke_paired_device"], target: row.client!.id }, () => run("revoke_paired_device", { deviceId: row.client!.id }, "Could not remove the device.")))) return;
     if (row.peer) await run("start_device_sync", { action: "removeDevice", peer: row.peer.peerId });
   }
 
@@ -542,11 +544,7 @@
 
       <div class="setting-row">
         <label for="network-share-port">Port</label>
-        <select id="network-share-port" value={choice} disabled={busy} onchange={(event) => choosePort(event.currentTarget.value)}>
-          <option value="auto">Automatic{status.running && !status.portChosen && status.port ? ` (${status.port})` : ""}</option>
-          {#each PORT_CHOICES as port (port)}<option value={String(port)}>{port}</option>{/each}
-          <option value="custom">Custom…</option>
-        </select>
+        <SettingChoice id="network-share-port" label="Port" value={choice} disabled={busy} options={[{ value: "auto", label: `Automatic${status.running && !status.portChosen && status.port ? ` (${status.port})` : ""}` }, ...PORT_CHOICES.map(port => ({ value: String(port), label: String(port) })), { value: "custom", label: "Custom…" }]} onchange={value => choosePort(value)} />
         {#if choice === "custom"}
           <input type="number" min="1024" max="65535" bind:value={custom} aria-label="Custom port" disabled={busy} />
           <button type="button" class="secondary" disabled={busy || !(custom >= 1024 && custom <= 65535)} onclick={() => choosePort(String(custom))}>Use</button>
@@ -670,7 +668,7 @@
             {#if syncFailure?.key === row.key}<span class="settings-error" role="alert">{syncFailure.message}</span>{/if}
           </div>
           <div class="devices-menu" use:dismissWhile={{ open: menu === row.key, onDismiss: () => { if (menu === row.key) menu = null; } }}>
-            <button type="button" class="manage-button" aria-label={`Manage ${row.name}`} aria-expanded={menu === row.key} onclick={() => { removing = null; menu = menu === row.key ? null : row.key; }}>Manage</button>
+            <button type="button" class="manage-button" aria-label={`Manage ${row.name}`} aria-expanded={menu === row.key} onclick={() => { menu = menu === row.key ? null : row.key; }}>Manage</button>
             {#if menu === row.key}
               <div class="devices-menu-list" role="group" aria-label={`Actions for ${row.name}`}>
                 {#if row.server}
@@ -702,16 +700,7 @@
                 {#if row.peer?.role === "initiator" && row.peer.syncNetwork}
                   {@const peer = row.peer}
                   <label>Sync network
-                    <select data-testid="sync-network" disabled={busy} value={peer.syncNetwork}
-                      onchange={(event) => {
-                        const network = event.currentTarget.value;
-                        event.currentTarget.value = peer.syncNetwork ?? "auto";
-                        void run("start_device_sync", { action: "setNetwork", peer: peer.peerId, network }, "Could not change the sync network.");
-                      }}>
-                      <option value="auto">Automatic</option>
-                      <option value="localNetwork">Local network only</option>
-                      <option value="tailscale">Tailscale only</option>
-                    </select>
+                    <span data-testid="sync-network"><SettingChoice label="Sync network" disabled={busy} value={peer.syncNetwork ?? "auto"} options={[{ value: "auto", label: "Automatic" }, { value: "localNetwork", label: "Local network only" }, { value: "tailscale", label: "Tailscale only" }]} onchange={network => void run("start_device_sync", { action: "setNetwork", peer: peer.peerId, network }, "Could not change the sync network.")} /></span>
                   </label>
                   <small>{peer.syncNetwork === "auto" ? "Uses the other network if this device can’t connect." : "Sync waits when this network is unavailable."}</small>
                 {/if}
@@ -746,13 +735,7 @@
                   <button type="button" class="secondary" onclick={() => { renaming = { key: row.key, value: row.name }; menu = null; }}>Rename</button>
                 {/if}
                 {/if}
-                {#if removing === row.key}
-                  <span class="devices-confirm">Remove {row.name}? It stops working at once and must be added again.</span>
-                  <button type="button" class="danger" disabled={busy} onclick={() => void remove(row)}>Remove</button>
-                  <button type="button" class="secondary" onclick={() => (removing = null)}>Cancel</button>
-                {:else}
-                  <button type="button" class="danger" onclick={() => (removing = row.key)}>Remove</button>
-                {/if}
+                <button type="button" class="danger" disabled={busy} onclick={() => void remove(row)}>Remove</button>
               </div>
             {/if}
           </div>
@@ -815,11 +798,7 @@
     {:else}
       {#if hasServers}
         <label class="devices-role">Add it as
-          <select bind:value={role} aria-label="Add it as">
-            <option value="device">A device to sync and control</option>
-            <option value="remote">A remote library (use its music here)</option>
-            {#if hasDownloadServer}<option value="download">A download server</option>{/if}
-          </select>
+          <SettingChoice label="Add it as" value={role} options={[{ value: "device", label: "A device to sync and control" }, { value: "remote", label: "A remote library (use its music here)" }, ...(hasDownloadServer ? [{ value: "download", label: "A download server" }] : [])]} onchange={value => { role = value as typeof role; }} />
         </label>
       {/if}
       {#if tailnet.filter((server) => !rows.some((row) => row.name.toLowerCase() === server.name.toLowerCase())).length}
@@ -893,5 +872,4 @@
   .devices-menu { position: relative; }
   .devices-menu-list { position: absolute; right: 0; top: 100%; z-index: 20; width: min(22rem, calc(100vw - 4rem)); max-height: 65dvh; overflow: auto; overscroll-behavior: contain; display: grid; gap: 0.4rem; padding: 0.6rem; background: var(--raised); border: 1px solid var(--border, #444); border-radius: 8px; }
   .devices-menu-list label { display: flex; gap: 0.5rem; align-items: center; }
-  .devices-confirm { font-size: 0.85em; }
 </style>

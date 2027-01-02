@@ -396,7 +396,7 @@
       onChooseSources={sourceRequest ? chooseSources : undefined}
       onAddAlbumToPlaylist={onAddAlbumToPlaylist}
       onSaveAlbum={onSaveCompleteAlbum ? (items => void saveCompleteAlbum(items)) : undefined}
-      saveAlbumLabel="Save album"
+      saveAlbumLabel="Save to Library"
       saving={librarySaveStatus?.kind === "saving"} {mobileListActions} {mobileBack}
       trackListProps={albumTrackListProps}
       filterValue={trackQuery} onFilterChange={value => { trackQuery = value; cancelRestore(); }}

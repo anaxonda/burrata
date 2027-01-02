@@ -224,7 +224,7 @@
     onDownloadAlbum={onDownloadAlbum ? (items => onDownloadAlbum?.(items)) : undefined}
     {onSearchAlbumSoulseek} {onSearchAlbumYouTube} {soulseekSearchAvailable}
     onAddAlbumToPlaylist={onAddAlbumToPlaylist}
-    onSaveAlbum={onSaveCompleteAlbum ? (_items => saveAlbumToLibrary(true)) : undefined} saveAlbumLabel="Save album"
+    onSaveAlbum={onSaveCompleteAlbum ? (_items => saveAlbumToLibrary(true)) : undefined} saveAlbumLabel="Save to Library"
     saving={savingToLibrary}
     ownershipTotal={release.trackCount} ownershipRelease={release.release} {trackListProps}
     filterValue={filter} onFilterChange={value => filter = value}

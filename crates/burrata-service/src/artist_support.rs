@@ -103,8 +103,18 @@ pub async fn search_artist_payload(
     let credentials = artist_credentials(connections)
         .await
         .map_err(CommandError::failed)?;
-    let found = search_artist_request(artists, &credentials, &query, page, page_size)
-        .await
-        .map_err(CommandError::failed)?;
+    let found = if arguments["quick"] == true {
+        artists
+            .search_artists_quick(
+                &query,
+                page.unwrap_or(1),
+                page_size.unwrap_or(25),
+                &credentials,
+            )
+            .await
+    } else {
+        search_artist_request(artists, &credentials, &query, page, page_size).await
+    };
+    let found = found.map_err(CommandError::failed)?;
     Ok(json!(found))
 }
