@@ -28,8 +28,23 @@ const SHOW: &str = "show_00000000000000000000000002";
 const TAPE: &str = "source_00000000000000000000000003";
 const OTHER_TAPE: &str = "source_00000000000000000000000004";
 
-/// Every audio address the resolver asked about.
-static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// The resolver and setlist.fm are one per process, and tests run side by side: a test holds
+/// them alone, and gets its own record of the audio addresses asked about.
+static PROCESS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+type Record = Arc<Mutex<Vec<String>>>;
+
+struct Alone {
+    asked: Record,
+    _held: tokio::sync::MutexGuard<'static, ()>,
+}
+
+async fn alone() -> Alone {
+    Alone {
+        _held: PROCESS.lock().await,
+        asked: Record::default(),
+    }
+}
 
 fn song(number: u32, tape: &str, title: &str, file: &str) -> Value {
     json!({"id": format!("track_{number:026}"), "artist_id": ARTIST, "show_id": SHOW,
@@ -38,7 +53,7 @@ fn song(number: u32, tape: &str, title: &str, file: &str) -> Value {
         "flac_url": format!("https://archive.org/download/{file}.flac")})
 }
 
-async fn seed() {
+async fn seed(asked: &Record) {
     let artist = json!({"id": ARTIST, "name": "Fixture Band", "slug": "fixture-band"});
     let mut foreign = song(13, TAPE, "Elsewhere", "x/13");
     foreign["mp3_url"] = json!("https://example.invalid/13.mp3");
@@ -58,8 +73,9 @@ async fn seed() {
         .seed_show(&artist.to_string(), &show.to_string())
         .await
         .unwrap();
-    relisten.set_test_hop(Arc::new(|url| {
-        ASKED.lock().unwrap().push(url.to_string());
+    let asked = asked.clone();
+    relisten.set_test_hop(Arc::new(move |url| {
+        asked.lock().unwrap().push(url.to_string());
         Box::pin(async move {
             Ok(match url.as_str() {
                 // One song's file server sends the player somewhere else.
@@ -114,6 +130,7 @@ async fn play(ctx: &ServiceCtx, track: &Track) -> Result<String, String> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tape_song_keeps_its_identity_and_plays_only_from_its_tape() {
+    let alone = alone().await;
     let dir = tempfile::tempdir().unwrap();
     let mut config = DaemonConfig::new(dir.path().to_path_buf());
     config.use_memory_credentials();
@@ -121,7 +138,7 @@ async fn a_tape_song_keeps_its_identity_and_plays_only_from_its_tape() {
     config.remote_manage = true;
     let daemon = start(config).await.unwrap();
     let ctx = &daemon.service.ctx;
-    seed().await;
+    seed(&alone.asked).await;
 
     // Without a setlist.fm key nothing is added and nothing is asked.
     let result = open_show(ctx).await;
@@ -309,12 +326,16 @@ async fn a_tape_song_keeps_its_identity_and_plays_only_from_its_tape() {
     // A playlist file names the tape; a library file of the same names does not stand in.
     imports_the_same_tape(ctx, &track).await;
     // The second song's file server sends every format away, so no audio is ever fetched here.
-    guests_reach_the_tape_only_with_online_search(&daemon, &second).await;
+    guests_reach_the_tape_only_with_online_search(&daemon, &second, &alone.asked).await;
     daemon.shutdown().await;
 }
 
 /// A guest's browser asks the shared server for a tape song's audio.
-async fn guests_reach_the_tape_only_with_online_search(daemon: &RunningDaemon, track: &Track) {
+async fn guests_reach_the_tape_only_with_online_search(
+    daemon: &RunningDaemon,
+    track: &Track,
+    record: &Record,
+) {
     let dir = tempfile::tempdir().unwrap();
     let mut config = EmbeddedConfig::new(dir.path().to_path_buf(), 0);
     config.bind_ip = "127.0.0.1".parse().unwrap();
@@ -383,7 +404,7 @@ async fn guests_reach_the_tape_only_with_online_search(daemon: &RunningDaemon, t
             .unwrap();
         let cookie = joined.headers()["set-cookie"].to_str().unwrap().to_owned();
         let cookie = cookie.split(';').next().unwrap().to_owned();
-        ASKED.lock().unwrap().clear();
+        record.lock().unwrap().clear();
         let status = http
             .get(format!("{base}/v1/stream/{}", track.id.replace(':', "%3A")))
             .header("cookie", &cookie)
@@ -393,7 +414,7 @@ async fn guests_reach_the_tape_only_with_online_search(daemon: &RunningDaemon, t
             .unwrap()
             .status()
             .as_u16();
-        let asked = ASKED.lock().unwrap().clone();
+        let asked = record.lock().unwrap().clone();
         answers.push((status, asked));
     }
     assert_eq!(answers[0].0, 403, "without online search");
@@ -484,14 +505,14 @@ struct Shared {
     _dirs: (tempfile::TempDir, tempfile::TempDir),
 }
 
-async fn shared() -> Shared {
+async fn shared(asked: &Record) -> Shared {
     let dirs = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let mut config = DaemonConfig::new(dirs.0.path().to_path_buf());
     config.use_memory_credentials();
     config.start_playback = false;
     config.remote_manage = true;
     let daemon = start(config).await.unwrap();
-    seed().await;
+    seed(asked).await;
     let mut config = EmbeddedConfig::new(dirs.1.path().to_path_buf(), 0);
     config.bind_ip = "127.0.0.1".parse().unwrap();
     config.lan_only = false;
@@ -603,13 +624,14 @@ fn song_id(source: &str, number: u32) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_concert_song_is_never_downloaded() {
-    let shared = shared().await;
+    let alone = alone().await;
+    let shared = shared(&alone.asked).await;
     let ctx = &shared.daemon.service.ctx;
     open_show(ctx).await;
     let id = song_id(TAPE, 12);
     let cookie = shared.guest().await;
     let path = format!("/v1/stream/{id}/download");
-    ASKED.lock().unwrap().clear();
+    alone.asked.lock().unwrap().clear();
     for (who, query) in [
         ("guest", ""),
         ("guest", "?format=aac"),
@@ -661,14 +683,19 @@ async fn a_concert_song_is_never_downloaded() {
     }
     assert_eq!(zip["state"], "failed", "{zip}");
     // Refused before any lookup of the tape's files.
-    assert!(ASKED.lock().unwrap().is_empty(), "{:?}", ASKED.lock());
+    assert!(
+        alone.asked.lock().unwrap().is_empty(),
+        "{:?}",
+        alone.asked.lock()
+    );
     shared.host.stop().await;
     shared.daemon.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_guest_gets_the_same_answer_whatever_the_owner_has_opened() {
-    let shared = shared().await;
+    let alone = alone().await;
+    let shared = shared(&alone.asked).await;
     let ctx = &shared.daemon.service.ctx;
     let cookie = shared.guest().await;
     // A song the owner will open and one a guest only asks to see.
@@ -710,8 +737,9 @@ async fn a_guest_gets_the_same_answer_whatever_the_owner_has_opened() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_owner_spends_the_setlist_key() {
+    let alone = alone().await;
     use burrata_service::device_sync::{Caller, CALLER};
-    let shared = shared().await;
+    let shared = shared(&alone.asked).await;
     let ctx = &shared.daemon.service.ctx;
     SetlistFm::shared().set_test_answer(r#"{"setlist":[]}"#);
     handlers::call(
