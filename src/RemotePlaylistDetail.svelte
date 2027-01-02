@@ -25,7 +25,7 @@
   import { ProviderReadCancellation } from "./lib/provider-read-cancellation";
   import { filterTracks, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
   import type { Track } from "./lib/types";
-  import { queueRest, type QueueFollow } from "./lib/queue-rest";
+  import { queueRest, type QueueHandle } from "./lib/queue-rest";
   import { normalizeSpotifyUserProfileUrl } from "./lib/spotify-profile-url";
   import { parseSpotifyLink } from "./lib/spotify-link";
   import { providerAccountScope, providerNavigationSnapshots } from "./lib/provider-navigation-snapshots";
@@ -57,7 +57,7 @@
     onBack?: () => void; onImported?: () => void;
     onBrowseOwner?: (provider: Provider, ownerUrl: string) => void;
     onPlay?: (track: Track, tracks: Track[], index: number) => void | Promise<void>;
-    followQueue?: () => QueueFollow; onContinueQueue?: (tracks: Track[]) => unknown;
+    followQueue?: () => QueueHandle; onContinueQueue?: (tracks: Track[]) => unknown;
     onQueue?: (track: Track) => void | Promise<void>; onNext?: (track: Track) => void | Promise<void>;
     onDownload?: (track: Track) => void | Promise<void>; onFavorite?: (track: Track) => void | Promise<void>;
     onPlaylist?: (track: Track) => void | Promise<void>; onAddSelectedToPlaylist?: (tracks: Track[]) => void | Promise<void>; onArtist?: (track: Track) => void | Promise<void>; onAlbum?: (track: Track) => void | Promise<void>;
@@ -357,7 +357,7 @@
   function shuffleAll() {
     if (!visibleTracks.length) return;
     const order = shuffled(visibleTracks);
-    void playRows(order[0]!, order, 0, shuffled);
+    void playRows(order[0]!, order, 0, true);
   }
   function shuffled(rows: Track[]) {
     const order = [...rows];
@@ -366,16 +366,24 @@
   }
   function playAll() { if (visibleTracks.length) void playRows(visibleTracks[0]!, visibleTracks, 0); }
   /** Playing a row plays the whole list: pages not loaded yet join the end of the queue. */
-  async function playRows(track: Track, list: Track[], index: number, reorder?: (page: Track[]) => Track[]) {
+  async function playRows(track: Track, list: Track[], index: number, shuffle = false) {
     // Playing a selection plays those songs only.
     const from = list.length === visibleTracks.length ? cursor : null, loaded = tracks, source = { provider, playlistId: playlistUrl };
     const view = { availability: downloadAvailability, query: filter, ...durationRange(minDuration, maxDuration), ...releaseArguments({ releaseFrom, releaseTo }) };
     const field = sort, direction = sortDirection;
     await onPlay?.(track, list, index);
     if (!from || !followQueue || !onContinueQueue) return;
-    await queueRest({ queued: list, loaded, cursor: from, follow: followQueue(), append: onContinueQueue,
+    const arrange = (rows: Track[]) => sortTracks(filterTracks(rows, view), field, direction);
+    // Playlist order simply grows at its end; a shuffle or another order has to place the later songs among the rest.
+    const reorder = shuffle ? (all: Track[], played: readonly Track[]) => shuffled(all.filter(row => !played.includes(row)))
+      : field === "sourceOrder" && direction === "asc" ? undefined
+      : (all: Track[], played: readonly Track[]) => {
+        const sorted = arrange(all), at = sorted.findIndex(row => row.id === played[played.length - 1]?.id);
+        return sorted.slice(at + 1).filter(row => !played.some(other => other.id === row.id));
+      };
+    await queueRest({ queued: list, loaded, cursor: from, queue: followQueue(), append: onContinueQueue, reorder,
       nextPage: next => call<Page>("browse_remote_playlist", { ...source, cursor: next }),
-      arrange: reorder ?? (page => sortTracks(filterTracks(page, view), field, direction)) });
+      arrange });
   }
   function trackMeta(track: Track, index: number) {
     const provenance = track.provenance && typeof track.provenance === "object" ? track.provenance as Record<string, unknown> : {};

@@ -962,7 +962,7 @@ describe("playing a playlist that is still loading", () => {
     });
     const onPlay = vi.fn(async () => { order.push("play"); });
     const onContinueQueue = vi.fn();
-    const target = render(call, { provider: "youtube", playlistUrl: "long", onPlay, onContinueQueue, followQueue: () => () => "playing" });
+    const target = render(call, { provider: "youtube", playlistUrl: "long", onPlay, onContinueQueue, followQueue: () => ({ state: () => "playing", changed: () => new Promise(() => {}), view: () => null, append: async () => null, remove: async () => true }) });
     await settle(); await settle();
     [...target.querySelectorAll<HTMLButtonElement>("button")].find(button => button.getAttribute("aria-label") === "Play Song b")!.click();
     await settle(); await settle();

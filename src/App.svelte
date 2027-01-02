@@ -265,7 +265,7 @@
   import { canonicalArtist, dropDuplicateArtistRoute, sameArtistPage } from "./lib/canonical-artist";
   import { heroRow } from "./lib/hero-row";
   import { canBrowseArtistCredit as canBrowseArtistCreditForSources, performerNameTrack, trackCreditArtistRef, completeSpotifyTrackCredits, composerArtistNameMatches, exactSpotifyArtistCandidates, isSpotifyTrackId, resolveSpotifyTrackCredits, savedAlbumArtistRef, type SpotifyTrackArtistRef } from "./lib/artist-navigation";
-  import type { QueueFollow } from "./lib/queue-rest";
+  import type { QueueHandle, QueueView } from "./lib/queue-rest";
   import { playbackOperationTrace, type PlaybackOperationTrace, type PlayFromView } from "./lib/native-playback";
 import { isCurrentLiveBpmEstimate, isCurrentLiveKeyEstimate, bpmNumber, tempoPair, pairLabel, type TempoPair } from "./lib/live-bpm";
 import { readLiveMeasurementCache, saveLiveMeasurements, type LiveMeasurementCacheRecord, type LiveMeasurementCacheApi, type LiveMeasurementResource } from "./lib/live-measurement-cache";
@@ -4889,10 +4889,31 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   /** Whose turn it is: a Play still looking up its radio song is dropped by any later transport command. */
   let playbackIntent = 0, waitingPlay: AbortController | null = null;
   /** Counts new queues, so a list still loading knows its queue is gone. */
-  let queueRun = 0;
-  function followQueue(): QueueFollow {
+  let queueRun = $state(0);
+  let queueWaiters: (() => void)[] = [];
+  $effect(() => { void [queueRun, paused, playingTrack?.id]; untrack(() => queueWaiters.splice(0).forEach(done => done())); });
+  /** The whole queue, or null when only a window of it is here. */
+  function queueView(snapshot: NativePlaybackSnapshot | null | void): QueueView | null {
+    const entries = snapshot?.queueEntryIds, queue = snapshot?.queue;
+    if (!snapshot || !entries || !queue || snapshot.queueOffset || entries.length !== queue.length || (snapshot.queueTotal ?? queue.length) !== queue.length) return null;
+    return { revision: snapshot.queueRevision!, entries, ids: queue.map(track => track.id), index: snapshot.currentIndex };
+  }
+  function followQueue(): QueueHandle {
     const run = queueRun;
-    return ids => run !== queueRun ? "replaced" : paused || !playingTrack || !ids.has(playingTrack.id) ? "wait" : "playing";
+    return {
+      state: ids => run !== queueRun ? "replaced" : paused || !playingTrack || !ids.has(playingTrack.id) ? "wait" : "playing",
+      changed: () => new Promise<void>(done => queueWaiters.push(done)),
+      view: () => queueView(nativeSnapshot),
+      append: async tracks => {
+        try { return queueView(await playerController.command({ action: "queue", tracks, mode: "append", origin: "context" }) ?? nativeSnapshot); }
+        catch { return null; }
+      },
+      remove: async (indices, revision) => {
+        if (!indices.length) return true;
+        try { await playerController.command({ action: "remove_many", indices, expectedQueueRevision: revision }); return true; }
+        catch { return false; }
+      },
+    };
   }
   function claimPlayback() {
     waitingPlay?.abort(); waitingPlay = null;
@@ -8466,6 +8487,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         || (options && JSON.stringify(options) !== JSON.stringify(localPageOptions()))) return;
     void playTrackList(list, shuffle);
   }
+  /** Whether the History page lists the host's own plays. A guest or party listener has only their own, and the host must not be asked to play its history for them. */
+  function showsHostHistory() {
+    return !remoteParty && !webDevice.active?.guest && !capabilities().guest && historyStored === null && !capabilities().browserAudio;
+  }
   function playHistoryList(shuffle: boolean) {
     const start = displayedHistoryItems[0];
     // The host reads the whole filtered history, not only the plays loaded here, and shuffles it there.
@@ -8487,10 +8512,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return {availability:historyDownloadAvailability,query:historyQuery,provider:historyProvider||null,stationId:historyStationId||null,from:historyFrom?new Date(`${historyFrom}T00:00:00`).toISOString():null,to:historyTo?new Date(`${historyTo}T23:59:59.999`).toISOString():null,sort:historySortField==="sourceOrder"&&historySortDirection==="asc"?"oldest":"newest",sortField:historySortField,direction:historySortDirection,minDurationSeconds:durationRange(historyMinDuration, historyMaxDuration).minDurationSeconds ?? null,maxDurationSeconds:durationRange(historyMinDuration, historyMaxDuration).maxDurationSeconds ?? null};
   }
   /** A guest's kept plays, shown or not. Null for the host, whose list says it. */
-  /** Whether the History page lists the host's own plays. A guest or party listener has only their own, and the host must not be asked to play its history for them. */
-  function showsHostHistory() {
-    return !remoteParty && !webDevice.active?.guest && !capabilities().guest && historyStored === null && !capabilities().browserAudio;
-  }
   let historyStored = $state<number | null>(null);
   const historyOptionsPending = $derived(historyAppliedOptions !== JSON.stringify(historySearchOptions()));
   function historyRow(item: (typeof historyItems)[number]) {
