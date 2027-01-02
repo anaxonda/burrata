@@ -185,6 +185,10 @@ it("uses only the party session for search, playback, history and ownership on t
   expect(audio).not.toHaveBeenCalled();
   expect(sent.map(row => row.name).filter(name => !["list_collections", "get_party_state", "ui_list_tracks_page", "party_set_paused", "get_lyrics", "party_vote_skip", "party_control", "search_source", "party_add_to_queue", "catalog_artist_suggestions", "get_release_tracks", "get_release_editions", "catalog_search_release_links",
     "get_artist_profile", "get_artist_releases", "get_artist_tracks", "get_artist_artwork", "get_artist_collaborations", "catalog_artist_crosswalk"].includes(name))).toEqual([]);
+  // A party listener's history is their own: a press on it never asks the host to play the host's.
+  for (const control of document.querySelectorAll<HTMLButtonElement>('.history-page button[aria-label^="Play"], .history-page button[aria-label^="Shuffle"]')) control.click();
+  await new Promise(resolve => setTimeout(resolve));
+  expect(sent.filter(row => row.name === "playback_command" || JSON.stringify(row).includes("fromView"))).toEqual([]);
   view.active = false;
   await webDevice.party!.refresh();
   await vi.waitFor(() => expect(document.body.textContent).toContain("The party has ended."));

@@ -8304,7 +8304,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       const hostPlayable = index >= 0 && !capabilities().browserAudio && !fromQueue;
       const libraryViewPlay = hostPlayable && (list.length > 1 || localPageTotal > list.length) && (displayedTracks === undefined || (displayedTracks.length === sorted.length && displayedTracks.every((item, at) => item === sorted[at])))
         && ["library","favorites","collections"].includes(view) && !classicalOnly;
-      const historyViewPlay = hostPlayable && list.length > 1 && view === "history" && Boolean(historyItems[index])
+      const historyViewPlay = hostPlayable && showsHostHistory() && list.length > 1 && view === "history" && Boolean(historyItems[index])
         && (displayedTracks === undefined || (displayedTracks.length === historyItems.length && displayedTracks.every((item, at) => item === historyItems[at]?.track)));
       const override = playViewOverride; playViewOverride = null;
       const playView: PlayFromView | null = override ?? (libraryViewPlay ? {...localPageOptions(), view, startTrackId: t.id, startIndex: index}
@@ -8469,7 +8469,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   function playHistoryList(shuffle: boolean) {
     const start = displayedHistoryItems[0];
     // The host reads the whole filtered history, not only the plays loaded here, and shuffles it there.
-    if (start && !remoteParty && !capabilities().browserAudio) {
+    if (start && showsHostHistory()) {
       playViewOverride = { view: "history", options: historySearchOptions(), ...(shuffle ? { shuffle: true } : { startItemId: start.sessionId }) };
       void startPreview(start.track, false, false, [start.track], 0);
       return;
@@ -8487,6 +8487,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return {availability:historyDownloadAvailability,query:historyQuery,provider:historyProvider||null,stationId:historyStationId||null,from:historyFrom?new Date(`${historyFrom}T00:00:00`).toISOString():null,to:historyTo?new Date(`${historyTo}T23:59:59.999`).toISOString():null,sort:historySortField==="sourceOrder"&&historySortDirection==="asc"?"oldest":"newest",sortField:historySortField,direction:historySortDirection,minDurationSeconds:durationRange(historyMinDuration, historyMaxDuration).minDurationSeconds ?? null,maxDurationSeconds:durationRange(historyMinDuration, historyMaxDuration).maxDurationSeconds ?? null};
   }
   /** A guest's kept plays, shown or not. Null for the host, whose list says it. */
+  /** Whether the History page lists the host's own plays. A guest or party listener has only their own, and the host must not be asked to play its history for them. */
+  function showsHostHistory() {
+    return !remoteParty && !webDevice.active?.guest && !capabilities().guest && historyStored === null && !capabilities().browserAudio;
+  }
   let historyStored = $state<number | null>(null);
   const historyOptionsPending = $derived(historyAppliedOptions !== JSON.stringify(historySearchOptions()));
   function historyRow(item: (typeof historyItems)[number]) {

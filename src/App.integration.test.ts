@@ -5095,7 +5095,7 @@ describe("saved recording navigation", () => {
     await settle(); await settle();
     const plays = () => mocks.call.mock.calls.filter(([command, args]) => command === "playback_command" && (args?.command as { action?: string })?.action === "play").map(([, args]) => (args as { command: { fromView?: Record<string, unknown> } }).command);
     for (const name of ["Shuffle", "Play"]) {
-      [...document.querySelectorAll<HTMLButtonElement>(".history-page button")].find(button => (button.getAttribute("aria-label") ?? button.textContent ?? "").trim().startsWith(name))!.click();
+      document.querySelector<HTMLButtonElement>(`.history-page [aria-label="${name} listening history"]`)!.click();
       await settle(); await settle();
     }
     expect(plays()[plays().length - 2]?.fromView).toMatchObject({ view: "history", shuffle: true });
@@ -10183,6 +10183,12 @@ describe("saved recording navigation", () => {
       document.querySelector<HTMLButtonElement>('[aria-label="Shuffle listening history"]')!.click();
       await settle();
       expect(shuffle).toHaveBeenCalledTimes(1);
+      // A press on a row of their own history must not ask the host to play its history either.
+      const row = document.querySelector<HTMLButtonElement>('.history-page [aria-label^="Play My own play"]')!;
+      expect(row).not.toBeNull();
+      row.click();
+      await settle();
+      expect(mocks.call.mock.calls.filter(([, args]) => JSON.stringify(args ?? {}).includes('"fromView"'))).toEqual([]);
       entry("Liked Songs").click();
       await waitFor(() => expect(document.querySelector(".track-area")?.textContent).toContain("My liked song"));
       expect(document.querySelector(".track-area")?.textContent).toContain("My own play");
