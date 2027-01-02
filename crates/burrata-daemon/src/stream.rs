@@ -1089,6 +1089,22 @@ fn not_verified() -> PlanError {
     )
 }
 
+/// Concert recordings only play. Decided from who the song is, not from how it was found.
+fn concert_song(id: &str, track: Option<&Track>) -> bool {
+    let provider = burrata_providers::relisten::PROVIDER;
+    id.split_once(':')
+        .is_some_and(|(first, _)| first == provider)
+        || track.is_some_and(|track| track.provider == provider)
+}
+
+fn no_concert_download() -> PlanError {
+    PlanError::new(
+        StatusCode::FORBIDDEN,
+        "DOWNLOAD_REFUSED",
+        burrata_providers::relisten::playback::DOWNLOAD_REFUSED,
+    )
+}
+
 /// The lookup ran out of time, which says nothing about the song.
 fn too_slow(diagnostics: Option<serde_json::Value>) -> PlanError {
     PlanError {
@@ -3068,6 +3084,10 @@ async fn serve_authorized(
         Ok(track) => track,
         Err(refusal) => return refusal.response(),
     };
+    // Before any source is looked up or any kept plan is used.
+    if download && concert_song(&id, entitled_track.track.as_ref()) {
+        return no_concert_download().response();
+    }
     let StreamGrant {
         track: entitled_track,
         public_only,
@@ -3210,6 +3230,10 @@ async fn respond(request: &Request<'_>, track: Track, plan: Plan) -> Response<Bo
     } = request;
     if zip && is_station(&plan) {
         return conversion_failure(converted::Failure::Live);
+    }
+    // And again before a file is made.
+    if download && concert_song(id, Some(&track)) {
+        return no_concert_download().response();
     }
     // Checked where the file is made as well, whatever way the plan came.
     if download && plan.playback_only() {

@@ -469,3 +469,195 @@ async fn imports_the_same_tape(ctx: &ServiceCtx, track: &Track) {
     assert_eq!(songs[0].id, track.id);
     assert_eq!(songs[0].provenance["explicitSourceLock"], true);
 }
+
+/// A daemon that has not opened the concert, with its shared server and the owner paired.
+struct Shared {
+    daemon: RunningDaemon,
+    host: burrata_daemon::embedded::EmbeddedHost,
+    http: reqwest::Client,
+    base: String,
+    owner: String,
+    _dirs: (tempfile::TempDir, tempfile::TempDir),
+}
+
+async fn shared() -> Shared {
+    let dirs = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut config = DaemonConfig::new(dirs.0.path().to_path_buf());
+    config.use_memory_credentials();
+    config.start_playback = false;
+    config.remote_manage = true;
+    let daemon = start(config).await.unwrap();
+    seed().await;
+    let mut config = EmbeddedConfig::new(dirs.1.path().to_path_buf(), 0);
+    config.bind_ip = "127.0.0.1".parse().unwrap();
+    config.lan_only = false;
+    config.remote_manage = true;
+    config.chain = ChainConfig {
+        disable_tailscale: true,
+        ..Default::default()
+    };
+    let host = start_embedded(daemon.service.ctx.clone(), daemon.bus.clone(), config)
+        .await
+        .unwrap();
+    let pem = std::fs::read(dirs.1.path().join("tls/cert.pem")).unwrap();
+    let http = reqwest::Client::builder()
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap())
+        .build()
+        .unwrap();
+    let base = format!("https://127.0.0.1:{}", host.addr().port());
+    let invite = host
+        .invite(InviteRequest {
+            role: Role::Owner,
+            ttl: None,
+            network_wide: None,
+        })
+        .unwrap();
+    let paired: Value = http
+        .post(format!("{base}/v1/pair/device"))
+        .json(&json!({"code": invite["code"], "name": "owner"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    Shared {
+        owner: paired["token"].as_str().unwrap().to_owned(),
+        daemon,
+        host,
+        http,
+        base,
+        _dirs: dirs,
+    }
+}
+
+impl Shared {
+    /// A guest's browser session with online search and "save to device".
+    async fn guest(&self) -> String {
+        let set: Value = self
+            .http
+            .post(format!("{}/v1/call", self.base))
+            .bearer_auth(&self.owner)
+            .json(
+                &json!({"name": "set_guest_access", "arguments": {"permissions":
+                {"library": {"mode": "none"}, "searchOnline": true, "saveToDevice": true}}}),
+            )
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(set["isError"], false, "{set}");
+        let invite = self
+            .host
+            .invite(InviteRequest {
+                role: Role::Guest,
+                ttl: None,
+                network_wide: None,
+            })
+            .unwrap();
+        let joined = self
+            .http
+            .post(format!("{}/v1/web/pair", self.base))
+            .header("x-burrata-request", "1")
+            .header("origin", &self.base)
+            .json(&json!({"code": invite["code"], "name": "Ann", "client": "web"}))
+            .send()
+            .await
+            .unwrap();
+        let cookie = joined.headers()["set-cookie"].to_str().unwrap();
+        cookie.split(';').next().unwrap().to_owned()
+    }
+
+    fn get(&self, cookie: &str, path: &str) -> reqwest::RequestBuilder {
+        self.http
+            .get(format!("{}{path}", self.base))
+            .header("cookie", cookie)
+            .header("origin", &self.base)
+    }
+
+    fn post(&self, cookie: &str, path: &str) -> reqwest::RequestBuilder {
+        self.http
+            .post(format!("{}{path}", self.base))
+            .header("cookie", cookie)
+            .header("origin", &self.base)
+            .header("x-burrata-request", "1")
+    }
+}
+
+fn song_id(source: &str, number: u32) -> String {
+    let key = |id: &str| id.rsplit('_').next().unwrap().to_owned();
+    format!(
+        "relisten%3A{}.{}.{}.{number:026}",
+        key(ARTIST),
+        key(SHOW),
+        key(source)
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_concert_song_is_never_downloaded() {
+    let shared = shared().await;
+    let ctx = &shared.daemon.service.ctx;
+    open_show(ctx).await;
+    let id = song_id(TAPE, 12);
+    let cookie = shared.guest().await;
+    let path = format!("/v1/stream/{id}/download");
+    ASKED.lock().unwrap().clear();
+    for (who, query) in [
+        ("guest", ""),
+        ("guest", "?format=aac"),
+        ("guest", "?prepare=1"),
+        ("owner", ""),
+        ("owner", "?format=opus"),
+    ] {
+        let request = if who == "owner" {
+            shared
+                .http
+                .get(format!("{}{path}{query}", shared.base))
+                .bearer_auth(&shared.owner)
+        } else {
+            shared.get(&cookie, &format!("{path}{query}"))
+        };
+        let answer = request.send().await.unwrap();
+        let status = answer.status().as_u16();
+        let body = answer.text().await.unwrap();
+        assert_eq!(status, 403, "{who} {query}: {body}");
+        assert!(body.contains("DOWNLOAD_REFUSED"), "{who} {query}: {body}");
+    }
+    // A zip file gets no concert song either.
+    let started: Value = shared
+        .post(&cookie, "/v1/zip")
+        .json(&json!({"tracks": [{"id": id.replace("%3A", ":")}]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mut zip = Value::Null;
+    for _ in 0..200 {
+        zip = shared
+            .get(
+                &cookie,
+                &format!("/v1/zip/{}", started["id"].as_str().unwrap()),
+            )
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if zip["state"] != "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(zip["state"], "failed", "{zip}");
+    // Refused before any lookup of the tape's files.
+    assert!(ASKED.lock().unwrap().is_empty(), "{:?}", ASKED.lock());
+    shared.host.stop().await;
+    shared.daemon.shutdown().await;
+}
