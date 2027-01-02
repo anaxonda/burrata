@@ -84,6 +84,10 @@
       if (scroll !== navigation.current.scroll) save({ ...navigation, current: { ...navigation.current, scroll } });
     }
     const pageScroll = onPageScroll(scrollOwner, recordScroll);
+    // Opened for a named artist (artist page, "Find live versions"): search at once. A page returned to by Back
+    // already holds its results, so it is not read again and keeps its place.
+    const first = navigation.current.page;
+    if (entry.artist && !navigation.history.length && first.kind === "artists" && !first.results && first.query === entry.artist.name.trim()) searchArtists(first);
     scrollOwner.addEventListener("scroll", recordScroll, { passive: true });
     return () => {
       pageScroll.destroy();

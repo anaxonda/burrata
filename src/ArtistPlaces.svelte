@@ -83,6 +83,11 @@
   onMount(() => {
     if (section) setScrollTop(section, browser.scroll);
     (activeMode === "artists" && browser.places.length ? selectedHeading : heading)?.focus({ preventScroll: true });
+    // Opened for a named place ("Born in", a station's place): list its artists at once. Restored pages have theirs.
+    const unread = (page: LoadedPlaces<ArtistPlace>) => page.nextOffset === undefined && !page.failed;
+    if (entry?.area && activeMode === "artists" && !browser.evicted && browser.places.length && browser.places.every(place => unread(place.catalog) && unread(place.library))) {
+      void browseArtists(browser.places.map(place => place.area.mbid));
+    }
   });
   onDestroy(() => { sequence++; });
 

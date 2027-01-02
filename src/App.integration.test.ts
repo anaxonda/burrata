@@ -15005,14 +15005,14 @@ describe("native playback frontend", () => {
     const live = (await moreTrackActions()).find(button => button.textContent?.trim() === "Find live versions")!;
     expect(mocks.call.mock.calls.some(([name]) => name === "search_live_artists")).toBe(false);
     live.click();
-    await waitFor(() => expect(document.querySelector<HTMLInputElement>(".concert-view input")?.value).toBe(savedTrack.artist));
-    expect(mocks.call.mock.calls.some(([name]) => name === "search_live_artists")).toBe(false);
-    document.querySelector<HTMLFormElement>(".concert-view form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    // The named artist is searched at once, with no second press.
+    await waitFor(() => expect(mocks.call.mock.calls.filter(([name]) => name === "search_live_artists")).toHaveLength(1));
+    expect(document.querySelector<HTMLInputElement>(".concert-view input")?.value).toBe(savedTrack.artist);
     await waitFor(() => expect(document.querySelector(".concert-view .result")?.textContent).toContain(savedTrack.artist));
     expect(document.querySelector(".playing-info")).toBeNull();
     expect(mocks.call.mock.calls.some(([name]) => name === "search_live_songs")).toBe(false);
     document.querySelector<HTMLButtonElement>(".concert-view .result")!.click();
-    await waitFor(() => expect(document.querySelector(".concert-view")?.textContent).toContain("no song index"));
+    await waitFor(() => expect(document.querySelector(".concert-view")?.textContent).toContain("can’t search this artist’s songs"));
     expect(mocks.call.mock.calls.find(([name]) => name === "search_live_songs")?.[1])
       .toMatchObject({ artistId: artist.id, query: savedTrack.title });
     expect(mocks.call.mock.calls.some(([name]) => name === "playback_command")).toBe(false);
