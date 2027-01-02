@@ -23,7 +23,7 @@
 </script>
 
 {#if failure}
-  <Dialog title="Burrata can’t play" size="sm" closeDisabled onClose={() => {}}>
+  <Dialog title="Burrata can’t play" class="player-failure" closeDisabled onClose={() => {}}>
     <p>{failure}</p>
     {#snippet footer()}
       <button type="button" onclick={() => choose("quit")}>Quit</button>
@@ -32,3 +32,8 @@
     {/snippet}
   </Dialog>
 {/if}
+
+<style>
+  /* Nothing works behind it: there is nothing to close it to. */
+  :global(.app-dialog.player-failure .app-dialog-close) { display: none; }
+</style>
