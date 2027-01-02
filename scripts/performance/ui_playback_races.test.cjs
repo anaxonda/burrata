@@ -13,9 +13,14 @@ const albumNavigation = ts.createSourceFile("album-navigation.ts", fs.readFileSy
 const albumHelpers = albumNavigation.statements.filter(node =>
   ts.isFunctionDeclaration(node) && ["record", "exactYouTubeMusicTrack"].includes(node.name?.text));
 assert.equal(albumHelpers.length, 2, "the production YouTube Music classifier and its helper were extracted");
+const stationIdentity = ts.createSourceFile("radio-song-identity.ts", fs.readFileSync("src/lib/radio-song-identity.ts", "utf8"), ts.ScriptTarget.Latest, true);
+const stationHelpers = stationIdentity.statements.filter(node =>
+  ts.isFunctionDeclaration(node) && node.name?.text === "isTemporaryStation");
+assert.equal(stationHelpers.length, 1, "the production temporary-station check was extracted");
 const queuePage = fs.readFileSync("src/lib/queue-page.ts", "utf8").replace(/export /g, "");
 const javascript = ts.transpileModule([
-  lock, queuePage, ...albumHelpers.map(node => node.getText(albumNavigation).replace(/^export /, "")), ...functions.map(node => node.getText(ast)),
+  lock, queuePage, ...albumHelpers.map(node => node.getText(albumNavigation).replace(/^export /, "")),
+  ...stationHelpers.map(node => node.getText(stationIdentity).replace(/^export /, "")), ...functions.map(node => node.getText(ast)),
 ].join("\n"), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
 }).outputText;
@@ -33,7 +38,7 @@ function context() {
     clearPlaybackSkipNotice: () => {}, nativeSnapshot: null, remoteParty: null, playbackLoadSequence: 0,
     resolvingPlayback: false, pendingPlaybackTrack: null, lastRequestedPlaybackTrack: null,
     playbackOperationTrace: () => ({}), playbackRunGeneration: 0,
-    cancelRadioIdentification: () => {}, autoTimer: undefined, setAutomationPlaybackOwner: () => {},
+    cancelRadioIdentification: () => {}, inAndroidApp: () => false, autoTimer: undefined, setAutomationPlaybackOwner: () => {},
     systemPausedTrack: false, queueTracks: [], view: "search", historyItems: [], sorted: [], activeWorkspaceLabel: "Search", collectionId: null, playlistPosition: () => null,
     get queueTotal() { return this.nativeSnapshot?.queueTotal ?? this.nativeSnapshot?.queue?.length ?? this.queueTracks.length; },
     get queueOffset() { return this.nativeSnapshot?.queueOffset ?? 0; },
@@ -198,6 +203,21 @@ const track = id => ({
     assert.equal(command.action, "play");
     assert.equal(command.fromView, undefined);
     assert.deepEqual(command.tracks.map(item => item.id), [row.id]);
+  }
+
+  {
+    // A station the owner has not saved is named to the engine by its ID and nothing else.
+    const app = context();
+    const station = { ...track("rb:station"), provider: "radio", providerId: "rb:station", sourceUrl: "", provenance: { temporaryRadio: true } };
+    await app.startPreview(station, false, false, [station], 0);
+    assert.equal(JSON.stringify(app.commands), JSON.stringify([{ action: "play_directory_radio", stationId: "rb:station" }]));
+    // The Android app never falls back to the WebView player.
+    app.commands.length = 0;
+    app.inAndroidApp = () => true;
+    app.capabilities = () => ({ browserAudio: true });
+    await app.startPreview(station, false, false, [station], 0);
+    assert.equal(app.commands.length, 0);
+    assert.match(app.error, /player isn’t ready/);
   }
 
   console.log("UI playback race, view expansion and queue occurrence regression checks passed.");
