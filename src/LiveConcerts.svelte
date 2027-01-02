@@ -3,6 +3,8 @@
   import type { ConcertYoutubeRead } from "./lib/concert-youtube";
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { getScrollTop, onPageScroll, setScrollTop } from "./lib/page-scroll";
+  import ListHeader from "./ListHeader.svelte";
+  import { matchesListFilter } from "./lib/list-filter";
   import PhoneSearchHeader, { type PhoneSearchNav } from "./PhoneSearchHeader.svelte";
   import { isPhone } from "./lib/phone.svelte";
   import {
@@ -37,6 +39,19 @@
   let error = $state("");
   let retry = $state.raw<(() => void) | null>(null);
   let filtersOpen = $state(false);
+  // Narrows the loaded rows of the current page; it never asks Relisten again.
+  let loadedFilter = $state("");
+  const matchesShow = (show: LiveShow) => matchesListFilter(loadedFilter, show.date, show.venue?.name, show.venue?.location);
+  const loaded = $derived.by(() => {
+    const current = navigation.current.page;
+    if (current.kind === "show" || !current.results) return { total: 0, shown: 0, more: false, noun: "show" };
+    switch (current.kind) {
+      case "artists": return { total: current.results.artists.length, shown: current.results.artists.filter(row => matchesListFilter(loadedFilter, row.name)).length, more: current.results.truncated, noun: "artist" };
+      case "venues": return { total: current.results.venues.length, shown: current.results.venues.filter(row => matchesListFilter(loadedFilter, row.name, row.location)).length, more: current.results.truncated || current.results.nextOffset !== null, noun: "venue" };
+      case "songs": return { total: current.results.songs.length, shown: current.results.songs.filter(row => matchesListFilter(loadedFilter, row.title)).length, more: Boolean(current.results.truncated), noun: "song" };
+      default: return { total: current.results.shows.length, shown: current.results.shows.filter(matchesShow).length, more: current.results.truncated || Boolean(current.results.nextCursor) || current.results.nextOffset !== null, noun: "show" };
+    }
+  });
   let viewport: HTMLElement | null = null;
   let positionRevision = 0;
 
@@ -108,6 +123,7 @@
   /** `step` is a page Back returns from. Switching a tab or a filter replaces the page instead. */
   function navigate(next: LivePage, step = true) {
     stop();
+    loadedFilter = "";
     const current = { ...navigation.current, scroll: viewport ? getScrollTop(viewport) : navigation.current.scroll };
     if (onNavigate && step) {
       save({ ...navigation, current });
@@ -331,16 +347,30 @@
   {/if}
 {/snippet}
 
+{#snippet narrowLoaded()}
+  {#if loaded.total}
+    <ListHeader bind:value={loadedFilter} ariaLabel={`Filter loaded ${loaded.noun}s`} listName={`loaded ${loaded.noun}s`} resultCount={loaded.shown} totalCount={loaded.total} noun={loaded.noun} />
+    {#if loaded.more}<p class="loaded-only">Covers only the {loaded.total} loaded; more exist.</p>{/if}
+  {/if}
+{/snippet}
+
+<!-- Directly above the rows it narrows; on a phone the field is in the filter window instead. -->
+{#snippet aboveRows()}
+  {#if !phoneNav}{@render narrowLoaded()}{/if}
+  {#if loaded.total && !loaded.shown}<p class="hint" role="status">No loaded {loaded.noun}s match.</p>{/if}
+{/snippet}
+
 {#snippet choices()}
   {#if page.kind !== "artists"}{@render sections(page.artist)}{/if}
   {@render yearFilter()}
+  {@render narrowLoaded()}
 {/snippet}
 
 <section class="concert-view" bind:this={element} aria-labelledby="live-concerts-heading">
   {#if allowed}
     {#if phoneNav}
-      <PhoneSearchHeader {...phoneNav} field={phoneField} filters={page.kind === "artists" ? undefined : choices} bind:filtersOpen
-        badge={page.kind === "shows" && (page.year || page.venue) ? 1 : 0} />
+      <PhoneSearchHeader {...phoneNav} field={phoneField} filters={page.kind === "artists" && !loaded.total ? undefined : choices} bind:filtersOpen
+        badge={Number(Boolean(loadedFilter.trim())) + Number(page.kind === "shows" && Boolean(page.year || page.venue))} />
     {/if}
     <header class="page-heading" class:repeats-title={page.kind === "artists" || Boolean(phoneNav)}>
       <div>
@@ -377,8 +407,9 @@
       {#if !liveQueryFits(current.query)}<p class="hint" role="status">Enter up to {MAX_LIVE_QUERY_LENGTH} characters.</p>{/if}
       {#if current.results}
         {#if current.results.artists.length}
+          {@render aboveRows()}
           <ul class="results">
-            {#each current.results.artists as artist (artist.id)}
+            {#each current.results.artists.filter(row => matchesListFilter(loadedFilter, row.name)) as artist (artist.id)}
               {@const url = relistenLink(artist.url, artist.slug)}
               {@const namesake = current.results.artists.some(other => other.id !== artist.id && other.name === artist.name)}
               <li class="listing">
@@ -395,7 +426,8 @@
       {#if current.venue}<p class="filter-label">Venue <strong>{current.venue.name}</strong><button type="button" onclick={() => openShows(current.artist, undefined, false)}>Clear venue</button></p>{/if}
       {#if !phoneNav}{@render yearFilter()}{/if}
       {#if current.results?.shows.length}
-        {@render showRows(current.artist, current.results.shows)}
+        {@render aboveRows()}
+        {@render showRows(current.artist, current.results.shows.filter(matchesShow))}
         {#if current.results.nextCursor || current.results.nextOffset !== null}
           {#if current.results.shows.length < maxRows}<button type="button" disabled={Boolean(loading)} onclick={() => searchShows(current, true)}>More shows</button>
           {:else}<p class="hint" role="status">Showing the first {maxRows} concerts. Use a year or venue to narrow the list.</p>{/if}
@@ -415,8 +447,9 @@
       {#if !liveQueryFits(current.query)}<p class="hint" role="status">Enter up to {MAX_LIVE_QUERY_LENGTH} characters.</p>{/if}
       {#if current.results}
         {#if current.results.venues.length}
+          {@render aboveRows()}
           <ul class="results">
-            {#each current.results.venues as venue}
+            {#each current.results.venues.filter(row => matchesListFilter(loadedFilter, row.name, row.location)) as venue}
               <li>
                 {#snippet venueLabel()}
                   <strong>{venue.name}</strong>
@@ -447,7 +480,8 @@
         {#if current.results.coverage === "viewedShows"}<p class="hint" role="status">Partial results from the shows you’ve viewed here.</p>
         {:else if current.results.coverage === "unavailable"}<p class="hint" role="status">Relisten can’t search this artist’s songs. Open shows to search their tracklists here.</p>{/if}
         {#if current.results.songs.length}
-          {#each current.results.songs as song (song.id)}
+          {@render aboveRows()}
+          {#each current.results.songs.filter(row => matchesListFilter(loadedFilter, row.title)) as song (song.id)}
             <section class="song">
               <h2>{song.title}</h2>
               {#if song.performanceCount !== null}<p class="detail">{song.performanceCount} {song.performanceCount === 1 ? "performance" : "performances"}</p>{/if}
@@ -510,6 +544,7 @@
 </section>
 
 <style>
+  .loaded-only { margin: 0; color: var(--muted); font-size: 12px; }
   .phone-field { display: flex; flex: 1; min-width: 0; }
   .phone-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
   .sr-only { position: absolute; width: 1px; height: 1px; min-height: 0; overflow: hidden; clip-path: inset(50%); }

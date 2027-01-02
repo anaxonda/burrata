@@ -287,3 +287,17 @@ it("searches a named artist at once, and not again when the page is returned to"
   await unmount(page);
 });
 
+it("narrows the loaded concert artists without asking again, and says when more exist", async () => {
+  const other = { ...artist, id: "b", name: "Second Ensemble", slug: "second" };
+  const request = vi.fn(async () => ({ ...payload({ artists: [artist, other] }), truncated: true }));
+  await view(request);
+  await type("Ex");
+  await press("Find artists");
+  const filter = document.querySelector<HTMLInputElement>('[aria-label="Filter loaded artists"]')!;
+  filter.value = "Second";
+  filter.dispatchEvent(new Event("input", { bubbles: true }));
+  await settle();
+  expect([...document.querySelectorAll("button.result strong")].map(item => item.textContent)).toEqual(["Second Ensemble"]);
+  expect(document.body.textContent).toContain("Covers only the 2 loaded; more exist.");
+  expect(request).toHaveBeenCalledTimes(1);
+});

@@ -16,6 +16,8 @@
 <script lang="ts">
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import PageError from "./PageError.svelte";
+  import ListHeader from "./ListHeader.svelte";
+  import { matchesListFilter } from "./lib/list-filter";
   import Tabs from "./Tabs.svelte";
   import RegionalSongChart from "./RegionalSongChart.svelte";
   import SortMenu from "./SortMenu.svelte";
@@ -67,6 +69,10 @@
   const trimmedGenre = $derived(browser.genreDraft.trim());
   const validGenre = $derived(/[\p{L}\p{N}]/u.test(trimmedGenre) && Array.from(trimmedGenre).length <= PLACE_GENRE_LIMIT);
   const rows = $derived(artistPlaceRows(browser, allowLibrary));
+  // Narrows what is loaded; it never asks the catalogs again.
+  let loadedFilter = $state("");
+  const shownRows = $derived(rows.filter(row => matchesListFilter(loadedFilter, row.item.name, ...(row.item.genres ?? []))));
+  const morePlaces = $derived(browser.places.some(place => Boolean(place.catalog.nextOffset) || Boolean(place.library.nextOffset)));
   const hasCatalog = $derived(browser.source === "all");
   const sortAvailable = $derived((!progress || progress.kind === "popularity") && browser.places.some(place => place.catalog.items.length));
   const slots = $derived(PLACE_ROWS - loadedArtistPlaceRows(browser));
@@ -412,10 +418,17 @@
   </div>
 {/snippet}
 
+{#snippet narrowLoaded()}
+  {#if rows.length}
+    <ListHeader bind:value={loadedFilter} ariaLabel="Filter loaded artists" listName="loaded artists" resultCount={shownRows.length} totalCount={rows.length} noun="artist" />
+    {#if morePlaces}<p class="loaded-only">Covers only the {rows.length} loaded; more exist.</p>{/if}
+  {/if}
+{/snippet}
+
 {#snippet phoneChoices()}
   {#if allowChart}{@render modeTabs()}{/if}
   {#if activeMode === "artists"}
-    {#if browser.places.length}{@render placeFilters()}{@render coverage()}{:else}{@render draftControls()}{/if}
+    {#if browser.places.length}{@render narrowLoaded()}{@render placeFilters()}{@render coverage()}{:else}{@render draftControls()}{/if}
   {/if}
 {/snippet}
 
@@ -424,7 +437,7 @@
     {#if phoneNav}
       <PhoneSearchHeader {...phoneNav} field={phoneField} bind:filtersOpen
         filters={allowChart || activeMode === "artists" && (allowLibrary || browser.places.length || browser.genre) ? phoneChoices : undefined}
-        badge={activeMode === "artists" ? [browser.source !== "all", browser.relationship !== "any", Boolean(browser.genre), browser.sort === "popular"].filter(Boolean).length : 0} />
+        badge={activeMode === "artists" ? [loadedFilter.trim(), browser.source !== "all", browser.relationship !== "any", Boolean(browser.genre), browser.sort === "popular"].filter(Boolean).length : 0} />
     {/if}
     <div class="heading"><h1 tabindex="-1" bind:this={heading}>{activeMode === "charts" ? "Chart songs by place" : "Artists by place"}</h1></div>
     {#if allowChart && !phoneNav}{@render modeTabs()}{/if}
@@ -517,8 +530,10 @@
       {#if !slots}<p>The {PLACE_ROWS}-match loading limit was reached. Remove a place or narrow the filters to load other matches.</p>{/if}
 
       {#if rows.length}
+        {#if !phoneNav}{@render narrowLoaded()}{/if}
+        {#if rows.length && !shownRows.length}<p class="loaded-only">No loaded artists match.</p>{/if}
         <ul class="artists" aria-label="Artists matching the selected place">
-          {#each rows as row (row.item.artist.id)}
+          {#each shownRows as row (row.item.artist.id)}
             {@const item = row.item}
             {@const byCountry = browser.places.length > 1}
             {@const groupedOrigin = byCountry && row.matches.some(m => m.evidence.exactBegin && m.area.mbid === item.beginArea?.mbid)}
@@ -559,6 +574,7 @@
   </div>
 </section>
 <style>
+  .loaded-only { margin: 0; color: var(--muted); font-size: 12px; }
   form.phone-field { display: flex; flex: 1; flex-wrap: nowrap; min-width: 0; margin: 0; }
   .phone-field .place-query { flex: 1; width: 100%; }
   .phone-places { display: flex; align-items: center; gap: 4px; min-width: 0; overflow-x: auto; }

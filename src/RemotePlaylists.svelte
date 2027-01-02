@@ -11,6 +11,8 @@
   import { appendPageWithinLimit } from "./remote-playlist-paging";
   import TrackList from "./TrackList.svelte";
   import { isPhone } from "./lib/phone.svelte";
+  import ListHeader from "./ListHeader.svelte";
+  import { matchesListFilter } from "./lib/list-filter";
   import type { RemoteYoutubeChannelVideosPage, Track } from "./lib/types";
   type Provider = "spotify" | "youtube";
   type RemotePlaylist = {
@@ -73,6 +75,9 @@
   let channelTab = $state<"videos" | "playlists">("videos");
   let channelPage = $state<RemoteYoutubeChannelVideosPage | null>(null);
   let channelTracks = $state<Track[]>([]);
+  // Narrows the loaded uploads only; it never reads the channel again.
+  let channelFilter = $state("");
+  const shownChannelTracks = $derived(channelTracks.filter(track => matchesListFilter(channelFilter, track.title)));
   let channelCursor = $state<string | null>(null);
   let channelSeenCursors = new Set<string>();
   let channelLoading = $state(false);
@@ -662,11 +667,16 @@
     {/if}
     {#if provider === "youtube" && initialOwner.trim() && channelTab === "videos"}
       <section class="remote-channel-videos" aria-label="YouTube channel videos">
-        {#if channelPage}<p class="remote-profile-scope">Public uploads from {channelPage.title}. Uploader names are source context, not recording-artist credits.</p>{/if}
+        {#if channelTracks.length}
+          <ListHeader bind:value={channelFilter} ariaLabel="Filter loaded videos" listName="loaded videos" resultCount={shownChannelTracks.length} totalCount={channelTracks.length} noun="video" />
+          {#if channelCursor && channelFilter.trim()}<p class="remote-notice">Covers only the {channelTracks.length} loaded; more exist.</p>{/if}
+          {#if !shownChannelTracks.length}<p class="remote-empty" role="status">No loaded videos match.</p>{/if}
+        {/if}
+        {#if channelPage}<p class="remote-profile-scope" class:scope-behind-filter={channelTracks.length > 0}>Public uploads from {channelPage.title}. Uploader names are source context, not recording-artist credits.</p>{/if}
         {#if channelLoading}<p class="remote-loading" role="status">Loading channel videos…</p>{/if}
         {#if channelError}<p class="remote-error" role="alert">{cleanErrorText(channelError)}</p>{/if}
         {#if channelNotice}<p class="remote-notice" role="status">{channelNotice}</p>{/if}
-        {#if channelTracks.length}<TrackList presentation="playlist" tracks={channelTracks} scrollContainer={phoneScroller} showUpcomingAvailability selectionContext={`youtube-channel:${channelPage?.channelId || profileUrl}`} listLabel={`${channelPage?.title || "YouTube channel"} videos`} meta={isPhone() ? undefined : (track) => {
+        {#if shownChannelTracks.length}<TrackList presentation="playlist" tracks={shownChannelTracks} scrollContainer={phoneScroller} showUpcomingAvailability selectionContext={`youtube-channel:${channelPage?.channelId || profileUrl}`} listLabel={`${channelPage?.title || "YouTube channel"} videos`} meta={isPhone() ? undefined : (track) => {
           const provenance = track.provenance && typeof track.provenance === "object" ? track.provenance as Record<string, unknown> : {};
           const uploader = typeof provenance.uploaderChannelTitle === "string" ? provenance.uploaderChannelTitle : "YouTube channel";
           return `Uploaded by ${uploader} · recording artist unverified`;
@@ -756,6 +766,8 @@
 </section>
 
 <style>
+  /* On a phone the filter field takes this sentence's place; screen readers still hear it. */
+  :global(.app-shell.phone) .remote-profile-scope.scope-behind-filter { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .remote-playlists { container-type:inline-size; min-width:0; min-height:0; height:100%; overflow:auto; align-content:start; display:grid; gap:6px; color:var(--text); }
   .remote-provider-tabs .remote-close { flex:none; margin-left:auto; padding:3px 9px; font-size:20px; line-height:1; }
   .remote-provider-tabs { display:flex; align-items:center; }
