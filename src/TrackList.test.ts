@@ -1257,6 +1257,7 @@ it("uses compact numbered playlist rows without putting listening dates on a thi
     const badges = [...target.querySelectorAll(".local-asset-status")];
     expect(badges.map(node => node.textContent)).toEqual(forceMissingLabels ? ["File missing · streams", "File missing"] : ["File missing"]);
     expect(badges[badges.length - 1]?.classList.contains("local-asset-missing")).toBe(true);
+    expect(badges[badges.length - 1]?.querySelector(".menu-icon")).not.toBeNull();
   });
 
   it("keeps compact playlist virtualization aligned with its 60 pixel rows", async () => {
