@@ -8284,3 +8284,37 @@ pub async fn call_shared_tool(
         .await
         .map_err(|error| error.to_string())
 }
+
+/// The desktop media controls of the single program.
+#[cfg(target_os = "linux")]
+pub(crate) struct WindowMediaControls {
+    pub app: tauri::AppHandle,
+    pub automation: std::sync::Arc<AutomationService>,
+}
+
+#[cfg(target_os = "linux")]
+impl crate::mpris::MediaControls for WindowMediaControls {
+    fn command(
+        &self,
+        action: String,
+        position: Option<f64>,
+        volume: Option<f64>,
+        mode: Option<String>,
+    ) -> futures_util::future::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.automation
+                .system_playback(&action, position, volume, mode)
+                .await
+                .map(|_| ())
+        })
+    }
+    fn raise(&self) -> Result<(), String> {
+        let app = self.app.clone();
+        self.app
+            .run_on_main_thread(move || crate::background_window::reopen(&app))
+            .map_err(|error| error.to_string())
+    }
+    fn quit(&self) {
+        self.app.exit(0);
+    }
+}

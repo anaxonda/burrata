@@ -10015,6 +10015,7 @@ pub fn player_main(arguments: Vec<String>) -> i32 {
         let program = burrata_daemon::cli::Program {
             web_assets: built_in_web_ui(),
             monochrome_relay: Some(monochrome_relay::for_player()),
+            attach: Some(player_window::media::attach),
         };
         let code = burrata_daemon::cli::run_in_program(arguments, program);
         i32::from(code != std::process::ExitCode::SUCCESS)
@@ -10348,7 +10349,7 @@ pub fn run() {
             }
             let webview_audio_transcoder = webview_audio_transcode::WebviewAudioTranscoder::new();
             #[cfg(target_os = "linux")]
-            let mpris = match mpris::MprisService::start(app.handle().clone(), automation.clone(), automation.subscribe_playback_state()) {
+            let mpris = match mpris::MprisService::start(Arc::new(automation::WindowMediaControls { app: app.handle().clone(), automation: automation.clone() }), app.path().app_data_dir().ok().map(|path| path.join("artwork")), automation.subscribe_playback_state()) {
                 Ok(service) => Some(service),
                 Err(error) => { diagnostics.push(format!("Desktop media controls unavailable: {error}")); None }
             };

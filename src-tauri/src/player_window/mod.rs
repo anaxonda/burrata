@@ -9,6 +9,7 @@ mod adapted;
 mod companion;
 mod forwarded;
 mod lifecycle;
+pub(crate) mod media;
 mod monochrome;
 mod native;
 mod player;
@@ -106,6 +107,11 @@ fn chosen(app: &tauri::AppHandle, choice: &str) {
 
 /// An event of the player: a request of this process, or the page's.
 fn deliver(app: &tauri::AppHandle, name: &str, payload: Value) {
+    if name == "native-playback-state" {
+        if let Some(media) = app.try_state::<Arc<media::WindowMedia>>() {
+            media.changed(&payload);
+        }
+    }
     let companion = app.try_state::<Arc<companion::Companion>>();
     match (name, companion) {
         ("window-app-request", Some(companion)) => {
@@ -113,6 +119,8 @@ fn deliver(app: &tauri::AppHandle, name: &str, payload: Value) {
             tauri::async_runtime::spawn(asked);
         }
         ("window-app-request-cancelled", Some(companion)) => companion.cancelled(&payload),
+        // Quit from the media controls ends Burrata, not only the player.
+        (media::QUIT_EVENT, _) => app.exit(0),
         _ => {
             let _ = app.emit(name, payload);
         }
@@ -289,6 +297,7 @@ pub(crate) fn run(context: tauri::Context) {
                 crate::release_resource_root(app.handle()).map_err(std::io::Error::other)?,
             )?);
             app.manage(player.clone());
+            media::start_window(app.handle(), player.clone());
             // The player names pictures by their file; the page may read that folder alone.
             let pictures = player.profile.join("artwork");
             std::fs::create_dir_all(&pictures)?;

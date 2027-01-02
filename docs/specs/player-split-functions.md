@@ -738,6 +738,7 @@ with `window_companion` whether an extension is connected.
 | `search_artists` ignores `pageSize`; a candidate search cannot be cancelled by generation | Small |
 | Webview playback capture and identification reports are accepted and unused | Native playback only |
 | Closing the window ends the player when idle rules allow; tray, media keys, artwork, network sharing | Steps 2, 4, 5 |
+| Media keys: Linux in the player (with or without a window; Quit there ends both, Raise opens the window). Windows and macOS: in the window, so not there once "keep playing" has closed the window process | To do for keep playing; no tray exists |
 
 ## Before shipped programs drop their symbols
 

@@ -11,19 +11,31 @@ use std::{
     time::{Duration, Instant},
 };
 
+use futures_util::future::BoxFuture;
 use serde_json::Value as JsonValue;
 use sha2::Digest;
-use tauri::{AppHandle, Manager};
 use tokio::sync::{oneshot, watch};
 use zbus::{
     fdo,
     zvariant::{OwnedObjectPath, OwnedValue, Value},
 };
 
-use crate::automation::AutomationService;
-
 const OBJECT_PATH: &str = "/org/mpris/MediaPlayer2";
 const BUS_NAME: &str = "org.mpris.MediaPlayer2.burrata";
+
+/// What the controls act on. Exactly one process holds them: the one that has the player.
+pub trait MediaControls: Send + Sync + 'static {
+    fn command(
+        &self,
+        action: String,
+        position: Option<f64>,
+        volume: Option<f64>,
+        mode: Option<String>,
+    ) -> BoxFuture<'_, Result<(), String>>;
+    /// Bring Burrata's window up.
+    fn raise(&self) -> Result<(), String>;
+    fn quit(&self);
+}
 
 /// Owns the MPRIS worker thread. Dropping it shuts down the session-bus name.
 pub struct MprisService {
@@ -34,8 +46,8 @@ pub struct MprisService {
 impl MprisService {
     /// Start the MPRIS service on the current user's session bus.
     pub fn start(
-        app: AppHandle,
-        automation: Arc<AutomationService>,
+        controls: Arc<dyn MediaControls>,
+        artwork_dir: Option<PathBuf>,
         mut playback: watch::Receiver<JsonValue>,
     ) -> Result<Self, String> {
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -53,9 +65,8 @@ impl MprisService {
                 runtime.block_on(async move {
                     let initial = playback.borrow().clone();
                     let state = Arc::new(RwLock::new(PlaybackCache::new(initial)));
-                    let root = RootInterface { app: app.clone() };
-                    let artwork_dir = app.path().app_data_dir().ok().map(|path| path.join("artwork"));
-                    let player = PlayerInterface { state: state.clone(), automation, artwork_dir };
+                    let root = RootInterface { controls: controls.clone() };
+                    let player = PlayerInterface { state: state.clone(), controls, artwork_dir };
                     let connection = match zbus::connection::Builder::session()
                         .and_then(|builder| builder.name(BUS_NAME))
                     {
@@ -174,20 +185,17 @@ impl Drop for MprisService {
 }
 
 struct RootInterface {
-    app: AppHandle,
+    controls: Arc<dyn MediaControls>,
 }
 
 #[zbus::interface(name = "org.mpris.MediaPlayer2")]
 impl RootInterface {
     fn raise(&self) -> fdo::Result<()> {
-        let app = self.app.clone();
-        self.app
-            .run_on_main_thread(move || crate::background_window::reopen(&app))
-            .map_err(failed)
+        self.controls.raise().map_err(failed)
     }
 
     fn quit(&self) {
-        self.app.exit(0);
+        self.controls.quit();
     }
 
     #[zbus(property)]
@@ -231,7 +239,7 @@ impl RootInterface {
 
 struct PlayerInterface {
     state: Arc<RwLock<PlaybackCache>>,
-    automation: Arc<AutomationService>,
+    controls: Arc<dyn MediaControls>,
     artwork_dir: Option<PathBuf>,
 }
 
@@ -243,10 +251,9 @@ impl PlayerInterface {
         volume: Option<f64>,
         mode: Option<String>,
     ) -> fdo::Result<()> {
-        self.automation
-            .system_playback(action, position, volume, mode)
+        self.controls
+            .command(action.to_owned(), position, volume, mode)
             .await
-            .map(|_| ())
             .map_err(failed)
     }
 
@@ -662,6 +669,49 @@ fn cached_artwork_url(path: Option<&str>, artwork_dir: Option<&Path>) -> Option<
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Records what the controls were asked.
+    #[derive(Default)]
+    struct Fake(std::sync::Mutex<Vec<String>>);
+
+    impl MediaControls for Fake {
+        fn command(
+            &self,
+            action: String,
+            _position: Option<f64>,
+            _volume: Option<f64>,
+            _mode: Option<String>,
+        ) -> BoxFuture<'_, Result<(), String>> {
+            self.0.lock().unwrap().push(action);
+            Box::pin(async { Ok(()) })
+        }
+        fn raise(&self) -> Result<(), String> {
+            self.0.lock().unwrap().push("raise".into());
+            Ok(())
+        }
+        fn quit(&self) {
+            self.0.lock().unwrap().push("quit".into());
+        }
+    }
+
+    #[tokio::test]
+    async fn the_controls_reach_whoever_has_the_player() {
+        let fake = Arc::new(Fake::default());
+        let playing = json!({"status":"playing","trackId":"song"});
+        let player = PlayerInterface {
+            state: Arc::new(RwLock::new(PlaybackCache::new(playing))),
+            controls: fake.clone(),
+            artwork_dir: None,
+        };
+        player.play_pause().await.unwrap();
+        player.stop().await.unwrap();
+        let root = RootInterface {
+            controls: fake.clone(),
+        };
+        root.raise().unwrap();
+        root.quit();
+        assert_eq!(*fake.0.lock().unwrap(), ["pause", "stop", "raise", "quit"]);
+    }
 
     #[test]
     fn maps_playback_state_and_repeat_modes_to_mpris_values() {

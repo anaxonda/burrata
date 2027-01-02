@@ -363,6 +363,9 @@ async fn stdin_eof(enabled: bool) {
     }
 }
 
+/// What a host adds to a running player, dropped before the player stops.
+pub type Attach = fn(&crate::RunningDaemon) -> Box<dyn std::any::Any>;
+
 /// Run with the arguments after the program's name, until asked to stop.
 pub fn run(args: Vec<String>) -> ExitCode {
     run_in_program(args, Program::default())
@@ -377,6 +380,8 @@ pub struct Program {
     pub monochrome_relay: Option<
         std::sync::Arc<dyn burrata_providers::monochrome_playback::MonochromeResourceRegistrar>,
     >,
+    /// What it adds to a running player.
+    pub attach: Option<Attach>,
 }
 
 /// [`run`] inside such a program.
@@ -510,6 +515,7 @@ async fn run_with_runtime(args: Vec<String>, program: Program) -> ExitCode {
             ttl.as_secs() / 60
         );
     }
+    let attached = program.attach.map(|attach| attach(&daemon));
     let restart = daemon.restart.clone();
     let restarting = tokio::select! {
         _ = termination() => false,
@@ -517,6 +523,7 @@ async fn run_with_runtime(args: Vec<String>, program: Program) -> ExitCode {
         _ = no_longer_wanted(&daemon, quit_when_idle) => false,
         _ = restart.wait() => true,
     };
+    drop(attached);
     if restarting {
         eprintln!("burrata-daemon: restarting to apply a restored backup (exit status 75)");
     } else {
