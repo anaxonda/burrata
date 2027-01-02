@@ -728,9 +728,9 @@ with `window_companion` whether an extension is connected.
 
 | Difference | State |
 | --- | --- |
-| Monochrome lossless is not played: the player has no Monochrome playback (the check window opens and its status shows, to no effect) | **Open, needs a decision** |
+| Monochrome lossless is not played yet: the player has to ask an open window for the audio, and take the next source silently without one or after a short wait | **To do** after step 4, before the default switches |
 | Sign-in operations that only the app's webview session could do are not asked of the window; it asks the extension | Open: the player's own clients have not been compared operation by operation |
-| YouTube sign-in: the player verifies and keeps the captured session in one step, without first showing the channel to confirm | Open |
+| YouTube sign-in: the "confirm this channel" step is missing; nothing may be stored before the owner confirms | **To do** once the app crate compiles |
 | Monochrome check and browser extension need an open window | Agreed |
 | `search_artists` ignores `pageSize`; a candidate search cannot be cancelled by generation | Small |
 | Webview playback capture and identification reports are accepted and unused | Native playback only |
