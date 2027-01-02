@@ -463,8 +463,13 @@ impl SortBackfillInner {
             self.requested.store(false, Ordering::SeqCst);
             let store = self.store.clone();
             let updated =
-                tokio::task::spawn_blocking(move || store.backfill_sort_availability_batch(250))
-                    .await
+                tokio::task::spawn_blocking(move || {
+                    store.backfill_sort_availability_within(
+                        250,
+                        burrata_store::storage::SORT_BACKFILL_LOCK_BUDGET,
+                    )
+                })
+                .await
                     .map_err(|error| error.to_string())??;
             done += updated;
             if updated == 0 && !self.requested.load(Ordering::SeqCst) {
