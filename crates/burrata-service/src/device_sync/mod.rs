@@ -1542,7 +1542,7 @@ impl DeviceSyncService {
             .sync_set_sharing(
                 connections::AI_SWITCH,
                 if enabled { "1" } else { "0" },
-                |provider, _| reset && provider == connections::AI,
+                |provider, _| reset && connections::with_ai_switch(provider),
             )
             .map_err(fail)?;
         self.publish_device()?;
@@ -1558,9 +1558,13 @@ impl DeviceSyncService {
             if !providers.iter().any(|p| p == connections::AI) {
                 providers.push(connections::AI.into());
             }
-        } else if !ai {
-            if let Some(providers) = &mut list {
-                providers.retain(|p| p != connections::AI);
+        }
+        if let Some(providers) = &mut list {
+            if !ai {
+                providers.retain(|p| !connections::with_ai_switch(p));
+            } else if providers.iter().any(|p| p == connections::AI) {
+                // Receiving the AI key includes the other key behind the same switch.
+                connections::add_keys_with_ai(providers);
             }
         }
         list
@@ -4211,13 +4215,12 @@ impl DeviceSyncService {
         member: &Trusted,
         provider: &str,
     ) -> Result<bool, CommandError> {
-        Ok(
-            (provider != connections::AI || (member.accepts_ai && self.ai_allowed(device)?))
-                && member
-                    .providers
-                    .as_ref()
-                    .is_none_or(|list| list.iter().any(|p| p == provider)),
-        )
+        Ok((!connections::with_ai_switch(provider)
+            || (member.accepts_ai && self.ai_allowed(device)?))
+            && member
+                .providers
+                .as_ref()
+                .is_none_or(|list| list.iter().any(|p| p == provider)))
     }
 
     /// Seal this device's connection secrets for every known device that
@@ -4350,7 +4353,7 @@ impl DeviceSyncService {
             }
             let provider = payload["provider"].as_str().unwrap_or_default().to_owned();
             let from = payload["from"].as_str().unwrap_or_default();
-            if (provider == connections::AI && !self.ai_allowed(from)?)
+            if (connections::with_ai_switch(&provider) && !self.ai_allowed(from)?)
                 || providers
                     .as_ref()
                     .is_some_and(|list| !list.contains(&provider))
