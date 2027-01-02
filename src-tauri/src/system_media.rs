@@ -8,12 +8,52 @@ use std::sync::Arc;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use serde_json::Value as JsonValue;
 use tauri::AppHandle;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use tauri::Manager;
 
 use crate::playback::PlaybackService;
+
+/// What these controls act on: the engine here, or the separate player behind the window.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+pub trait MediaPlayer: Send + Sync + 'static {
+    /// Whether the controls may act at all.
+    fn enabled(&self) -> bool;
+    fn snapshot(&self) -> JsonValue;
+    fn subscribe(&self) -> tokio::sync::watch::Receiver<JsonValue>;
+    fn execute(
+        &self,
+        action: &'static str,
+        position: Option<f64>,
+        volume: Option<f64>,
+    ) -> BoxFuture<'_, Result<(), String>>;
+}
+
+impl MediaPlayer for PlaybackService {
+    fn enabled(&self) -> bool {
+        self.native_enabled()
+    }
+    fn snapshot(&self) -> JsonValue {
+        PlaybackService::snapshot(self)
+    }
+    fn subscribe(&self) -> tokio::sync::watch::Receiver<JsonValue> {
+        PlaybackService::subscribe(self)
+    }
+    fn execute(
+        &self,
+        action: &'static str,
+        position: Option<f64>,
+        volume: Option<f64>,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            self.execute_ids(action, Vec::new(), None, position, volume)
+                .await
+                .map(|_| ())
+        })
+    }
+}
 
 /// Keeps the OS media session alive while the Tauri application is running.
 pub struct SystemMediaService {
@@ -27,7 +67,7 @@ impl SystemMediaService {
     /// Call during Tauri setup, while the main window and its native handle are
     /// available. On Linux this is deliberately a no-op; Linux MPRIS remains
     /// owned by the existing `MprisService`.
-    pub fn start(app: AppHandle, playback: Arc<PlaybackService>) -> Result<Self, String> {
+    pub fn start(app: AppHandle, playback: Arc<dyn MediaPlayer>) -> Result<Self, String> {
         #[cfg(target_os = "macos")]
         {
             start_native(app, playback)
@@ -61,7 +101,7 @@ impl Drop for SystemMediaService {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn start_native(
     app: AppHandle,
-    playback: Arc<PlaybackService>,
+    playback: Arc<dyn MediaPlayer>,
 ) -> Result<SystemMediaService, String> {
     use souvlaki::{MediaControlEvent, MediaControls, PlatformConfig};
     // Tauri's setup callback is entered after its main native event loop and
@@ -155,11 +195,11 @@ fn controls_window() -> Result<*mut std::ffi::c_void, String> {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 async fn dispatch_event(
-    playback: Arc<PlaybackService>,
+    playback: Arc<dyn MediaPlayer>,
     event: souvlaki::MediaControlEvent,
 ) -> Result<(), String> {
     use souvlaki::{MediaControlEvent as Event, SeekDirection};
-    if !playback.native_enabled() {
+    if !playback.enabled() {
         return Ok(());
     }
     let snapshot = playback.snapshot();
@@ -219,15 +259,12 @@ async fn dispatch_event(
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 async fn execute(
-    playback: Arc<PlaybackService>,
-    action: &str,
+    playback: Arc<dyn MediaPlayer>,
+    action: &'static str,
     position: Option<f64>,
     volume: Option<f64>,
 ) -> Result<(), String> {
-    playback
-        .execute_ids(action, Vec::new(), None, position, volume)
-        .await
-        .map(|_| ())
+    playback.execute(action, position, volume).await
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]

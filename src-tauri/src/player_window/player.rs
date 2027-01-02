@@ -236,8 +236,7 @@ impl Player {
 
     /// End a player of an older build. It saves its queue and position as it goes.
     async fn replace(&self, link: &Link) -> Result<(), String> {
-        let state = json!({"command": {"action": "state"}});
-        let state = self.post(link, "playback_command", state).await;
+        let state = self.post(link, "get_playback_snapshot", json!({})).await;
         if state.is_ok_and(|state| wants_sound(&state)) {
             self.health().resume = true;
         }

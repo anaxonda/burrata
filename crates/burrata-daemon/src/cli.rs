@@ -357,8 +357,16 @@ async fn stdin_eof(enabled: bool) {
     }
 }
 
+/// What a host adds to a running player, dropped before the player stops.
+pub type Attach = fn(&crate::RunningDaemon) -> Box<dyn std::any::Any>;
+
 /// Run with the arguments after the program's name, until asked to stop.
 pub fn run(args: Vec<String>) -> ExitCode {
+    run_with(args, |_| Box::new(()))
+}
+
+/// [`run`], with the host's own additions such as the system's media controls.
+pub fn run_with(args: Vec<String>, attach: Attach) -> ExitCode {
     // glibc keeps one malloc arena (64-128 MB resident each) per busy thread; with dozens of
     // tokio, blocking and decoder threads that fragments into 1-2 GB of resident-but-free memory.
     // Capping the arenas keeps the heap compact.
@@ -366,11 +374,11 @@ pub fn run(args: Vec<String>) -> ExitCode {
     unsafe {
         libc::mallopt(libc::M_ARENA_MAX, 2);
     }
-    run_with_runtime(args)
+    run_with_runtime(args, attach)
 }
 
 #[tokio::main]
-async fn run_with_runtime(args: Vec<String>) -> ExitCode {
+async fn run_with_runtime(args: Vec<String>, attach: Attach) -> ExitCode {
     let (config, shutdown_on_stdin_eof, quit_when_idle) = match parse(args.into_iter()) {
         Ok(Parsed::Run {
             config,
@@ -485,6 +493,7 @@ async fn run_with_runtime(args: Vec<String>) -> ExitCode {
             ttl.as_secs() / 60
         );
     }
+    let attached = attach(&daemon);
     let restart = daemon.restart.clone();
     let restarting = tokio::select! {
         _ = termination() => false,
@@ -492,6 +501,7 @@ async fn run_with_runtime(args: Vec<String>) -> ExitCode {
         _ = no_longer_wanted(&daemon, quit_when_idle) => false,
         _ = restart.wait() => true,
     };
+    drop(attached);
     if restarting {
         eprintln!("burrata-daemon: restarting to apply a restored backup (exit status 75)");
     } else {
