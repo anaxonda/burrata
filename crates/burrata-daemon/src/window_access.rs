@@ -32,7 +32,8 @@ use std::{net::SocketAddr, sync::Arc};
 use tokio::sync::{broadcast, watch};
 
 /// A window call carries what the app's own commands carry (lists of ids, queue edits).
-const BODY_LIMIT: usize = 4 * 1024 * 1024;
+// The largest body is the window's own picture of itself: a PNG of up to 8 MiB, as text.
+const BODY_LIMIT: usize = 12 * 1024 * 1024;
 
 /// Playback events before they are cleaned for other clients; the window alone receives these.
 pub type RawPlayback = broadcast::Sender<Arc<(String, Value)>>;

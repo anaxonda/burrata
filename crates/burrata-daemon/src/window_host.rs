@@ -242,14 +242,16 @@ impl WindowBridgeHost for DaemonWindow {
     }
 }
 
+/// How long the window's process has for a picture of itself or a new size.
+const APP_ANSWER: Duration = Duration::from_secs(30);
+
 impl UiBridge for DaemonWindow {
-    // Pictures and the size of the window are the window process's to take and set; it does not
-    // answer those requests yet.
-    fn capture_main_ui<'a>(&'a self, _: &'a Value) -> BoxFuture<'a, Result<Value, CommandError>> {
-        Box::pin(async { Err(unavailable("Taking a picture of the window")) })
+    // Pictures and the size of the window are the window process's to take and set.
+    fn capture_main_ui<'a>(&'a self, a: &'a Value) -> BoxFuture<'a, Result<Value, CommandError>> {
+        self.ask_app("ui.captureMain", a.clone(), APP_ANSWER)
     }
-    fn resize_app_window<'a>(&'a self, _: &'a Value) -> BoxFuture<'a, Result<Value, CommandError>> {
-        Box::pin(async { Err(unavailable("Resizing the window")) })
+    fn resize_app_window<'a>(&'a self, a: &'a Value) -> BoxFuture<'a, Result<Value, CommandError>> {
+        self.ask_app("ui.resizeWindow", a.clone(), APP_ANSWER)
     }
     fn inspect_playback_layout(&self) -> BoxFuture<'_, Result<Value, CommandError>> {
         Box::pin(self.asking(self.page.inspect_playback_layout(self)))
