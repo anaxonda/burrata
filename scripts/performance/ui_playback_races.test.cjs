@@ -152,7 +152,7 @@ const track = id => ({
     app.nativeSnapshot = { queue: [displayed[0], displayed[2], displayed[1]], queueRevision: 24, queueEntryIds: ["A", "C", "B"] };
     app.playQueueIndex(1);
     assert.equal(app.commands.length, 0, "stale displayed index is rejected");
-    assert.match(app.error, /Refresh the queue/);
+    assert.match(app.error, /The queue changed/);
   }
 
   {
@@ -161,7 +161,7 @@ const track = id => ({
     app.nativeSnapshot = { queue: [row] };
     await app.startPreview(row, false, false, [row], 0);
     assert.equal(app.commands.length, 0, "queue reuse without occurrence identity does not fall back to select or replace play");
-    assert.match(app.error, /Refresh the queue/);
+    assert.match(app.error, /The queue changed/);
   }
 
   {
