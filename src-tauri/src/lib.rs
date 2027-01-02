@@ -10149,6 +10149,20 @@ fn attach_main_window(window: &tauri::WebviewWindow) {
     });
 }
 
+/// `burrata --player ...`: the headless player with `burrata-daemon`'s arguments.
+pub fn player_main(arguments: Vec<String>) -> i32 {
+    #[cfg(not(target_os = "android"))]
+    {
+        let code = burrata_daemon::cli::run(arguments);
+        i32::from(code != std::process::ExitCode::SUCCESS)
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = arguments;
+        1
+    }
+}
+
 /// Mark entry into the desktop executable before CLI mode selection.
 #[doc(hidden)]
 pub fn mark_process_start() {

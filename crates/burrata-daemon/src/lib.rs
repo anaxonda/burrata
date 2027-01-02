@@ -16,6 +16,7 @@ pub mod artwork;
 pub mod backups;
 pub mod ca;
 pub mod chain;
+pub mod cli;
 pub mod credential_file;
 pub mod credential_keystore;
 pub mod device_access;
