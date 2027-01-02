@@ -105,19 +105,18 @@ fn work_running(app: &AppHandle) -> bool {
         .try_state::<std::sync::Arc<burrata_service::device_sync::DeviceSyncService>>()
         .is_some_and(|sync| sync.exchanging());
     app.try_state::<crate::AppState>().is_some_and(|state| {
-        burrata_service::app_status::work_running(
-            &state.store,
-            &burrata_service::app_status::Work {
-                backup: matches!(state.backup_manager.active_job_status(), Ok(Some(_))),
-                syncing,
-                analyses: state.analysis.pending_count() > 0
-                    || state.analysis_selection_jobs.active()
-                    || state.stream_analysis_selection_jobs.active()
-                    || state.loudness_analysis_jobs.active()
-                    || state.waveform_analysis_jobs.active(),
-                ..Default::default()
-            },
-        )
+        let downloads = state.automation.service_ctx();
+        burrata_service::app_status::work_running(&burrata_service::app_status::Work {
+            transfers: state.acquisition.active_transfers() > 0 || downloads.downloads.working(),
+            backup: matches!(state.backup_manager.active_job_status(), Ok(Some(_))),
+            syncing,
+            analyses: state.analysis.pending_count() > 0
+                || state.analysis_selection_jobs.active()
+                || state.stream_analysis_selection_jobs.active()
+                || state.loudness_analysis_jobs.active()
+                || state.waveform_analysis_jobs.active(),
+            ..Default::default()
+        })
     })
 }
 

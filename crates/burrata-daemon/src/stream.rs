@@ -2876,7 +2876,13 @@ async fn serve(
         }
     };
     let signed = query.sig.is_some();
-    serve_as(state, caller, signed, id, query, method, headers, download).await
+    let response = serve_as(state, caller, signed, id, query, method, headers, download).await;
+    // While it is being sent, the daemon is in use.
+    if response.status().is_success() {
+        response.map(crate::guest_activity::counted)
+    } else {
+        response
+    }
 }
 
 /// [`serve`] for a caller already known: every check of the song itself.

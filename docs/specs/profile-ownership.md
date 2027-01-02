@@ -150,8 +150,9 @@ user's stays as it was.
 - Other commands do not start anything by themselves (unchanged).
 - Quit rules, as "Keep playing when the window is closed" (one shared check):
   it quits after 30 minutes with no request and nothing playing, downloading,
-  analysing, backing up, indexing, syncing or changing, and no guest within 10
-  minutes. A "queued" analysis row nobody works on does not count. Flag: `--quit-when-idle SECONDS`; it
+  analysing, backing up, indexing, syncing or changing, and no song being sent.
+  Only what the process is doing counts, never a database row (unfinished
+  download rows are marked interrupted at start) or, in the daemon, a timer. Flag: `--quit-when-idle SECONDS`; it
   also enables `POST /automation/quit` (loopback listener only, full token,
   refused with an `Origin` or a non-loopback `Host`).
   Without the flag (service, server) nothing changes.

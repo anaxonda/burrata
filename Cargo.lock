@@ -726,6 +726,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "hmac",
+ "http-body",
  "hyper",
  "hyper-util",
  "instant-acme",

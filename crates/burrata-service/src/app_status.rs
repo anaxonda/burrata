@@ -30,8 +30,8 @@ pub struct Work {
     pub backup: bool,
     /// An exchange with a paired device.
     pub syncing: bool,
-    /// A guest was served recently.
-    pub guests: bool,
+    /// A download is being carried out, or sound is being sent to someone.
+    pub transfers: bool,
     /// A request that changes something is being handled.
     pub writing: bool,
     /// Analyses a worker of this process holds.
@@ -39,16 +39,14 @@ pub struct Work {
 }
 
 /// Whether a quit would cut work off: the one rule of the app closed to the background and
-/// of the daemon. A row left "queued" by a process that is gone is nobody's work, so only
-/// downloads (which every start marks interrupted) are asked of the database.
-pub fn work_running(store: &Store, work: &Work) -> bool {
+/// of the daemon. Only what this process is doing counts: a row left behind is nobody's work.
+pub fn work_running(work: &Work) -> bool {
     work.backup
         || work.syncing
-        || work.guests
+        || work.transfers
         || work.writing
         || work.analyses
         || crate::folder_index::indexing()
-        || active_jobs(store).is_ok_and(|(downloads, _)| downloads > 0)
 }
 
 /// True while something is playing or loading, or a download or analysis is still running.
@@ -72,38 +70,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_kind_of_running_work_counts_and_an_abandoned_row_does_not() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(
-            &dir.path().join("burrata.sqlite"),
-            std::sync::Arc::new(burrata_store::hooks::NoopStoreHooks),
-        )
-        .unwrap();
-        let insert = |sql: &'static str| {
-            store
-                .with_backup_connection(|connection| {
-                    connection
-                        .execute_batch(&format!("PRAGMA foreign_keys=OFF;{sql}"))
-                        .map_err(|error| error.to_string())
-                })
-                .unwrap();
-        };
-        assert!(!work_running(&store, &Work::default()));
+    fn every_kind_of_running_work_counts() {
+        assert!(!work_running(&Work::default()));
         for set in [
             |work: &mut Work| work.backup = true,
             |work: &mut Work| work.syncing = true,
-            |work: &mut Work| work.guests = true,
+            |work: &mut Work| work.transfers = true,
             |work: &mut Work| work.writing = true,
             |work: &mut Work| work.analyses = true,
         ] {
             let mut work = Work::default();
             set(&mut work);
-            assert!(work_running(&store, &work));
+            assert!(work_running(&work));
         }
-        insert("INSERT INTO download_jobs(id,state,payload) VALUES('j','queued','not json')");
-        assert!(work_running(&store, &Work::default()));
-        insert("UPDATE download_jobs SET state='interrupted'");
-        assert!(!work_running(&store, &Work::default()));
     }
 
     #[test]

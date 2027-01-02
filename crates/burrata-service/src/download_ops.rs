@@ -620,6 +620,13 @@ impl DownloadService {
         }
     }
 
+    /// Whether an operation or a post-download step is running.
+    pub fn working(&self) -> bool {
+        self.workers
+            .lock()
+            .is_ok_and(|workers| workers.1.iter().any(|worker| !worker.is_finished()))
+    }
+
     fn run_hooks(&self, event: PostDownloadEvent) {
         let hooks: Vec<Arc<dyn PostDownloadHook>> =
             self.hooks.read().map(|h| h.clone()).unwrap_or_default();

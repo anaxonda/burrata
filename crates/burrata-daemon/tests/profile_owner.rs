@@ -398,13 +398,13 @@ fn the_desktop_library_is_opened_only_after_an_app_as_new_has_opened_it() {
     assert_eq!(before.len(), 2, "the library and the old app's lock file");
 
     let version = burrata_daemon::version::server_info().app_version;
-    note_app(&dir, "0.1.67").unwrap();
+    note_app(&dir, "0.1.67");
     assert!(sandbox
         .refused_daemon(&dir)
         .contains("open the Burrata app"));
 
     // The new app has opened it, but not yet moved the old browser queue.
-    note_app(&dir, &version).unwrap();
+    note_app(&dir, &version);
     assert!(sandbox
         .refused_daemon(&dir)
         .contains("has not finished moving"));
