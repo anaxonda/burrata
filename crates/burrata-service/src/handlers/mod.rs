@@ -466,6 +466,7 @@ pub struct CallerMarks {
     visible: Option<Vec<String>>,
     shared: Option<Vec<String>>,
     playlist_rows: Option<std::collections::HashMap<String, GuestPlaylistRows>>,
+    download_rows: Option<Vec<Track>>,
     guest_catalog: bool,
     guest: Option<burrata_store::storage::GuestSearchScope>,
     non_owner: bool,
@@ -482,6 +483,7 @@ impl CallerMarks {
             visible: VISIBLE_PLAYLIST_IDS.try_with(Clone::clone).ok(),
             shared: VISIBLE_SHARED_PLAYLIST_IDS.try_with(Clone::clone).ok(),
             playlist_rows: GUEST_PLAYLIST_ROWS.try_with(Clone::clone).ok(),
+            download_rows: GUEST_DOWNLOAD_ROWS.try_with(Clone::clone).ok(),
             guest_catalog: GUEST_CATALOG.try_with(|_| ()).is_ok(),
             guest: burrata_store::storage::guest_search_scope(),
             non_owner: burrata_store::storage::NOT_OWNER.try_with(|_| ()).is_ok(),
@@ -519,6 +521,9 @@ impl CallerMarks {
         }
         if let Some(rows) = self.playlist_rows {
             work = Box::pin(GUEST_PLAYLIST_ROWS.scope(rows, work));
+        }
+        if let Some(rows) = self.download_rows {
+            work = Box::pin(GUEST_DOWNLOAD_ROWS.scope(rows, work));
         }
         for (context, value) in self.host {
             work = (context.wrap)(value, work);
@@ -689,6 +694,7 @@ mod tests {
                 burrata_store::storage::is_non_owner_call(),
                 burrata_store::storage::is_guest_call(),
                 super::VISIBLE_PLAYLIST_IDS.try_with(Clone::clone).ok(),
+                super::GUEST_DOWNLOAD_ROWS.try_with(Vec::len).ok(),
             ])
         }
         let read = || Box::pin(async { Ok(seen()) });
@@ -704,8 +710,9 @@ mod tests {
                 ),
             ),
         );
+        let asked = super::GUEST_DOWNLOAD_ROWS.scope(vec![Track::default()], asked);
         let (here, [task, blocking, thread, timer]) = asked.await;
-        assert_eq!(here, serde_json::json!([false, true, true, []]));
+        assert_eq!(here, serde_json::json!([false, true, true, [], 1]));
         let spawned = tokio::spawn(task.scope(read())).await.unwrap().unwrap();
         let handle = tokio::runtime::Handle::current();
         let pooled = handle.clone();

@@ -480,6 +480,18 @@ fn report_left_out(mut result: Value, left_out: usize) -> Value {
 }
 
 async fn linked_start(ctx: &ServiceCtx, mut a: Value) -> Result<Value, CommandError> {
+    // A guest's names come from the rows the gate checked. Without them nothing is planned:
+    // never from the host's saved row.
+    if burrata_store::storage::is_guest_call()
+        && crate::handlers::GUEST_DOWNLOAD_ROWS
+            .try_with(|_| ())
+            .is_err()
+    {
+        return Err(CommandError::new(
+            ErrorCode::NotFound,
+            "That track is not available",
+        ));
+    }
     if ctx.downloads.destination() == "device" {
         if let Some(id) = optional_str_arg(&a, "playlistId", 300)? {
             let collection = ctx

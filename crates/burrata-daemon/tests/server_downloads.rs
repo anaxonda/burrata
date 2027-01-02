@@ -2128,7 +2128,18 @@ async fn a_guests_download_is_marked_to_leave_the_hosts_accounts_alone() {
     let owner = registry.dispatch(service.as_ref(), &service.idempotency, request(&tracks[0]));
     let owner = op_id(&owner.await.unwrap());
     let guest = registry.dispatch(service.as_ref(), &service.idempotency, request(&tracks[1]));
-    let guest = GUEST_CALLER.scope(GuestSearchScope::default(), guest).await;
+    // A guest is refused without the rows the remote gate checked.
+    let unchecked = registry.dispatch(service.as_ref(), &service.idempotency, request(&tracks[1]));
+    assert!(GUEST_CALLER
+        .scope(GuestSearchScope::default(), unchecked)
+        .await
+        .is_err());
+    let guest = burrata_service::handlers::GUEST_DOWNLOAD_ROWS
+        .scope(
+            vec![tracks[1].clone()],
+            GUEST_CALLER.scope(GuestSearchScope::default(), guest),
+        )
+        .await;
     let guest = op_id(&guest.unwrap());
     h.wait_operation(&guest, &["completed"]).await;
     h.wait_operation(&owner, &["completed"]).await;
@@ -3018,6 +3029,25 @@ async fn a_guests_server_download_is_limited_to_shared_songs_and_two_at_a_time()
     h.full("cancel_download_operation", json!({"operationId": id}))
         .await
         .unwrap();
+    h.wait_operation(&id, &["cancelled", "partial", "completed"])
+        .await;
+    // A song the host has no row of at all downloads too.
+    let unseen = Track {
+        id: "deezer:4343".into(),
+        provider_id: "4343".into(),
+        source_url: "https://www.deezer.com/track/4343".into(),
+        title: "Never Seen By The Host".into(),
+        ..public.clone()
+    };
+    h.store().cache_guest_lookup(&unseen).unwrap();
+    assert!(h.store().get_track(&unseen.id).unwrap().is_none());
+    let started = ask(one(&unseen.id)).await.unwrap();
+    h.full(
+        "cancel_download_operation",
+        json!({"operationId": op_id(&started)}),
+    )
+    .await
+    .unwrap();
     for track in &missing {
         let started = ask(one(&track.id)).await.unwrap();
         h.wait_operation(&op_id(&started), &["partial"]).await;
