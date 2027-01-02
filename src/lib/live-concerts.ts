@@ -23,6 +23,9 @@ type ArtistResults = { artists: LiveArtist[]; truncated: boolean; nextOffset?: n
 type ShowResults = { shows: LiveShow[]; years: LiveYear[]; truncated: boolean; nextCursor: string | null; nextOffset: number | null };
 type VenueResults = { venues: LiveVenue[]; truncated: boolean; nextOffset: number | null };
 type SongResults = { songs: LiveSong[]; coverage: "catalog" | "viewedShows" | "unavailable"; truncated: boolean; nextOffset?: number | null };
+/** One request still to make for more concerts: a venue's next page, a year, or the next songs. */
+export type ShowQuery = { venueId?: string; year?: number; cursor?: string; offset?: number };
+export type ShowList = { shows: LiveShow[]; next: ShowQuery[]; truncated: boolean };
 type ShowDetails = {
   show: LiveShow; sources: LiveSource[]; truncated: boolean;
   /** Song names are missing and a setlist.fm key is saved: ask again with `setlist`. */
@@ -63,7 +66,8 @@ export const liveConcertCall: LiveConcertCall = (tool, args, signal) => {
 
 export type LivePage =
   | { kind: "artists"; query: string; results: ArtistResults | null }
-  | { kind: "shows"; artist: LiveArtist; venue?: LiveVenue; year: string; years: LiveYear[]; results: ShowResults | null }
+  /** `venues`, `from`, `to` and `song` are asked of Relisten; `find` narrows what has arrived. */
+  | { kind: "shows"; artist: LiveArtist; venues: LiveVenue[]; from: string; to: string; song: string; find: string; years: LiveYear[]; results: ShowList | null }
   | { kind: "venues"; artist: LiveArtist; query: string; results: VenueResults | null }
   | { kind: "songs"; artist: LiveArtist; query: string; results: SongResults | null }
   | { kind: "show"; artist: LiveArtist; show: LiveShow; song?: string; youtube?: ConcertYoutubeState; details: ShowDetails | null; sourceId: string | null };

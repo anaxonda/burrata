@@ -41,6 +41,22 @@ async function press(label: string) {
   await settle();
 }
 
+/** Opens the filter window, if it is closed, and returns one of its fields. */
+async function field<T extends Element = HTMLSelectElement>(label: string) {
+  const opener = document.querySelector<HTMLButtonElement>('[data-testid="list-header"] button[aria-haspopup="dialog"]')!;
+  if (opener.getAttribute("aria-expanded") === "false") {
+    opener.click();
+    await settle();
+  }
+  return document.querySelector<T>(`[data-testid="filter-panel"] [aria-label="${label}"] select, [data-testid="filter-panel"] select[aria-label="${label}"], [data-testid="filter-panel"] input[aria-label="${label}"]`)!;
+}
+async function choose(label: string, value: string) {
+  const select = await field(label);
+  select.value = value;
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  await settle();
+}
+
 async function type(query: string) {
   const input = document.querySelector<HTMLInputElement>("input[type=search]")!;
   input.value = query;
@@ -83,15 +99,13 @@ it("browses a selected artist by year, keeps tapes separate and restores the ori
   expect(document.querySelectorAll(".listing a")).toHaveLength(1);
   await chooseArtist();
 
-  const year = document.querySelector<HTMLSelectElement>(".year-filter select")!;
-  year.value = "2017";
-  year.dispatchEvent(new Event("change", { bubbles: true }));
-  await settle();
+  await choose("Years from", "2017");
+  await choose("Years to", "2017");
   expect(request).toHaveBeenLastCalledWith("list_live_shows", { artistId: "a", year: 2017, limit: 20 }, expect.any(AbortSignal));
   expect(document.body.textContent).toContain("Venue unknown");
-  year.value = "1977";
-  year.dispatchEvent(new Event("change", { bubbles: true }));
-  await settle();
+  await choose("Years to", "1977");
+  await choose("Years from", "1977");
+  expect(request).toHaveBeenLastCalledWith("list_live_shows", { artistId: "a", year: 1977, limit: 20 }, expect.any(AbortSignal));
   document.querySelector<HTMLButtonElement>("button.result")!.click();
   await settle();
   expect(request).toHaveBeenLastCalledWith("get_live_show", { artistId: "a", date: "1977-05-08", showId: "s" }, expect.any(AbortSignal));
@@ -129,15 +143,17 @@ it("browses a selected artist by year, keeps tapes separate and restores the ori
   await menu("Show on Relisten");
   expect(open).toHaveBeenLastCalledWith(show.url, "_blank", "noopener,noreferrer");
   open.mockRestore();
-  const beforeBack = request.mock.calls.length;
+  // The filter window reads the venues each time it opens without them; concerts and recordings are not read again.
+  const reads = () => request.mock.calls.filter(call => call[0] !== "list_live_venues").length;
+  const beforeBack = reads();
   expect(instance.back()).toBe(true);
   await settle();
-  expect(document.querySelector<HTMLSelectElement>(".year-filter select")?.value).toBe("1977");
+  expect((await field("Years from"))?.value).toBe("1977");
   expect(document.body.textContent).toContain(venue.name);
   expect(instance.forward()).toBe(true);
   await settle();
   expect(document.querySelector<HTMLSelectElement>(".tape-choice select")?.value).toBe("different");
-  expect(request).toHaveBeenCalledTimes(beforeBack);
+  expect(reads()).toBe(beforeBack);
 });
 
 it("uses artist-scoped venues and sends only opened show references with song lookup", async () => {
@@ -198,14 +214,55 @@ it("adds a Back step for opened pages only, not for tabs or filters, and leaves 
   await press("Venues");
   await press("Live songs");
   await press("Shows");
-  const year = main.querySelector<HTMLSelectElement>(".year-filter select")!;
-  year.value = "1977";
-  year.dispatchEvent(new Event("change", { bubbles: true }));
-  await settle();
+  await choose("Years from", "1977");
   expect(onNavigate).toHaveBeenCalledTimes(1);
   main.querySelector<HTMLButtonElement>("button.result")!.click();
   await settle();
   expect(onNavigate).toHaveBeenCalledTimes(2);
+});
+
+it("asks Relisten for each chosen venue and year, and for a typed song", async () => {
+  const other = { ...venue, id: "w", name: "Other Room", showCount: 3 };
+  const later = { ...show, id: "u", date: "1980-02-01", venue: other };
+  const request = vi.fn(async (tool: string, args: Record<string, unknown>) => {
+    switch (tool) {
+      case "search_live_artists": return payload({ artists: [artist] });
+      case "list_live_venues": return payload({ venues: [venue, other], nextOffset: null });
+      case "list_live_shows": return payload({ shows: args.venueId === "w" ? [later] : [show], years: [{ year: 1980, showCount: 1 }, { year: 1977, showCount: 1 }], nextCursor: null, nextOffset: null });
+      case "search_live_songs": return payload({ coverage: "catalog", songs: [{ id: "x", title: "Song Title", performanceCount: 2, shows: [show, later] }] });
+      default: throw new Error(`Unexpected tool ${tool}`);
+    }
+  });
+  await view(request, { artist: { name: artist.name } });
+  await settle();
+  await chooseArtist();
+  await field("Venue");
+  await settle();
+  const add = async (label: string) => {
+    const chip = [...document.querySelectorAll<HTMLButtonElement>(".fp-chip")].find(button => button.textContent?.trim() === label);
+    expect(chip, label).toBeDefined();
+    chip!.click();
+    await settle();
+    await settle();
+  };
+  await add("Example Hall (1)");
+  await add("Other Room (3)");
+  expect(request).toHaveBeenLastCalledWith("list_live_shows", { artistId: "a", venueId: "w", limit: 20 }, expect.any(AbortSignal));
+  const rows = () => [...document.querySelectorAll("button.result strong")].map(item => item.textContent);
+  expect(rows()).toEqual(["Other Room", "Example Hall"]);
+  // A year narrows what the venues answered.
+  await choose("Years from", "1980");
+  expect(rows()).toEqual(["Other Room"]);
+
+  vi.useFakeTimers();
+  const song = await field<HTMLInputElement>("Song");
+  song.value = "Song Title";
+  song.dispatchEvent(new Event("input", { bubbles: true }));
+  await vi.advanceTimersByTimeAsync(600);
+  vi.useRealTimers();
+  await settle();
+  expect(request).toHaveBeenLastCalledWith("search_live_songs", { artistId: "a", query: "Song Title" }, expect.any(AbortSignal));
+  expect(rows()).toEqual(["Other Room"]);
 });
 
 it("cancels a pending search, ignores a late answer and retries the current query", async () => {

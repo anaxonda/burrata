@@ -3,7 +3,9 @@
   import type { ConcertYoutubeRead } from "./lib/concert-youtube";
   import { onDestroy, onMount, tick, untrack, type Snippet } from "svelte";
   import { getScrollTop, onPageScroll, setScrollTop } from "./lib/page-scroll";
+  import FilterPanel from "./FilterPanel.svelte";
   import ListHeader from "./ListHeader.svelte";
+  import { chosenValues, defaultState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
   import ListStatusLine from "./ListStatusLine.svelte";
   import Tabs from "./Tabs.svelte";
   import InfoPopover from "./InfoPopover.svelte";
@@ -22,7 +24,7 @@
     initialLiveConcertsState, liveConcertCall, liveDuration, liveQueryFits, MAX_LIVE_QUERY_LENGTH, relistenLink,
     rememberViewedShow, concertDate, setlistLink, verifiedLiveArtist, viewedShowsForArtist, withoutConcertYoutube,
     type ConcertTrackActions, type LiveArtist, type LiveConcertCall, type LiveConcertsEntry, type LiveConcertsState,
-    type LivePage, type LiveShow, type LiveVenue,
+    type LivePage, type LiveShow, type LiveVenue, type ShowList, type ShowQuery,
   } from "./lib/live-concerts";
 
   let { phoneNav, entry = {}, allowed, youtubeAllowed = false, youtubeRequest, initialState, onStateChange, onNavigate, request = liveConcertCall, tracks = {}, mobileBack, guest = false }: {
@@ -44,6 +46,7 @@
 
   const pageSize = 20;
   const maxRows = 100;
+  const maxVenues = 500;
   const historyLimit = 12;
   let navigation = $state.raw<LiveConcertsState>(untrack(() => allowed && initialState ? initialState : initialLiveConcertsState(entry)));
   let page = $derived(navigation.current.page);
@@ -54,20 +57,26 @@
   let error = $state("");
   let retry = $state.raw<(() => void) | null>(null);
   let filtersOpen = $state(false);
+  type ShowsPage = Extract<LivePage, { kind: "shows" }>;
+  /** Every venue of one artist, read when the filter window is first opened. */
+  let allVenues = $state.raw<{ artistId: string; venues: LiveVenue[] } | null>(null);
+  let venueController: AbortController | null = null;
+  let songTimer: ReturnType<typeof setTimeout> | undefined;
   // A new list starts paging afresh.
   let pagingScope = $state(0);
   let namesController: AbortController | null = null;
   // Narrows the loaded rows of the current page; it never asks Relisten again.
   let loadedFilter = $state("");
-  const matchesShow = (show: LiveShow) => matchesListFilter(loadedFilter, show.date, show.venue?.name, show.venue?.location);
+  const listed = (current: ShowsPage) => (current.results?.shows ?? []).filter(show =>
+    matchesListFilter(current.find, show.date, show.venue?.name, show.venue?.location));
   const loaded = $derived.by(() => {
     const current = navigation.current.page;
     if (current.kind === "show" || !current.results) return { total: 0, shown: 0, more: false, noun: "show" };
+    if (current.kind === "shows") return { total: current.results.shows.length, shown: listed(current).length, more: current.results.truncated || current.results.next.length > 0, noun: "show" };
     switch (current.kind) {
       case "artists": return { total: current.results.artists.length, shown: current.results.artists.filter(row => matchesListFilter(loadedFilter, row.name)).length, more: current.results.truncated, noun: "artist" };
       case "venues": return { total: current.results.venues.length, shown: current.results.venues.filter(row => matchesListFilter(loadedFilter, row.name, row.location)).length, more: current.results.truncated || current.results.nextOffset !== null, noun: "venue" };
       case "songs": return { total: current.results.songs.length, shown: current.results.songs.filter(row => matchesListFilter(loadedFilter, row.title)).length, more: Boolean(current.results.truncated), noun: "song" };
-      default: return { total: current.results.shows.length, shown: current.results.shows.filter(matchesShow).length, more: current.results.truncated || Boolean(current.results.nextCursor) || current.results.nextOffset !== null, noun: "show" };
     }
   });
   let viewport: HTMLElement | null = null;
@@ -85,6 +94,7 @@
   function stop() {
     namesController?.abort();
     namesController = null;
+    clearTimeout(songTimer);
     controller?.abort();
     controller = null;
     loading = "";
@@ -130,7 +140,11 @@
     };
   });
 
-  onDestroy(() => { positionRevision++; controller?.abort(); namesController?.abort(); });
+  onDestroy(() => { positionRevision++; clearTimeout(songTimer); controller?.abort(); namesController?.abort(); venueController?.abort(); });
+
+  $effect(() => {
+    if (filtersOpen) untrack(() => void loadVenues());
+  });
 
   // A concert that comes back before its song names arrived asks again.
   $effect(() => {
@@ -165,15 +179,90 @@
   }
 
   /** `step` is a page Back returns from. Switching a tab or a filter replaces the page instead. */
-  const filterable = $derived(Boolean(loaded.total) || navigation.current.page.kind === "shows" && navigation.current.page.years.length > 0 && !navigation.current.page.venue);
-  const activeFilters = $derived(Number(Boolean(loadedFilter.trim())) + Number(navigation.current.page.kind === "shows" && Boolean(navigation.current.page.year || navigation.current.page.venue)));
+  const filterable = $derived(navigation.current.page.kind === "shows" || Boolean(loaded.total));
+  const serverFilters = (current: ShowsPage) => Number(current.venues.length > 0) + Number(Boolean(current.from || current.to)) + Number(Boolean(current.song.trim()));
+  const activeFilters = $derived(navigation.current.page.kind === "shows"
+    ? serverFilters(navigation.current.page) + Number(Boolean(navigation.current.page.find.trim()))
+    : Number(Boolean(loadedFilter.trim())));
   let rowMenu = $state<{ title: string; url: string } | null>(null);
-  const resettable = $derived(Boolean(loadedFilter.trim()) || navigation.current.page.kind === "shows" && Boolean(navigation.current.page.year || navigation.current.page.venue));
+  const resettable = $derived(activeFilters > 0);
   function resetFilters() {
     loadedFilter = "";
     const current = navigation.current.page;
-    if (current.kind === "shows" && (current.year || current.venue)) openShows(current.artist, undefined, false);
+    if (current.kind !== "shows") return;
+    if (serverFilters(current)) applyShows({ ...current, venues: [], from: "", to: "", song: "", find: "" });
+    else updatePage({ ...current, find: "" });
   }
+
+  function showsSpec(current: ShowsPage): ListFilterSpec {
+    const venues = new Map<string, string>();
+    for (const venue of [...(allVenues?.artistId === current.artist.id ? allVenues.venues : []), ...(current.results?.shows ?? []).flatMap(show => show.venue ? [show.venue] : []), ...current.venues]) {
+      if (!venue.id) continue;
+      const count = venue.showCount ?? null;
+      if (count !== null || !venues.has(venue.id)) venues.set(venue.id, count === null ? venue.name : `${venue.name} (${count})`);
+    }
+    const years = [{ id: "", label: "Any" }, ...current.years.map(year => ({ id: String(year.year), label: String(year.year) }))];
+    return {
+      id: "concert-shows",
+      extras: [
+        { id: "find", label: "Search these concerts", section: "show", none: "", input: "text", maxLength: 60, transient: true, choices: [] },
+        { id: "venue", label: "Venue", section: "source", none: "", multi: {}, placeholder: "All venues", transient: true,
+          choices: [...venues].map(([id, label]) => ({ id, label })).sort((a, b) => a.label.localeCompare(b.label)) },
+        { id: "from", label: "Years from", section: "source", none: "", select: true, half: true, transient: true, choices: years },
+        { id: "to", label: "to", ariaLabel: "Years to", section: "source", none: "", select: true, half: true, transient: true, choices: years },
+        { id: "song", label: "Song", section: "source", none: "", input: "text", maxLength: MAX_LIVE_QUERY_LENGTH, transient: true, choices: [] },
+      ],
+    };
+  }
+
+  function showsFilter(current: ShowsPage, spec: ListFilterSpec): ListFilterState {
+    return { ...defaultState(spec), extras: { find: current.find, venue: current.venues.map(venue => venue.id).join(","), from: current.from, to: current.to, song: current.song } };
+  }
+
+  function changeShows(next: ListFilterState) {
+    const current = page;
+    if (current.kind !== "shows") return;
+    const ids = chosenValues(next, "venue");
+    const known = [...current.venues, ...(allVenues?.venues ?? []), ...(current.results?.shows ?? []).flatMap(show => show.venue ? [show.venue] : [])];
+    const venues = ids.flatMap(id => known.find(venue => venue.id === id) ?? []);
+    const changed: ShowsPage = { ...current, venues, from: next.extras.from ?? "", to: next.extras.to ?? "", song: next.extras.song ?? "", find: next.extras.find ?? "" };
+    const asked = (value: ShowsPage) => JSON.stringify([value.venues.map(venue => venue.id), value.from, value.to, value.song.trim()]);
+    if (asked(changed) === asked(current)) { updatePage(changed); return; }
+    // A song title is typed: wait for the typing to stop.
+    if (changed.song !== current.song) {
+      stop();
+      updatePage(changed);
+      songTimer = setTimeout(() => applyShows(changed), 500);
+    } else applyShows(changed);
+  }
+
+  function applyShows(changed: ShowsPage) {
+    stop();
+    const next = { ...changed, results: null };
+    updatePage(next);
+    searchShows(next);
+  }
+
+  async function loadVenues() {
+    const current = page;
+    if (current.kind !== "shows" || allVenues?.artistId === current.artist.id || venueController) return;
+    const active = venueController = new AbortController();
+    const venues: LiveVenue[] = [];
+    try {
+      for (let offset: number | null = 0; offset !== null && venues.length < maxVenues;) {
+        const result: Awaited<ReturnType<typeof request<"list_live_venues">>> = await request("list_live_venues",
+          { artistId: current.artist.id, limit: 50, ...(offset ? { offset } : {}) }, active.signal);
+        venues.push(...result.venues);
+        offset = forwardOffset(result.nextOffset, offset);
+      }
+      if (!active.signal.aborted) allVenues = { artistId: current.artist.id, venues };
+    } catch {
+      // The venues of the listed concerts remain to choose from.
+    } finally {
+      if (venueController === active) venueController = null;
+    }
+  }
+
   /** Shows, Venues and Live songs are pages of one artist: the phone chooses them in the type button. */
   const concertPages = $derived.by(() => {
     const current = navigation.current.page;
@@ -287,36 +376,76 @@
   }
 
   function openShows(artist: LiveArtist, venue?: LiveVenue, step = true) {
-    const next: Extract<LivePage, { kind: "shows" }> = { kind: "shows", artist, venue, year: "", years: [], results: null };
+    const next: ShowsPage = { kind: "shows", artist, venues: venue ? [venue] : [], from: "", to: "", song: "", find: "", years: [], results: null };
     navigate(next, step);
     searchShows(next);
   }
 
-  function searchShows(current: Extract<LivePage, { kind: "shows" }>, more = false) {
-    if (more && (loading || page !== current)) return;
-    if (!more) pagingScope++;
-    const cursor = more ? current.results?.nextCursor : null;
-    const offset = more ? current.results?.nextOffset : null;
-    const prior = more ? current.results?.shows ?? [] : [];
-    const limit = Math.min(pageSize, maxRows - prior.length);
-    if (limit <= 0 || (more && !cursor && offset == null)) return;
-    void load("Shows", signal => request("list_live_shows", {
-      artistId: current.artist.id,
-      ...(current.venue?.id ? { venueId: current.venue.id } : {}),
-      ...(current.year ? { year: Number(current.year) } : {}),
-      ...(cursor ? { cursor } : offset != null ? { offset } : {}),
-      limit,
-    }, signal), result => updatePage({
-      ...current,
-      years: result.years.length ? result.years : current.years,
-      results: { ...result, shows: [...new Map([...prior, ...result.shows].map(show => [`${show.id}:${show.date}`, show])).values()].slice(0, maxRows) },
-    }));
+  /** The years asked for, newest first; either end may be open. */
+  function yearSpan(current: ShowsPage): number[] {
+    const [low, high] = [Number(current.from) || 0, Number(current.to) || 9999].sort((a, b) => a - b);
+    return current.years.map(row => row.year).filter(year => year >= low! && year <= high!).sort((a, b) => b - a);
   }
 
-  function selectYear(current: Extract<LivePage, { kind: "shows" }>, year: string) {
-    const next = { ...current, year, results: null };
-    updatePage(next);
-    searchShows(next);
+  /** The first requests for what is chosen. Relisten takes one venue or one year at a time. */
+  function showQueries(current: ShowsPage): ShowQuery[] {
+    if (current.venues.length) return current.venues.flatMap(venue => venue.id ? [{ venueId: venue.id }] : []);
+    if (!current.from && !current.to) return [{}];
+    const year = yearSpan(current)[0];
+    return year === undefined ? [] : [{ year }];
+  }
+
+  async function readShows(current: ShowsPage, queries: ShowQuery[], signal: AbortSignal) {
+    const inSpan = (show: LiveShow) => {
+      const year = Number(show.date.slice(0, 4));
+      const [low, high] = [Number(current.from) || 0, Number(current.to) || 9999].sort((a, b) => a - b);
+      return year >= low! && year <= high!;
+    };
+    const shows: LiveShow[] = [], next: ShowQuery[] = [];
+    let years = current.years, truncated = false;
+    if (current.song.trim()) {
+      const viewedShows = viewedShowsForArtist(navigation.viewed, current.artist.id);
+      const offset = queries[0]?.offset;
+      const result = await request("search_live_songs", { artistId: current.artist.id, query: current.song.trim(),
+        ...(viewedShows.length ? { viewedShows } : {}), ...(offset ? { offset } : {}) }, signal);
+      const chosen = new Set(current.venues.map(venue => venue.id));
+      shows.push(...result.songs.flatMap(song => song.shows).filter(show => inSpan(show) && (!chosen.size || chosen.has(show.venue?.id ?? null))));
+      const more = forwardOffset(result.nextOffset, offset);
+      if (more !== null) next.push({ offset: more });
+      truncated = result.coverage !== "catalog" || Boolean(result.truncated) && more === null;
+    } else {
+      for (const query of queries) {
+        const result = await request("list_live_shows", { artistId: current.artist.id, ...query, limit: pageSize }, signal);
+        if (result.years.length) years = result.years;
+        shows.push(...result.shows.filter(inSpan));
+        const offset = forwardOffset(result.nextOffset, query.offset);
+        if (result.nextCursor && result.nextCursor !== query.cursor) next.push({ ...query, cursor: result.nextCursor });
+        else if (offset !== null) next.push({ ...query, offset });
+        else if (query.year !== undefined) {
+          const span = yearSpan({ ...current, years });
+          const later = span[span.indexOf(query.year) + 1];
+          if (span.includes(query.year) && later !== undefined) next.push({ year: later });
+        } else truncated ||= result.truncated;
+      }
+    }
+    return { shows, next, truncated, years };
+  }
+
+  function searchShows(current: ShowsPage, more = false) {
+    if (more && (loading || page !== current)) return;
+    if (!more) pagingScope++;
+    const prior = more ? current.results?.shows ?? [] : [];
+    const queries = more ? current.results?.next ?? [] : showQueries(current);
+    if (prior.length >= maxRows || (more && !queries.length)) return;
+    // Years are only known once the artist's list has been read.
+    if (!queries.length && !current.song.trim()) { updatePage({ ...current, results: { shows: [], next: [], truncated: false } }); return; }
+    void load("Shows", signal => readShows(current, queries, signal), result => {
+      const shows = [...new Map([...prior, ...result.shows].map(show => [`${show.id}:${show.date}`, show])).values()];
+      // Several venues or songs each answer newest first: put them in one order.
+      if (current.venues.length > 1 || current.song.trim()) shows.sort((a, b) => b.date.localeCompare(a.date));
+      const results: ShowList = { shows: shows.slice(0, maxRows), next: result.next, truncated: result.truncated };
+      updatePage({ ...current, years: result.years, results });
+    });
   }
 
   function openVenues(artist: LiveArtist, step = true) {
@@ -494,18 +623,6 @@
   {#if clearVenue}<button type="button" onclick={() => openShows(artist, undefined, false)}>All shows</button>{/if}
 {/snippet}
 
-{#snippet yearFilter()}
-  {#if page.kind === "shows" && page.years.length && !page.venue}
-    {@const current = page}
-    <label class="year-filter">Year
-      <select value={current.year} onchange={(event) => selectYear(current, event.currentTarget.value)}>
-        <option value="">All years</option>
-        {#each current.years as year (year.year)}<option value={String(year.year)}>{year.year} ({year.showCount})</option>{/each}
-      </select>
-    </label>
-  {/if}
-{/snippet}
-
 {#snippet narrowLoaded()}
   {#if loaded.total}
     <ListHeader bind:value={loadedFilter} ariaLabel={`Filter loaded ${loaded.noun}s`} listName={`loaded ${loaded.noun}s`} resultCount={loaded.shown} totalCount={loaded.total} noun={loaded.noun} />
@@ -523,10 +640,22 @@
   <button type="button" class="row-more" aria-label={`More actions for ${title}`} aria-haspopup="dialog" onclick={() => rowMenu = { title, url }}>⋯</button>
 {/snippet}
 
+{#snippet showsWindow()}
+  {#if page.kind === "shows"}
+    {@const spec = showsSpec(page)}
+    <FilterPanel noDefaults {spec} bind:filter={() => showsFilter(page as ShowsPage, spec), changeShows} externalActive={resettable} onExternalReset={resetFilters} />
+  {/if}
+{/snippet}
+
 <!-- Wide layouts: the same filter window, behind one button beside the field or the section choice. -->
 {#snippet filterButton()}
   {#if !phoneNav && filterable}
-    <ListHeader compact ariaLabel="Filters" listName="concerts" options={choices} activeCount={activeFilters} onClear={resettable ? resetFilters : undefined} />
+    {#if page.kind === "shows"}
+      {@const spec = showsSpec(page)}
+      <ListHeader compact {spec} ariaLabel="Filters" listName="concerts" onOptionsOpen={() => void loadVenues()} bind:filter={() => showsFilter(page as ShowsPage, spec), changeShows} />
+    {:else}
+      <ListHeader compact ariaLabel="Filters" listName="concerts" options={choices} activeCount={activeFilters} onClear={resettable ? resetFilters : undefined} />
+    {/if}
   {/if}
 {/snippet}
 
@@ -537,7 +666,6 @@
 <!-- The window's order: text filter, then filters. -->
 {#snippet choices()}
   {@render narrowLoaded()}
-  {@render yearFilter()}
 {/snippet}
 
 <section class="concert-view" class:wide={navigation.current.page.kind !== "show"} bind:this={element} aria-labelledby="live-concerts-heading">
@@ -545,7 +673,7 @@
     {#if page.kind !== "show"}
     {#if phoneNav}
       <PhoneSearchHeader {...phoneNav} field={phoneField} pages={concertPages} bind:filtersOpen onReset={resettable ? resetFilters : undefined}
-        filters={filterable ? choices : undefined} badge={activeFilters} />
+        filters={filterable ? (page.kind === "shows" ? showsWindow : choices) : undefined} badge={activeFilters} />
     {/if}
     <header class="page-heading" class:repeats-title={page.kind === "artists" || Boolean(phoneNav)} class:empty={page.kind === "artists" && !navigation.history.length && !navigation.future.length}>
       <div class="heading-text">
@@ -604,18 +732,20 @@
       {/if}
     {:else if page.kind === "shows"}
       {@const current = page}
-      {#if current.venue}<p class="filter-label">Venue <strong>{current.venue.name}</strong><button type="button" onclick={() => openShows(current.artist, undefined, false)}>Clear venue</button></p>{/if}
       {#if current.results?.shows.length}
         {@render aboveRows()}
-        {@render showRows(current.artist, current.results.shows.filter(matchesShow))}
-        {#if current.results.nextCursor || current.results.nextOffset !== null}
+        {@render showRows(current.artist, listed(current), current.song.trim() || undefined)}
+        {#if current.results.next.length}
           {#if current.results.shows.length < maxRows}<button type="button" use:scrollPage={{ key: `${pagingScope}:${current.results.shows.length}`, enabled: allowed && !loading && !error, onMore: () => searchShows(current, true) }}
               disabled={Boolean(loading)} onclick={() => searchShows(current, true)}>Load more shows</button>
           {:else}<p class="hint" role="status">Showing the first {maxRows} concerts. Use a year or venue to narrow the list.</p>{/if}
         {:else if current.results.truncated}<p class="hint" role="status">Some shows may be missing from this list.</p>{/if}
       {:else if !loading && !error}
-        {#if current.results}<p class="hint" role="status">Relisten has no shows for this selection.</p>
-        {:else}<button type="button" class="primary" onclick={() => searchShows(current)}>Load shows</button>{/if}
+        {#if current.results}
+          <p class="hint" role="status">{serverFilters(current) ? "No concerts match these filters." : "Relisten has no shows for this selection."}</p>
+          {#if serverFilters(current)}<button type="button" onclick={resetFilters}>Reset filters</button>{/if}
+          {#if current.results.next.length}<button type="button" onclick={() => searchShows(current, true)}>Look further</button>{/if}
+        {:else if !current.song.trim()}<button type="button" class="primary" onclick={() => searchShows(current)}>Load shows</button>{/if}
       {/if}
     {:else if page.kind === "venues"}
       {@const current = page}
@@ -796,7 +926,6 @@
   .page-heading p, .detail, .hint { font-size: .85rem; color: var(--muted); }
   .search-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; width: min(100%, 35rem); }
   label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin: 0; color: var(--muted); font-size: .85rem; min-width: 0; }
-  .year-filter { width: fit-content; max-width: 100%; }
   input, select { width: 100%; min-width: 0; box-sizing: border-box; border: 1px solid var(--line); border-radius: var(--preset-corner, 6px); background: var(--raised); color: var(--text); padding: 7px 10px; font: inherit; font-size: var(--concert-field-size, inherit); }
   select { text-overflow: ellipsis; }
   button, input, select { min-height: var(--concert-control-height, 34px); }
