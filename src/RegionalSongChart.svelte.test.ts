@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import RegionalSongChart from "./RegionalSongChart.svelte";
 import { CHART_TRACK_ACTIONS } from "./lib/chart-track-actions";
-import { applyChartFilter, chartFilterState, chartRankText, chartSongTrack } from "./lib/regional-song-chart";
+import { applyChartFilter, chartFilterSpec, chartFilterState, chartRankText, chartSongTrack } from "./lib/regional-song-chart";
 import { initialRegionalChart, type RegionalChart } from "./lib/regional-song-chart-types";
 
 const chart: RegionalChart = {
@@ -53,6 +53,10 @@ it("changes order and country through the filter values, and Reset keeps the cou
   expect(applyChartFilter(state, { ...filters, extras: { country: "AR" } })).toMatchObject({ countryCode: "AR", result: null });
   expect(applyChartFilter(state, { ...filters, extras: { country: "" } })).toBe(state);
   expect(applyChartFilter(state, filters)).toBe(state);
+});
+
+it("offers no direction for the chart's orders", () => {
+  expect(chartFilterSpec.sorts!.every(sort => sort.fixed)).toBe(true);
 });
 
 it("names a chart song as a radio observation of it would", () => {

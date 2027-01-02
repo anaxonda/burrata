@@ -108,12 +108,15 @@ pub async fn regional_song_chart(country_code: &str) -> Result<RegionalSongChart
         .get(country_code)
         .filter(|slug| safe_slug(slug))
         .ok_or(ChartError::UnsupportedCountry)?;
-    let (country, world) = tokio::time::timeout(Duration::from_secs(11), async {
-        tokio::try_join!(load_chart(slug), load_chart("world"))
-    })
-    .await
-    .map_err(|_| ChartError::Unavailable)??;
-    compare(country_code, slug, &country, &world)
+    // The country's list is the result; the worldwide chart only adds ranks to it.
+    let limit = Duration::from_secs(11);
+    let (country, world) = tokio::join!(
+        tokio::time::timeout(limit, load_chart(slug)),
+        tokio::time::timeout(limit, load_chart("world"))
+    );
+    let country = country.map_err(|_| ChartError::Unavailable)??;
+    let world = world.ok().and_then(Result::ok);
+    Ok(compare(country_code, slug, &country, world.as_deref()))
 }
 
 async fn load_chart(slug: &str) -> Result<Arc<Chart>, ChartError> {
@@ -296,13 +299,12 @@ fn compare(
     country_code: &str,
     slug: &str,
     country: &Chart,
-    world: &Chart,
-) -> Result<RegionalSongChart, ChartError> {
-    if country.date != world.date {
-        return Err(ChartError::Unavailable);
-    }
+    world: Option<&Chart>,
+) -> RegionalSongChart {
+    // Without a worldwide chart of the same week no song gets a worldwide rank.
+    let world = world.filter(|world| world.date == country.date);
     let country_keys = distinct_ranks(country);
-    let world_keys = distinct_ranks(world);
+    let world_keys = world.map(distinct_ranks).unwrap_or_default();
     let entries = country
         .songs
         .iter()
@@ -322,14 +324,14 @@ fn compare(
             }
         })
         .collect();
-    Ok(RegionalSongChart {
+    RegionalSongChart {
         country_code: country_code.into(),
         as_of: country.date,
         window_days: 7,
         country_url: chart_url(slug),
         world_url: chart_url("world"),
         entries,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -353,7 +355,7 @@ mod tests {
         let csv = chart_csv(FIRST);
         let complete = parse_chart(&csv).unwrap();
         let result =
-            serde_json::to_value(compare("FI", "finland", &complete, &complete).unwrap()).unwrap();
+            serde_json::to_value(compare("FI", "finland", &complete, Some(&complete))).unwrap();
         assert_eq!(result["asOf"], "2027-01-01");
         assert_eq!(result["windowDays"], 7);
         assert_eq!(
@@ -370,10 +372,15 @@ mod tests {
             assert_eq!(song["worldRank"], index + 1);
         }
         let newer = parse_chart(&chart_csv(NEXT)).unwrap();
-        assert!(matches!(
-            compare("FI", "finland", &complete, &newer),
-            Err(ChartError::Unavailable)
-        ));
+        // No worldwide chart, or one of another week: the list without worldwide ranks.
+        for world in [None, Some(&newer)] {
+            let result = serde_json::to_value(compare("FI", "finland", &complete, world)).unwrap();
+            let entries = result["entries"].as_array().unwrap();
+            assert_eq!(entries.len(), ROWS);
+            assert!(entries
+                .iter()
+                .all(|song| song["comparison"] == "unmatched" && song["worldRank"].is_null()));
+        }
         for invalid in [
             csv.replace(WINDOW, " [performance over the past 30 days]"),
             csv.replace(FIRST, "Saturday, 1 January 2027"),
@@ -442,8 +449,7 @@ mod tests {
             );
         let country = parse_chart(&country).unwrap();
         let world = parse_chart(&world).unwrap();
-        let result =
-            serde_json::to_value(compare("CL", "chile", &country, &world).unwrap()).unwrap();
+        let result = serde_json::to_value(compare("CL", "chile", &country, Some(&world))).unwrap();
         assert_eq!(
             result["entries"][0],
             json!({"artist":"Élodie","title":"Full Title, \"Live\"","rank":1,"worldRank":20,"comparison":"matched"})

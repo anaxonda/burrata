@@ -391,6 +391,7 @@ it("loads the chart of one selected country when shown and retains artists and c
     await settle();
   };
   await order("higher");
+  expect(document.querySelector(".fp-dir")).toBeNull();
   expect(played()).toHaveLength(1);
   expect(view.target.textContent).toContain("#12 worldwide");
   await order("unmatched");
