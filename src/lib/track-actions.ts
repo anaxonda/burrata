@@ -259,3 +259,12 @@ export function selectionActionGroups(
   }
   return ACTION_GROUPS.flatMap(group => groups.has(group.id) ? [{ ...group, entries: groups.get(group.id)! }] : []);
 }
+
+/** A page's own entries lead its ••• menu, whichever group they would sort into. */
+export function leadWith(groups: ActionGroup[], entries: ActionEntry[]): ActionGroup[] {
+  if (!entries.length) return groups;
+  const ids = new Set(entries.map(entry => entry.id));
+  const rest = groups.map(group => ({ ...group, entries: group.entries.filter(entry => !ids.has(entry.id)) })).filter(group => group.entries.length);
+  const [first, ...others] = rest;
+  return first ? [{ ...first, entries: [...entries, ...first.entries] }, ...others] : [{ id: "goto", title: "Go to", entries }];
+}
