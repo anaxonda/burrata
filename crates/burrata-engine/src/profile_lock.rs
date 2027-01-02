@@ -578,6 +578,35 @@ mod tests {
         store
     }
 
+    /// A crash during a rollback leaves part of a database: the one set aside answers.
+    #[test]
+    fn a_half_restored_library_is_judged_by_the_recovery_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let recovery = dir.path().join(".backup-restore-recovery/one");
+        fs::create_dir_all(&recovery).unwrap();
+        let store = open(&recovery);
+        record_app(&store, "0.1.69").unwrap();
+        drop(store);
+        fs::write(dir.path().join(LIBRARY_FILE), [7u8; 4096]).unwrap();
+        assert!(examined(dir.path()).is_err(), "nothing is pending");
+        fs::write(dir.path().join(".burrata-pending-restore.json"), "{}").unwrap();
+        let duties = Duties {
+            finishes: true,
+            own_window: false,
+        };
+        assert_eq!(
+            examine_as(dir.path(), "0.1.69", false, duties),
+            Ok(Library::Desktop)
+        );
+        // A newer program's database stops everything, before anything is moved.
+        rusqlite::Connection::open(recovery.join(LIBRARY_FILE))
+            .unwrap()
+            .execute_batch("PRAGMA user_version=100000")
+            .unwrap();
+        let refused = examine_as(dir.path(), "0.1.69", false, duties).unwrap_err();
+        assert!(refused.contains("newer Burrata"), "{refused}");
+    }
+
     fn examined(dir: &Path) -> Result<Library, String> {
         examine(dir, "0.1.69", false)
     }
