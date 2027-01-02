@@ -9,6 +9,7 @@ pub mod keeper;
 pub mod provider_ops;
 #[cfg(test)]
 mod read_tests;
+pub mod reset;
 pub mod spotify_catalog;
 pub mod spotify_profile;
 pub mod spotify_read;

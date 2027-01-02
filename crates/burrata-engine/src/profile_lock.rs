@@ -314,6 +314,21 @@ pub fn default_desktop_dir() -> Option<PathBuf> {
 /// never upgrade the desktop library's database under an older app. This only reads, so a
 /// refused start changes nothing. `claimed`: the caller says it is a server's library.
 pub fn examine(dir: &Path, own: &str, claimed: bool) -> Result<Library, String> {
+    examine_as(dir, own, claimed, Duties::default())
+}
+
+/// What the server asking may do for the app on the app's library. Nothing by default.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Duties {
+    /// It uses the app's keyring, so it can carry out a staged reset or restore completely.
+    pub finishes: bool,
+    /// It is the player the app started for its own window: it upgrades the library as the
+    /// app does, and the window moves an old play queue over.
+    pub own_window: bool,
+}
+
+/// [`examine`] for a server with [`Duties`] on the app's library.
+pub fn examine_as(dir: &Path, own: &str, claimed: bool, duties: Duties) -> Result<Library, String> {
     if !dir.try_exists().map_err(|error| error.to_string())? {
         return Ok(Library::Server);
     }
@@ -339,8 +354,9 @@ pub fn examine(dir: &Path, own: &str, claimed: bool) -> Result<Library, String> 
     let server = !default
         && match owner {
             Some(owner) => owner == "server",
-            // A database that says nothing is anybody's: someone has to claim it.
-            None => claimed || (facts.is_none() && moved.is_empty()),
+            // A database that says nothing is anybody's: someone has to claim it. The app's
+            // own player takes it as the app's.
+            None => !duties.own_window && (claimed || (facts.is_none() && moved.is_empty())),
         };
     if server {
         return Ok(Library::Server);
@@ -350,7 +366,9 @@ pub fn examine(dir: &Path, own: &str, claimed: bool) -> Result<Library, String> 
             "{what}: open the Burrata app {own} or newer once, close it, then try again"
         ))
     };
-    if owner != Some("app") {
+    // Every app before 0.1.69 left its own directory unmarked.
+    let unmarked = owner.is_none() && duties.own_window;
+    if owner != Some("app") && !unmarked {
         return refused(
             "this is the Burrata app's library, or it cannot be told whose it is (start a server's own library once with --server-library)",
         );
@@ -358,23 +376,36 @@ pub fn examine(dir: &Path, own: &str, claimed: bool) -> Result<Library, String> 
     let app = identity
         .as_ref()
         .and_then(|identity| identity.get("version"))
-        .and_then(serde_json::Value::as_str)
-        .and_then(release);
+        .and_then(serde_json::Value::as_str);
+    // Asked again under the lock: only a program that can finish it all opens a library with
+    // something begun.
+    let resetting = crate::factory_reset::pending(dir)?;
+    let restoring = crate::backup_manager::pending_restore_exists(dir)?;
+    if resetting && !duties.finishes {
+        return refused("a factory reset is waiting in the Burrata app's library");
+    }
+    // A staged or half-applied restore swaps in other databases.
+    if restoring && !duties.finishes {
+        return refused("a backup restore is waiting in the Burrata app's library");
+    }
+    let app = app.and_then(release);
+    let newer_app = matches!((app, release(own)), (Some(app), Some(own)) if app > own);
+    if duties.own_window {
+        if newer_app {
+            return refused("a newer Burrata app has used this library");
+        }
+        return Ok(Library::Desktop);
+    }
     let current = facts.as_ref().is_some_and(|facts| {
         facts.schema >= burrata_store::reader_versions::latest_library_schema()
     });
-    if !current || !matches!((app, release(own)), (Some(app), Some(own)) if app >= own) {
+    let version_fits = matches!((app, release(own)), (Some(app), Some(own)) if app >= own);
+    // While something is unfinished the database in place may be missing or half there.
+    let unfinished = resetting || restoring;
+    if !version_fits || !(current || unfinished) {
         return refused("this is the Burrata app's library");
     }
-    // Asked again under the lock: only the app finishes what it has begun.
-    if crate::factory_reset::pending(dir)? {
-        return refused("a factory reset is waiting in the Burrata app's library");
-    }
-    // A staged or half-applied restore swaps in other databases: only the app does that here.
-    if crate::backup_manager::pending_restore_exists(dir)? {
-        return refused("a backup restore is waiting in the Burrata app's library");
-    }
-    if !crate::native_session_migration::has_native_session(&database)? {
+    if !unfinished && !crate::native_session_migration::has_native_session(&database)? {
         return refused("the Burrata app has not finished moving its play queue");
     }
     Ok(Library::Desktop)

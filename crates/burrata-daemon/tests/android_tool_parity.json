@@ -1192,6 +1192,10 @@
       "reason": "",
       "status": "supported"
     },
+    "migrate_native_playback": {
+      "reason": "",
+      "status": "supported"
+    },
     "migrate_radio_songs": {
       "reason": "not probed: reaches the network or host state; review",
       "status": "supported"

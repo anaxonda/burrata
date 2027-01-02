@@ -4,19 +4,35 @@ use crate::{BoxFuture, CommandError, ErrorCode, ServiceCtx};
 use serde_json::Value;
 
 /// What the host does for this group.
-pub trait RestoredHost: Send + Sync {}
+pub trait RestoredHost: Send + Sync {
+    /// Move the queue an older app kept in its page into the library, once. `legacy` is null to
+    /// ask whether that is still needed.
+    fn migrate_native_playback<'a>(&'a self, legacy: Value)
+        -> BoxFuture<'a, Result<Value, String>>;
+}
 
-pub(super) const NAMES: &[&str] = &[];
+pub(super) const NAMES: &[&str] = &["migrate_native_playback"];
 
 pub(super) fn call<'a>(
-    _ctx: &'a ServiceCtx,
+    ctx: &'a ServiceCtx,
     name: &'a str,
-    _arguments: Value,
+    arguments: Value,
 ) -> BoxFuture<'a, Result<Value, CommandError>> {
     Box::pin(async move {
-        Err(CommandError::new(
-            ErrorCode::UnknownTool,
-            format!("Unknown tool: {name}"),
-        ))
+        let host = ctx.restored.clone().ok_or_else(|| {
+            CommandError::new(ErrorCode::Unsupported, "This player has no window to serve")
+        })?;
+        match name {
+            "migrate_native_playback" => {
+                let legacy = arguments.get("legacy").cloned().unwrap_or(Value::Null);
+                host.migrate_native_playback(legacy)
+                    .await
+                    .map_err(CommandError::failed)
+            }
+            _ => Err(CommandError::new(
+                ErrorCode::UnknownTool,
+                format!("Unknown tool: {name}"),
+            )),
+        }
     })
 }
