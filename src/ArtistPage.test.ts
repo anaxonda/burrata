@@ -132,6 +132,26 @@ describe("ArtistPage", () => {
     } finally { read.mockImplementation(original); }
   });
 
+  it.each([
+    ["Person", null, ""], ["Group", null, ""], ["Orchestra", null, "Orchestra"], ["Person", "CL", "Person · Chile"],
+  ])("shows no facts line for a bare %s with country %s", async (artistType, country, line) => {
+    const ref = { ...artist(`facts-${artistType}-${country}`, "Fixture Artist"), artistType, country };
+    const target = render({ initialArtistRef: ref.artist, getArtistProfile: async () => profile(ref) });
+    await settle();
+    expect(target.querySelector(".artist-summary")?.textContent ?? "").toBe(line);
+  });
+
+  it("starts a phone’s facts line with the country, without the type or birthplace", async () => {
+    vi.spyOn(await import("./lib/phone.svelte"), "isPhone").mockReturnValue(true);
+    const ref = { ...artist("facts-phone", "Fixture Artist"), artistType: "Person", country: "CL", beginDate: "1903-02-06", endDate: "1991-06-09", disambiguation: "pianist" };
+    const beginArea = { mbid: "00000000-0000-4000-8000-000000000001", name: "Chillán", type: "City" };
+    const target = render({ initialArtistRef: ref.artist, getArtistProfile: async () => ({ ...profile(ref), beginArea }), onExploreArtistPlace: vi.fn() });
+    await settle();
+    expect(target.querySelector(".artist-summary")?.textContent).toBe("Chile · 1903–1991 · pianist");
+    expect(target.querySelector('.artist-summary [aria-label="Explore artists in Chile"]')).not.toBeNull();
+    vi.restoreAllMocks();
+  });
+
   it.each([false, true])("keeps the Save toggle in More on a small phone (saved %s)", async saved => {
     vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
     vi.spyOn(phoneLayout, "isSmallPhone").mockReturnValue(true);

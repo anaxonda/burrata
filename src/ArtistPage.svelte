@@ -763,11 +763,15 @@ import { compareTrackText } from "./lib/track-sort";
     const begin = artist.beginDate?.slice(0, 4);
     const years = begin ? `${begin}–${artist.endDate ? artist.endDate.slice(0, 4) : "present"}` : "";
     const plain = (text?: string | null): ArtistFact | null => text ? { text } : null;
-    const parts = [plain(artist.artistType),
+    const type = plain(artist.artistType), bare = /^(person|group)$/i.test(artist.artistType ?? "");
+    const birthplace = born && born.name !== country ? { before: `${born.label.toLowerCase()} `, name: born.name, entry: born.entry } : null;
+    const parts = [type,
       countryEntry ? { before: "", name: country, entry: countryEntry } : plain(country),
-      born && born.name !== country ? { before: `${born.label.toLowerCase()} `, name: born.name, entry: born.entry } : null,
-      plain(years), plain(artist.artist.provider === "discogs" ? "" : artist.disambiguation)].filter((part): part is ArtistFact => part !== null);
-    return parts.length ? parts : (profile?.genres ?? []).slice(0, 3).map(text => ({ text }));
+      birthplace, plain(years), plain(artist.artist.provider === "discogs" ? "" : artist.disambiguation)].filter((part): part is ArtistFact => part !== null);
+    if (!parts.length) return (profile?.genres ?? []).slice(0, 3).map(text => ({ text }));
+    // A phone's one line starts with what tells artists apart; "Person" or "Group" alone says nothing anywhere.
+    const said = phone ? parts.filter(part => part !== birthplace && !(bare && part === type)) : parts;
+    return said.length === 1 && said[0] === type && bare ? [] : said;
   });
 
   // "Concerts" is a tab only where Relisten lists this artist by MusicBrainz id: never by a name that looks alike.
