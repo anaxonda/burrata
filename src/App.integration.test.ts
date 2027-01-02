@@ -3627,7 +3627,7 @@ describe("saved recording navigation", () => {
     await settle();
     expect(document.querySelector('[aria-label="Play Example undated song"]')).not.toBeNull();
 
-    for (const label of ["Released from", "Released to"]) {
+    for (const label of ["Released from", "Released through"]) {
       const bound = document.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
       bound.value = "1985";
       bound.dispatchEvent(new Event("input", { bubbles: true }));
