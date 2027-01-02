@@ -319,6 +319,8 @@
   .pl { position: fixed; inset: 0; z-index: 75; pointer-events: none; color: #fff; box-sizing: border-box; padding: max(2.2vmin, var(--sai-top)) max(2.4vw, var(--sai-right)) max(2.2vmin, var(--sai-bottom)) max(2.4vw, var(--sai-left)); --accent: #f0abfc; text-shadow: 0 1px 10px rgba(0,0,0,.55); }
   .pl.standalone { pointer-events: auto; background: #0b0b10; }
   /* Light theme: Now Playing behind the layer is light, so text on it takes the theme ink; the dark pills keep white. */
+  /* Over Now Playing, votes and guest counts take the theme's party colour. */
+  :global(.app-shell) .pl:not(.standalone) { --accent: var(--party); }
   :global(.app-shell.light) .pl:not(.standalone) { color: var(--text); text-shadow: none; --accent: var(--party); }
   :global(.app-shell.light) .pl:not(.standalone) :is(.pl-stale, .pl-paused, .pl-join.chip, .pl-menu),
   :global(.app-shell.light) .pl:not(.standalone):is([data-layout="stacked"], [data-layout="phone"]) .pl-join { color: #fff; --accent: #f0abfc; }
