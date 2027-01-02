@@ -152,6 +152,9 @@ impl Companion {
             )
             .await
             .map_err(|error| error.message),
+            Some(kind) if kind.starts_with("monochrome.") => {
+                super::monochrome::answer(&app, kind, payload).await
+            }
             _ => Err("This window cannot do that".into()),
         };
         let reply = match answer {

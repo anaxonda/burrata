@@ -672,7 +672,7 @@ one small trait with the in-process implementation.
 | Playback caches invalidated on account change (acquisition, previews, native sources) | lib.rs:4518-4537, 4569-4589; managed_provider_session.rs:3229 | Inside the player after import/stop; window does nothing |
 | Confirm account, restore remote playlist connection | lib.rs:4657-4684 | `confirm_managed_provider_account` (existing, player) after the import |
 | YouTube handoff code and session from the extension | managed_provider_session.rs:541, 687; browser_bridge.rs:950-987 | Window keeps code and check; the accepted session goes to `import_provider_session` |
-| Monochrome check: proof and session held in memory, events | monochrome_check.rs:103-175; lib.rs:10450-10465 | Window only. The player has no Monochrome playback: silently the next source |
+| Monochrome check: proof and session held in memory, events | monochrome_check.rs:103-175; lib.rs:10450-10465 | The player plays Monochrome and asks the open window for the proof or session each time (D/window_monochrome.rs, player_window/monochrome.rs); with no window, silently the next source |
 | Companion: import preview and apply | browser_bridge.rs:654, 717 | Player commands (window tools over collection_imports) |
 | Companion: chart import | browser_bridge.rs:726 | Player command |
 | Companion: list target playlists | browser_bridge.rs:753 | `list_collections` |

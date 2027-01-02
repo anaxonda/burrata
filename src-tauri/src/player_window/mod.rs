@@ -8,6 +8,7 @@
 mod adapted;
 mod companion;
 mod forwarded;
+mod monochrome;
 mod native;
 mod player;
 pub(crate) use companion::accept_youtube_handoff;
@@ -335,6 +336,7 @@ pub(crate) fn run(context: tauri::Context) {
             let check =
                 Arc::new(burrata_providers::monochrome_verification::MonochromeVerification::new());
             check.set_persisted_profile(player.profile.join("monochrome-check"));
+            monochrome::start(app.handle(), check.clone());
             app.manage(check);
             let handle = app.handle().clone();
             app.listen_any("player-failure-choice", move |event| {

@@ -359,14 +359,22 @@ async fn stdin_eof(enabled: bool) {
 
 /// Run with the arguments after the program's name, until asked to stop.
 pub fn run(args: Vec<String>) -> ExitCode {
-    run_with_assets(args, None)
+    run_in_program(args, Program::default())
 }
 
-/// [`run`] for a program that has the web interface built in.
-pub fn run_with_assets(
-    args: Vec<String>,
-    web_assets: Option<std::sync::Arc<dyn crate::web::UiAssets>>,
-) -> ExitCode {
+/// What the desktop program has and the plain server program does not.
+#[derive(Default)]
+pub struct Program {
+    /// The web interface built into it.
+    pub web_assets: Option<std::sync::Arc<dyn crate::web::UiAssets>>,
+    /// See [`crate::DaemonConfig::monochrome_relay`].
+    pub monochrome_relay: Option<
+        std::sync::Arc<dyn burrata_providers::monochrome_playback::MonochromeResourceRegistrar>,
+    >,
+}
+
+/// [`run`] inside such a program.
+pub fn run_in_program(args: Vec<String>, program: Program) -> ExitCode {
     // glibc keeps one malloc arena (64-128 MB resident each) per busy thread; with dozens of
     // tokio, blocking and decoder threads that fragments into 1-2 GB of resident-but-free memory.
     // Capping the arenas keeps the heap compact.
@@ -374,14 +382,11 @@ pub fn run_with_assets(
     unsafe {
         libc::mallopt(libc::M_ARENA_MAX, 2);
     }
-    run_with_runtime(args, web_assets)
+    run_with_runtime(args, program)
 }
 
 #[tokio::main]
-async fn run_with_runtime(
-    args: Vec<String>,
-    web_assets: Option<std::sync::Arc<dyn crate::web::UiAssets>>,
-) -> ExitCode {
+async fn run_with_runtime(args: Vec<String>, program: Program) -> ExitCode {
     let (config, shutdown_on_stdin_eof, quit_when_idle) = match parse(args.into_iter()) {
         Ok(Parsed::Run {
             config,
@@ -455,7 +460,8 @@ async fn run_with_runtime(
         }
     };
     let mut config = config;
-    config.web_assets = web_assets;
+    config.web_assets = program.web_assets;
+    config.monochrome_relay = program.monochrome_relay;
     burrata_providers::tools::bind_tools_to_daemon();
     burrata_core::rt::set_handle(tokio::runtime::Handle::current());
     let daemon = match start(config).await {

@@ -10011,7 +10011,11 @@ pub fn player_main(arguments: Vec<String>) -> i32 {
         if let Some(resources) = std::env::var_os(player_window::RESOURCES_VARIABLE) {
             tools::initialize(provider_env(PathBuf::from(resources)));
         }
-        let code = burrata_daemon::cli::run_with_assets(arguments, built_in_web_ui());
+        let program = burrata_daemon::cli::Program {
+            web_assets: built_in_web_ui(),
+            monochrome_relay: Some(monochrome_relay::for_player()),
+        };
+        let code = burrata_daemon::cli::run_in_program(arguments, program);
         i32::from(code != std::process::ExitCode::SUCCESS)
     }
     #[cfg(target_os = "android")]

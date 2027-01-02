@@ -54,6 +54,7 @@ pub mod visibility;
 pub mod web;
 pub mod window_access;
 mod window_host;
+mod window_monochrome;
 
 use burrata_core::event_sink::EventSink;
 use burrata_engine::profile_lock::{self, ProfileLock};
@@ -142,6 +143,9 @@ pub struct DaemonConfig {
     pub window_access: bool,
     /// The web interface built into the program, for a player's "Share on network".
     pub web_assets: Option<Arc<dyn web::UiAssets>>,
+    /// Serves Monochrome's encrypted audio to the decoder, for a player behind a window.
+    pub monochrome_relay:
+        Option<Arc<dyn burrata_providers::monochrome_playback::MonochromeResourceRegistrar>>,
     /// `--server-library`: take a database that cannot tell whose it is as this server's.
     pub server_library_claimed: bool,
     /// Connected Subsonic/Jellyfin sessions, when the host owns them (the desktop app does).
@@ -223,6 +227,7 @@ impl DaemonConfig {
             share_toggle: false,
             window_access: false,
             web_assets: None,
+            monochrome_relay: None,
             server_library_claimed: false,
             server_library: None,
             speakers: true,
@@ -1248,6 +1253,17 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
         )),
         None => signed_in,
     };
+    // The person's check is done in the window, which lends what it earned.
+    if let (Some(window), Some(relay)) = (&window, &config.monochrome_relay) {
+        let auth = Arc::new(window_monochrome::WindowAuth::new(window.clone()));
+        if let Ok(service) = burrata_providers::monochrome_playback::MonochromePlaybackService::new(
+            "https://monochrome.st",
+            auth,
+            relay.clone(),
+        ) {
+            acquisition.set_app_service(Some(Arc::new(service)));
+        }
+    }
     let remote_playlists = Some(Arc::new(
         burrata_providers::remote_playlists::RemotePlaylistService::new(store.clone(), transport),
     ));
