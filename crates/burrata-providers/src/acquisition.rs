@@ -9642,6 +9642,10 @@ impl AcquisitionManager {
     /// `interrupted`, the same resumable state a crash leaves, and remote
     /// transfers are not cancelled. New jobs are refused afterwards. There is
     /// no timeout: a worker is never left running detached.
+    /// Downloads a worker of this process is carrying out now.
+    pub fn active_transfers(&self) -> usize {
+        self.inner.active.lock().map_or(0, |active| active.len())
+    }
     pub async fn shutdown(&self) {
         self.inner.shutting_down.store(true, Ordering::SeqCst);
         self.inner.stop_watches.send_replace(true);

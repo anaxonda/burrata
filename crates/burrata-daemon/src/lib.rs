@@ -483,14 +483,16 @@ impl RunningDaemon {
                 .device_sync
                 .as_ref()
                 .is_some_and(|sync| sync.exchanging()),
-            guests: guest_activity::listening(),
+            transfers: guest_activity::open_streams() > 0
+                || ctx.acquisition.active_transfers() > 0
+                || ctx.downloads.working(),
             writing: self.service.writers.receiver_count() > 0,
             analyses: ctx.analysis.pending_count() > 0
                 || ctx.analysis_jobs.as_ref().is_some_and(|jobs| jobs.active()),
         };
         playing
             || quit::requested_within(quiet)
-            || burrata_service::app_status::work_running(&ctx.store, &work())
+            || burrata_service::app_status::work_running(&work())
     }
 
     /// Resolve when the server task ends on its own (it only does so after
