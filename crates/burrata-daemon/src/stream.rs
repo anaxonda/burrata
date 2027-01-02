@@ -2676,7 +2676,16 @@ async fn plan_uncached(
     }
 
     let (origin, direct) = if source.is_http() {
-        let direct = classify_hint(hint.and_then(|h| h.mime_type.as_deref()), codec.as_deref());
+        // A concert tape comes without a content type; its codec names the file, which is
+        // then passed on as it is and not converted.
+        let tape = match codec.as_deref() {
+            Some("flac") => Some("audio/flac"),
+            Some("mp3") => Some("audio/mpeg"),
+            _ => None,
+        }
+        .filter(|_| track.provider == "relisten");
+        let mime = hint.and_then(|h| h.mime_type.as_deref()).or(tape);
+        let direct = classify_hint(mime, codec.as_deref());
         let remote = if resolved.origin
             == burrata_providers::resolved_source::ResolvedSourceOrigin::MediaServer
         {

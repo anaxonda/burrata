@@ -112,6 +112,13 @@ async fn archive(audio: Vec<u8>) -> Arc<Mutex<Vec<String>>> {
                     let _ = tls.write_all(body).await;
                 }
                 let _ = tls.shutdown().await;
+                // Closing with the client's bytes unread resets the connection, and the
+                // client then loses what it had not yet read of the answer.
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    tokio::io::copy(tls.get_mut().0, &mut tokio::io::sink()),
+                )
+                .await;
             });
         }
     });
@@ -221,9 +228,15 @@ async fn a_guest_with_permission_saves_a_concert_song_and_a_zip_of_it() {
         .await
         .unwrap();
     let status = answer.status().as_u16();
+    let sent = format!("{:?}", answer.headers());
     let body = answer.bytes().await.unwrap();
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
-    assert!(body.starts_with(b"fLaC"), "not the tape's own format");
+    assert!(
+        body.starts_with(b"fLaC"),
+        "not the tape's own format: {} bytes, begins {:?}; {sent}",
+        body.len(),
+        String::from_utf8_lossy(&body[..body.len().min(32)])
+    );
     assert!(served.lock().unwrap().iter().all(|path| path == "/11.flac"));
     assert!(!served.lock().unwrap().is_empty());
 

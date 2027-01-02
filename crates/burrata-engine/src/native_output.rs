@@ -9459,6 +9459,11 @@ esac
             };
             let (tx, rx) = std_mpsc::sync_channel::<Vec<f32>>(64);
             let (done, finished) = std_mpsc::channel();
+            // As playback does: a session with no live flag counts as cancelled, and its
+            // download is then stopped while the song is still arriving.
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let session = Arc::new(DecoderSession::default());
+            session.bind(&cancelled);
             thread::spawn(move || {
                 let result = decode_with_session_and_diagnostics(
                     source,
@@ -9472,8 +9477,8 @@ esac
                     Arc::new(AtomicU32::new(0)),
                     Arc::new(AtomicU64::new(f64::NAN.to_bits())),
                     None,
-                    Arc::new(AtomicBool::new(false)),
-                    Arc::new(DecoderSession::default()),
+                    cancelled,
+                    session,
                 );
                 let _ = done.send(result);
             });

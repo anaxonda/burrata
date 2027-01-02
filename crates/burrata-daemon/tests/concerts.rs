@@ -850,12 +850,18 @@ async fn guests_download_a_concert_song_only_with_permission() {
         alone.asked.lock().unwrap()
     );
     let with = shared.guest(true).await;
-    for (caller, token) in [("guest with permission", &with), ("owner", &shared.owner)] {
+    // A guest is a browser session, which sends a cookie; the owner's device sends its token.
+    for (caller, guest) in [("guest with permission", true), ("owner", false)] {
+        let sent = |request: reqwest::RequestBuilder| {
+            if guest {
+                request
+            } else {
+                request.bearer_auth(&shared.owner)
+            }
+        };
+        let cookie = if guest { with.as_str() } else { "" };
         // As in the app, the concert is opened before one of its songs is downloaded.
-        let shown: Value = shared
-            .http
-            .post(format!("{}/v1/call", shared.base))
-            .bearer_auth(token)
+        let shown: Value = sent(shared.post(cookie, "/v1/call"))
             .json(&json!({"name": "get_live_show", "arguments": show_arguments(false)}))
             .send()
             .await
@@ -864,8 +870,7 @@ async fn guests_download_a_concert_song_only_with_permission() {
             .await
             .unwrap();
         assert_eq!(shown["isError"], false, "{caller}: {shown}");
-        let body = shared
-            .get(token, &path)
+        let body = sent(shared.get(cookie, &path))
             .send()
             .await
             .unwrap()
