@@ -613,6 +613,7 @@ const PORTABLE_APPLICATION_FIELDS: &[&str] = &[
     "downloadLayout",
     "playlistMirroringEnabled",
     "compactPlaybackBar",
+    "keepPlayingWhenClosed",
     "showProviderCounts",
     "searchSuggestionsEnabled",
     "showLibraryCatalogFilter",
@@ -6385,6 +6386,7 @@ fn safe_setting_value(key: &str, value: &Value) -> bool {
         ),
         "playlistMirroringEnabled" => value.is_boolean(),
         "compactPlaybackBar" => value.is_boolean(),
+        "keepPlayingWhenClosed" => value.is_boolean(),
         "matchingLevel" => matches!(
             value.as_str(),
             Some("exact" | "balanced" | "strict" | "flexible")

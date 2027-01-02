@@ -30,6 +30,8 @@ export interface ExtraFilter { id: string; label: string; section: "show" | "sou
 export interface ListFilterSpec {
   /** Persistence key: one per list. */
   id: string;
+  /** This list's choices last only while it is open: nothing is saved. */
+  unsaved?: boolean;
   sorts?: SortOption[];
   defaultSort?: SortId;
   defaultDir?: SortDir;
@@ -284,6 +286,7 @@ export function loadState(spec: ListFilterSpec): ListFilterState {
 }
 
 export function saveState(spec: ListFilterSpec, state: ListFilterState) {
+  if (spec.unsaved) return;
   const transient = new Set((spec.extras ?? []).filter(extra => extra.transient).map(extra => extra.id));
   const stored = transient.size ? { ...state, extras: Object.fromEntries(Object.entries(state.extras).filter(([id]) => !transient.has(id))) } : state;
   try { storage()?.setItem(KEY(spec.id), JSON.stringify(stored)); } catch { /* Session only. */ }

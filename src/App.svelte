@@ -12,6 +12,7 @@
   import { discoveryTypeItems, isDiscoveryDestination, MUSIC_DISCOVERY_TYPES, type DiscoveryDestination } from "./lib/search-results";
   import type { DiscoveryTarget } from "./lib/discovery-shortcuts";
   import { liveArtistDraft, liveConcertSnapshotRows, MAX_LIVE_QUERY_LENGTH, stripLiveConcertResults, withoutConcertYoutube, type LiveConcertsEntry, type LiveConcertsState } from "./lib/live-concerts";
+  import type { AlbumRows } from "./PopularAlbums.svelte";
   import { artistPlacesSnapshotRows, stripArtistPlaces, type ArtistPlace, type ArtistPlacesEntry, type ArtistPlacesState } from "./lib/artist-places";
   import type { RegionalChartEntry } from "./lib/regional-song-chart-types";
   import { stripWorksResults, workDiscoverySnapshotRows, worksDraft, type WorksDiscoveryState } from "./lib/works-discovery";
@@ -867,6 +868,9 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
     removeItem: (key: string) => localStorage.removeItem(key),
   };
   import { call, desktop, playable, listen, capabilities, supports, transport } from "./lib/api";
+  import { watchWindowIdle } from "./lib/window-idle.svelte";
+  import { takeReopenState, watchClosedWindow } from "./lib/closed-window";
+  import { stepMotion } from "./lib/step-motion";
   import { confirmDialog } from "./lib/confirm.svelte";
   /** True only inside the Tauri app (the startup handshake, backup hydration and native playback adoption are desktop-only). */
   const tauriApp = () => capabilities().tauri;
@@ -1008,12 +1012,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let artistPlaces = $state.raw<ArtistPlacesView>();
   let artistPlacesInstance: { captureNavigation: () => ArtistPlacesState } | undefined;
   const regionalChartTool = "get_regional_song_chart";
-  let guestChartOffer = $state.raw<{ scope: string; connection: ReturnType<typeof transport>; allowed: boolean }>();
-  const regionalChartAllowed = $derived(artistPlacesAllowed && supports(regionalChartTool) && (
+  const popularAlbumsTool = "get_period_popularity";
+  let guestChartOffer = $state.raw<{ scope: string; connection: ReturnType<typeof transport>; tools: readonly string[] }>();
+  // A guest's server says what it offers; the owner's connection already knows.
+  const placeToolOffered = (tool: string) => artistPlacesAllowed && supports(tool) && (
     webDevice.active?.guest
-      ? Boolean(guestChartOffer && guestChartOffer.scope === artistPlacesScope && guestChartOffer.connection === transport() && guestChartOffer.allowed)
-      : !capabilities().web || capabilities().embedded || transport().advertises?.(regionalChartTool) === true
-  ));
+      ? Boolean(guestChartOffer && guestChartOffer.scope === artistPlacesScope && guestChartOffer.connection === transport() && guestChartOffer.tools.includes(tool))
+      : !capabilities().web || capabilities().embedded || transport().advertises?.(tool) === true
+  );
+  const regionalChartAllowed = $derived(placeToolOffered(regionalChartTool));
+  const popularAlbumsAllowed = $derived(placeToolOffered(popularAlbumsTool));
+  let placesMode = $state<"artists" | "charts" | "popular">("artists");
   let previousArtistPlacesScope: string | undefined;
   function currentArtistPlaces(active?: ArtistPlacesView) {
     return Boolean(active && artistPlacesAllowed && active.scope === artistPlacesScope
@@ -1030,15 +1039,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   });
   $effect(() => {
     const active = artistPlaces;
-    if (view !== "places" || !active || !currentArtistPlaces(active) || !webDevice.active?.guest || !supports(regionalChartTool)) return;
+    if (view !== "places" || !active || !currentArtistPlaces(active) || !webDevice.active?.guest || !supports(regionalChartTool) && !supports(popularAlbumsTool)) return;
     if (guestChartOffer && guestChartOffer.scope === active.scope && guestChartOffer.connection === active.connection) return;
     untrack(() => {
-      const offer = { scope: active.scope, connection: active.connection, allowed: false };
+      const offer = { scope: active.scope, connection: active.connection, tools: [] as string[] };
       guestChartOffer = offer;
       // Owner connections already learn their advertised tools at startup.
       void active.connection.call<{ tools?: { name: string }[] }>("get_capabilities", {}).then(result => {
         if (guestChartOffer === offer && currentArtistPlaces(active)) {
-          guestChartOffer = { ...offer, allowed: result?.tools?.some(tool => tool.name === regionalChartTool) === true };
+          guestChartOffer = { ...offer, tools: result?.tools?.map(tool => tool.name) ?? [] };
         }
       }).catch(() => { /* Keep the chart hidden when the offer is unavailable. */ });
     });
@@ -2873,6 +2882,36 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
     return getReleaseTracks(release, artist ?? undefined);
   }
+  // Album rows outside an album or artist page (By place, Popular albums): the same paths as every other album.
+  let albumRowPlay = 0;
+  async function withAlbumTracks(release: ArtistReleaseRef, use: (tracks: Track[], current: () => boolean) => unknown) {
+    const authorized = albumOpeningScope();
+    try {
+      const tracks = await loadSearchAlbumTracks(release);
+      if (!authorized()) return;
+      if (!tracks.length) throw new Error("No tracks were found for this album.");
+      await use(tracks, authorized);
+    } catch (failure) {
+      setNotice(`Could not load ${release.title}. ${failure instanceof Error ? failure.message : String(failure)}`);
+    }
+  }
+  const popularAlbumRows: AlbumRows = {
+    open: release => void openSearchAlbum(release),
+    // Only the latest Play starts: an earlier album that answers late stays quiet.
+    play: release => { const request = ++albumRowPlay; return withAlbumTracks(release, tracks => request === albumRowPlay ? playReleaseAlbum(tracks, null) : undefined); },
+    openArtist: release => { const credit = release.credits[0]; if (credit?.artist) void discoverArtistRef(credit.artist, "overview", [], credit.name); },
+    actions: release => ({
+      play: { run: () => void popularAlbumRows.play(release) },
+      next: { ariaLabel: `Play album ${release.title} next`, run: () => void withAlbumTracks(release, tracks => queueArtistTracks(tracks, "next")) },
+      queue: { ariaLabel: `Queue album ${release.title}`, run: () => void withAlbumTracks(release, tracks => queueArtistTracks(tracks, "append")) },
+      playlist: webDevice.canAddToPlaylist ? { ariaLabel: `Add album ${release.title} to playlist`, run: () => void withAlbumTracks(release, tracks => addAlbumToPlaylist(tracks, release.title)) } : undefined,
+      save: webDevice.hostTool("save_library_album") ? { ariaLabel: `Save ${release.title} to Library`, run: () => void withAlbumTracks(release, async tracks => { await saveReleaseToLibrary(tracks, release); setNotice(`Saved ${release.title} to Library.`); }) } : undefined,
+      download: webDevice.canDownloadAlbum ? { ariaLabel: `Download album ${release.title}`, run: () => void downloadSearchAlbum(release) } : undefined,
+      soulseek: soulseekAlbumSearchAvailable ? { ariaLabel: `Search album ${release.title} on Soulseek`, run: () => void openSoulseekAlbumSearch(release) } : undefined,
+      searchYouTube: hostTools ? () => void openRegularYouTubeSearch(youtubeSearchText(release.title, release.credits.map(credit => credit.name).join(" "))) : undefined,
+      source: () => { window.open(release.sourceUrl, "_blank", "noopener,noreferrer"); },
+    }),
+  };
   let searchAlbumDownloadPending = false;
   async function downloadSearchAlbum(release: ArtistReleaseRef) {
     if (searchAlbumDownloadPending) return;
@@ -3591,8 +3630,40 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   onMount(()=>{
     void refreshPlayingTrackDetection();
+    return cancelPlayingTrackDetection;
+  });
+  onMount(()=>capabilities().tauri ? watchWindowIdle() : undefined);
+  // "Keep playing when the window is closed" exists in the desktop app only.
+  const keepPlayingOffered=capabilities().tauri && !inAndroidApp();
+  type ReopenState={route:Route;queue:boolean;nowPlaying:boolean};
+  onMount(()=>keepPlayingOffered ? watchClosedWindow({
+    listen:(event,handler)=>listen(event,handler),
+    report:report=>call("closed_window_report",{report}),
+    pagePlaying:()=>Boolean(playingTrack)&&!paused&&nativeSnapshot?.engine!=="native",
+    use:()=>({
+      nativePlayback:!playingTrack||nativeSnapshot?.engine==="native",
+      recordingLoaded:Boolean(playingTrack),
+      autoplayRadio:autoQueueRadio,
+      radioStation:Boolean(playingRadioStation||currentRadioSong),
+      trackDetection:Boolean(playingTrackDetectionView?.enabled)||keepTrackDetectionForQueue,
+      otherTabs:inactiveWorkspaceTabs.size>0,
+      dialogOpen:Boolean(document.querySelector('dialog[open], [aria-modal="true"]')),
+      unsavedText:[...document.querySelectorAll("textarea")].some(field=>field.value.trim()!==""),
+      pageWork:busy>0||radioRecognizing||queuedPlaybackOutbox.pendingCount()>0,
+    }),
+    remember:():ReopenState=>({route:captureRoute(),queue:showQueue,nowPlaying:showFullNowPlaying}),
+    checkpoint:()=>({frontendPreferences:captureBackupFrontendPreferences(),webviewPlayback:captureBackupPlayback()}),
+  }) : undefined);
+  onMount(()=>{
+    const kept=keepPlayingOffered ? takeReopenState<ReopenState>() : null;
+    if(kept) afterStartup(()=>{void restoreRoute(kept.route).then(()=>{showQueue=kept.queue;showFullNowPlaying=kept.nowPlaying;});});
+  });
+  // The second-by-second look is only for a loaded recording.
+  const trackDetectionHasOwner=$derived(Boolean(currentPlayingTrackDetectionOwner()));
+  $effect(()=>{
+    if(!trackDetectionHasOwner)return;
     const timer=window.setInterval(()=>{void refreshPlayingTrackDetection();},1000);
-    return ()=>{window.clearInterval(timer);cancelPlayingTrackDetection();};
+    return ()=>window.clearInterval(timer);
   });
   $effect(()=>{
     const currentKey=playingTrackDetectionOwnerKey(currentPlayingTrackDetectionOwner());
@@ -9385,10 +9456,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (granted && (!granted.includes("musicbrainz") || !granted.includes(artist.provider))) return;
     let current = true;
     let retry: ReturnType<typeof setTimeout> | undefined;
-    const lookup = (retryOnEmpty: boolean) => call<ArtistRef[]>("catalog_artist_crosswalk", { artist, name: name || untrack(() => activeArtistName.trim()) }).then(links => {
+    const again = () => { retry = setTimeout(() => void lookup(false), 6000); };
+    const lookup = (first: boolean): Promise<void> => call<ArtistRef[]>("catalog_artist_crosswalk", { artist, name: name || untrack(() => activeArtistName.trim()) }).then(links => {
       if (!current || grantKey !== guestArtistGrantKey) return;
-      // A transient provider error also yields an empty answer; ask once more shortly (proven misses are cached).
-      if ((!Array.isArray(links) || !links.length) && retryOnEmpty && artist.provider !== "musicbrainz") { retry = setTimeout(() => void lookup(false), 6000); return; }
+      // A provider error also yields an empty answer, so ask once more shortly. A proven "no links" is answered from
+      // the cache then, without another provider request.
+      if ((!Array.isArray(links) || !links.length) && first) { again(); return; }
       if (!Array.isArray(links) || !links.length) return;
       const merged = new Map(linkedArtistRefs.map(ref => [`${ref.provider}:${ref.id}`, ref]));
       for (const ref of links) merged.set(`${ref.provider}:${ref.id}`, ref);
@@ -9402,7 +9475,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         return;
       }
       linkedArtistRefs = visible;
-    }).catch(() => {});
+    }).catch(() => { if (current && first) again(); });
     void lookup(true);
     return () => { current = false; if (retry) clearTimeout(retry); };
   });
@@ -11228,7 +11301,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   );
   const pageHeading = $derived(
     view === "directory-browser" ? "Folders"
-      : view === "places" ? "Artists by place"
+      : view === "places" ? placesMode === "popular" ? "Popular albums" : "Artists by place"
       : view === "search" && searchRelease ? "Album"
       : view === "library" && libraryBrowser.entity?.kind === "album" ? "Album"
       : view === "artist" && (spotifyAlbumId || openSpotifyAlbumTitle !== null) ? "Album"
@@ -12034,7 +12107,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (view !== "places" || !currentArtistPlaces(active) || active.key !== artistPlaces?.key
       || (command === "library_artists_by_area" && !artistPlacesLibraryAllowed)
       || (command === "get_artist_popularity" && !artistPlacesPopularityAllowed)
-      || (command === regionalChartTool && !regionalChartAllowed)) {
+      || (command === regionalChartTool && !regionalChartAllowed)
+      || (command === popularAlbumsTool && !popularAlbumsAllowed)) {
       return Promise.reject(new Error("Artists by place access changed"));
     }
     return active.connection.call<T>(command, args);
@@ -13003,7 +13077,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           .catch(() => {});
       }
     });
-    const automationTimer = setInterval(() => { void queuedPlaybackOutbox.flush();  }, 1000);
     const recheckDownloads = () => { if (!disposed) void recheckVisibleDownloads(); };
     const downloadsAvailabilityTimer = setInterval(recheckDownloads, 30_000);
     window.addEventListener("focus", recheckDownloads);
@@ -13447,7 +13520,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
               if(searchRelease?.release.provider!==releaseRef.provider||searchRelease.release.id!==releaseRef.id||searchReleaseBusy||!searchReleaseTracks.length)throw new Error("Catalog release did not finish loading");
             } else if (target.kind === "spotify_artist") {
               if (!/^[A-Za-z0-9]{22}$/.test(target.spotifyArtistId)) throw new Error("invalid target");
-              await discoverArtistRef({ provider: "spotify", id: target.spotifyArtistId }, "overview", [], "", true, null, true);
+              await discoverArtistRef({ provider: "spotify", id: target.spotifyArtistId }, "overview", [], "", false, null, true);
             } else if (target.kind === "spotify_profile") {
               const profileUrl = normalizeSpotifyUserProfileUrl(`https://open.spotify.com/user/${encodeURIComponent(target.spotifyProfileId)}`);
               if (!profileUrl) throw new Error("invalid target");
@@ -13806,7 +13879,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       stopBatchMatching();
       unlisten?.();
       unlistenWarning?.();
-      extraListeners.forEach((fn) => fn()); clearInterval(browserTimer); clearInterval(syncTimer); clearInterval(automationTimer);
+      extraListeners.forEach((fn) => fn()); clearInterval(browserTimer); clearInterval(syncTimer); queuedPlaybackOutbox.stop();
       clearTimeout(autoTimer);
       nextPreviewRequest();
       };
@@ -14917,7 +14990,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           if (view !== "library") await navigate("library", false);
           break;
         }
-        case "artist": await discoverArtistRef({ provider: target.provider, id: target.id } as ArtistRef, "overview", [], "", target.provider === "spotify"); break;
+        case "artist": await discoverArtistRef({ provider: target.provider, id: target.id } as ArtistRef); break;
         case "spotifyAlbum": await openSpotifyAlbum(target.id, ""); break;
         case "playlist":
           if (target.id === DOWNLOADS_PLAYLIST_ID || collections.some(item => item.id === target.id)) await openPlaylist(target.id);
@@ -15287,7 +15360,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       <div class="header-actions">
                 {#if phoneHomeShown}<button aria-label="Library settings" onclick={() => void phoneSettings()}><SettingsIcon size={22} /></button>{/if}
         {@render collectionTopPlay()}
-        {#if busy}<span class="busy">Working…</span>{/if}
+        {#if busy}<span class="busy" use:stepMotion={{ moving: true }}>Working…</span>{/if}
         {#if view === "library" && !phone && (hostTools || guestCanStartParty)}
           <details use:dismissDetails class="library-tools header-library-tools"><summary class="dropdown-trigger" aria-label="Page options" title="Page options">Page options</summary><div class="dropdown-menu" use:closeOnChoice>{#if webFullscreen.kind !== "none"}<button class="dropdown-option" onclick={runWebFullscreen}>{documentFullscreen ? "Exit full screen" : "Full screen"}</button>{/if}{#if hostTools}<button class="dropdown-option" onclick={openPlaylistImport}>Import charts or playlists</button><button class="dropdown-option" onclick={() => showEnrichmentReview = true}>Review suggestions</button><button class="dropdown-option" onclick={() => showLibraryCleanup = true}>Review unsorted entries</button>{/if}{@render startPartyEntry("dropdown-option")}
             {#if hostTools}
@@ -15754,6 +15827,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <SettingChoice id="output-buffer" label="Output buffer" value={settings.outputBuffer ?? "automatic"} options={[{value:"automatic",label:"Automatic"},{value:"low",label:"Low"},{value:"large",label:"Large"}]} onchange={(value) => { settings.outputBuffer = value as "automatic" | "low" | "large"; void saveSettingsFields(["outputBuffer"], "Output buffer saved."); }} />
           </SettingRow>
           {#if !refreshingLoudness}<LoudnessSettings settings={loudnessSettings} onSettingsSaved={refreshNormalizationSettings} playbackStatus={(nativeSnapshot as (NativePlaybackSnapshot & {loudnessNormalization?: LoudnessPlaybackStatus}) | null)?.loudnessNormalization ?? null} analysisJob={loudnessAnalysisJob} pendingAnalysisCount={pendingLoudnessAssetIds.length} analysisMessage={loudnessAnalysisMessage} onCancelAnalysis={cancelLoudnessAnalysis} onRetryAnalysis={retryQueuedLoudnessAnalysis} />{/if}
+          {#if capabilities().tauri && !inAndroidApp()}<SettingRow label="Keep playing when the window is closed" hint="Frees memory. Open Burrata again to get the window back."><input id="keep-playing-closed-setting" class="setting-switch" role="switch" type="checkbox" aria-label="Keep playing when the window is closed" checked={settings.keepPlayingWhenClosed === true} onchange={(event) => { settings.keepPlayingWhenClosed = event.currentTarget.checked; void saveSettingsFields(["keepPlayingWhenClosed"], "Playback preference saved."); }} /></SettingRow>{/if}
           <SettingRow label="Play on arrow-key selection" hint="Starts the selected song after a short pause."><input id="auto-preview-setting" class="setting-switch" role="switch" type="checkbox" bind:checked={settings.autoPreview} onchange={()=>void saveSettingsFields(["autoPreview"],"Playback preference saved.")} /></SettingRow>
         </SettingsDisclosure>
         <SettingsDisclosure headingId="radio-settings-title" title="Radio">
@@ -16017,7 +16091,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             phoneNav: phone && active.entry.source !== "library" && discoveryDestinations.includes("places") ? { back: mobileListBack, party: partyButton, types: adjacentDiscoveryTypes, type: "places", onType: chooseAdjacentType } : undefined,
             entry: active.entry, initialState: active.state, allowLibrary: artistPlacesLibraryAllowed,
             allowPopularity: artistPlacesPopularityAllowed, allowChart: regionalChartAllowed === true,
-            onOpenArtist: (item: ArtistPlace) => void discoverArtistRef(item.artist, "overview", [], item.name, true),
+            albumRows: popularAlbumsAllowed ? popularAlbumRows : undefined,
+            onModeChange: (mode: "artists" | "charts" | "popular") => placesMode = mode,
+            onOpenArtist: (item: ArtistPlace) => void discoverArtistRef(item.artist, "overview", [], item.name),
             onOpenChartSong: (song: RegionalChartEntry) => void openChartSong(song),
           }} />
       {/key}
@@ -16030,7 +16106,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             if (worksDiscovery?.key === active.key) worksViewInstance = (instance ?? undefined) as typeof worksViewInstance;
           }}
           componentProps={{ call, phoneNav: phone && discoveryDestinations.includes("works") ? { back: mobileListBack, party: partyButton, types: adjacentDiscoveryTypes, type: "works", onType: chooseAdjacentType } : undefined, initialDraft: active.draft, initialState: active.state, allowLibrary: worksLibraryAllowed,
-            onPlayTrack: playArtistTrack, onOpenArtist: (artist: ArtistRef, name: string) => void discoverArtistRef(artist, "overview", [], name, true),
+            onPlayTrack: playArtistTrack, onOpenArtist: (artist: ArtistRef, name: string) => void discoverArtistRef(artist, "overview", [], name),
             allowPublic: worksPublicAllowed, searchComposers: searchWorksComposers, onNavigate: rememberRoute,
             onBack: backFromWorks, onOpenLibrary: openLibraryWorks }} />
       {/key}

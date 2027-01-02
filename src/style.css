@@ -385,6 +385,10 @@ h3 {
   color: var(--accent);
   animation: pulse 1s infinite;
 }
+html.stepped-motion .busy {
+  animation-play-state: paused;
+  animation-delay: calc(0ms - var(--motion-at, 0s));
+}
 @keyframes pulse {
   50% {
     opacity: 0.4;
@@ -693,6 +697,8 @@ h3 {
 .album-detail.owns-scroll, .artist-page, .search-panel, .player-panel-host, .queue-panel, .playing-info, .phone-sheet, dialog { --list-bar-bg: var(--panel, var(--surface)); }
 .sticky-toolbar { padding-block: .4rem; margin-inline: 0; padding-inline: 0; }
 :is(.sticky-bar, .sticky-toolbar) > :is(.list-header, .list-header.docked) { position: static; }
+/* Wide layouts: a clear edge, so what scrolls under the bar reads as under it and not as half drawn. */
+.app-shell:not(.phone) .sticky-bar { box-shadow: 0 1px 0 var(--line); }
 table {
   width: 100%;
   border-collapse: collapse;
@@ -3203,6 +3209,8 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 .app-shell[data-print-palette="lemon"] .provider-logo.logo-discogs {
   box-sizing: border-box; padding: calc(var(--provider-logo-size) * .14); border-radius: 50%; background: #111111;
 }
+/* In Rave every logo sits on the disc: a thinner rim keeps it readable at this size. */
+.app-shell[data-theme="rave"] .provider-logo { padding: calc(var(--provider-logo-size) * .06); overflow: visible; }
 .app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) .notice.error {
   border-color: var(--line);
   border-inline-start: 4px solid var(--danger);

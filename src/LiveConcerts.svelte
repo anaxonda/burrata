@@ -435,7 +435,7 @@
   {@render yearFilter()}
 {/snippet}
 
-<section class="concert-view" bind:this={element} aria-labelledby="live-concerts-heading">
+<section class="concert-view" class:wide={navigation.current.page.kind !== "show"} bind:this={element} aria-labelledby="live-concerts-heading">
   {#if allowed}
     {#if phoneNav}
       <PhoneSearchHeader {...phoneNav} field={phoneField} pages={concertPages} bind:filtersOpen onReset={resettable ? resetFilters : undefined}
@@ -474,7 +474,7 @@
       <div class="search-row">
       <form class="search-form" onsubmit={(event) => { event.preventDefault(); searchArtists(current); }}>
         <input type="search" aria-label="Artist name" placeholder="Artist name" maxlength={MAX_LIVE_QUERY_LENGTH} value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} />
-        <button type="submit" class="primary" disabled={!current.query.trim() || !liveQueryFits(current.query) || Boolean(loading)}>Find artists</button>
+        <button type="submit" class="primary" disabled={!current.query.trim() || !liveQueryFits(current.query) || Boolean(loading)}>Search</button>
       </form>
       {@render filterButton()}{@render sourceInfo()}
       </div>
@@ -520,7 +520,7 @@
       <div class="search-row">
       <form class="search-form" onsubmit={(event) => { event.preventDefault(); searchVenues(current); }}>
         <input type="search" aria-label="Venue or location" placeholder="Venue or location" maxlength={MAX_LIVE_QUERY_LENGTH} value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} />
-        <button type="submit" class="primary" disabled={!liveQueryFits(current.query) || Boolean(loading)}>Find venues</button>
+        <button type="submit" class="primary" disabled={!liveQueryFits(current.query) || Boolean(loading)}>Search</button>
       </form>
       {@render filterButton()}
       </div>
@@ -558,7 +558,7 @@
       <div class="search-row">
       <form class="search-form" onsubmit={(event) => { event.preventDefault(); searchSongs(current); }}>
         <input type="search" aria-label="Song title" placeholder="Song title" maxlength={MAX_LIVE_QUERY_LENGTH} value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} />
-        <button type="submit" class="primary" disabled={!current.query.trim() || !liveQueryFits(current.query) || Boolean(loading)}>Find live songs</button>
+        <button type="submit" class="primary" disabled={!current.query.trim() || !liveQueryFits(current.query) || Boolean(loading)}>Search</button>
       </form>
       {@render filterButton()}
       </div>
@@ -672,6 +672,9 @@
   .search-row, .choice-row { display: flex; align-items: center; gap: 8px; width: min(100%, 40rem); min-width: 0; }
   .search-row .search-form { flex: 1 1 auto; flex-wrap: nowrap; }
   .search-row .search-form input { flex: 1 1 auto; }
+  .search-row .search-form button { flex: none; white-space: nowrap; }
+  /* Wide layouts: the list starts where Search's does and takes the same width. */
+  :global(.app-shell:not(.phone)) .concert-view.wide { max-width: none; padding: .8rem .75rem 1.5rem; }
   .row-more { flex: none; min-width: 44px; border: 0; background: transparent; box-shadow: none; color: var(--muted); }
   h2 { font-size: 1rem; }
   h3 { font-size: .9rem; }

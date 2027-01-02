@@ -26,7 +26,8 @@ it("moves everything with one timer, which stops while nothing visible should mo
   const one = stepMotion(first, { moving: true }), two = stepMotion(second, { moving: true });
   expect(vi.getTimerCount()).toBe(1);
   vi.advanceTimersByTime(1000);
-  expect([at(first), at(second)]).toEqual(["1.0s", "1.0s"]);
+  // Six steps a second.
+  expect([at(first), at(second)]).toEqual(["0.85s", "0.85s"]);
   seen([{ target: first, isIntersecting: false }]); two.update!({ moving: false });
   expect(vi.getTimerCount()).toBe(0);
   seen([{ target: first, isIntersecting: true }]);
@@ -39,6 +40,12 @@ it("moves everything with one timer, which stops while nothing visible should mo
   expect(vi.getTimerCount()).toBe(0);
   document.documentElement.classList.remove("animations-off");
   await Promise.resolve();
+  document.documentElement.classList.add("window-idle");
+  await Promise.resolve();
+  expect(vi.getTimerCount()).toBe(0);
+  document.documentElement.classList.remove("window-idle");
+  await Promise.resolve();
+  expect(vi.getTimerCount()).toBe(1);
   vi.stubGlobal("matchMedia", () => ({ matches: true })); hide(false);
   expect(vi.getTimerCount()).toBe(0);
   one.destroy!(); two.destroy!();

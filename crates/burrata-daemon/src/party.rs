@@ -1574,6 +1574,7 @@ impl Party {
             return false;
         }
         guest.last_seen = Instant::now();
+        crate::guest_activity::note();
         true
     }
 

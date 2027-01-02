@@ -3,6 +3,7 @@
   import { onMount } from "svelte";
   import { pageVisibility } from "./lib/page-visibility.svelte";
   import { isWebKitGtk } from "./lib/step-motion";
+  import { windowIdle } from "./lib/window-idle.svelte";
   import { FALLBACK_PALETTE, loadCoverPalette, type CoverPalette } from "./lib/cover-palette";
   let { playing = false, rate = 1, positionSec = 0, duration = 0, bookmarks = [], canSeek = true, accent: accentProp = "", tint: tintProp = "", coverUrl = null, loading = false, onSeek }: {
     playing?: boolean; rate?: number; positionSec?: number; duration?: number; bookmarks?: number[]; canSeek?: boolean; accent?: string; tint?: string; coverUrl?: string | null; /** Being prepared or buffering: a segment runs along the line until the sound starts. */ loading?: boolean; onSeek?: (seconds: number) => void;
@@ -11,7 +12,7 @@
   $effect(() => { if (accentProp || !coverUrl) return; const url = coverUrl; let on = true; void loadCoverPalette(url).then(p => { if (on) palette = p; }); return () => { on = false; }; });
   const accent = $derived(accentProp || palette.accent), tint = $derived(tintProp || palette.tint);
   let box = $state.raw<HTMLElement>();
-  const f = $derived(duration > 0 ? Math.max(0, Math.min(1, positionSec / duration)) : 0);
+  const f = $derived(duration > 0 ? Math.max(0, Math.min(1, (windowIdle.idle ? Math.floor(positionSec) : positionSec) / duration)) : 0);
   // Animate forward from the sample on the compositor. A transition to
   // each incoming value continually trails it by the transition duration.
   // The line moves about one pixel a second, so it moves in whole device pixels (no frame for an invisible change),
