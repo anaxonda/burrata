@@ -16,6 +16,9 @@ const MAX_RESULTS: usize = 1024;
 /// One owner device's share, so that its searches cannot push another's results out.
 const MAX_OWNER_RESULTS: usize = 256;
 const TTL: Duration = Duration::from_secs(1800);
+/// How long the owner may resume or retry a tune: a pause over lunch must not break it.
+pub(super) const TUNE_LIFE: Duration = Duration::from_secs(12 * 60 * 60);
+pub(super) const SEARCH_AGAIN: &str = "Search for this station again.";
 const EXPIRED: &str = "This station result expired. Refresh Discover stations or search again.";
 
 #[derive(Default)]
@@ -162,14 +165,21 @@ pub(super) fn display_track(station: &RadioStation) -> Track {
 impl State {
     /// Bind retries to this exact occurrence, even if a later search or Save
     /// returns another address for the same station ID.
-    pub(super) fn directory_source(&self, track: &Track) -> Result<ResolvedSource, String> {
-        let (_, station) = self
+    pub(super) fn directory_source(
+        &self,
+        track: &Track,
+        recovering: bool,
+    ) -> Result<ResolvedSource, String> {
+        let (_, station, expires) = self
             .directory_tune
             .as_ref()
-            .filter(|(entry, station)| {
+            .filter(|(entry, station, _)| {
                 self.entries.get(self.index) == Some(entry) && track == &display_track(station)
             })
             .ok_or(EXPIRED)?;
+        if !recovering && Instant::now() >= *expires {
+            return Err(SEARCH_AGAIN.into());
+        }
         Ok(ResolvedSource {
             origin: ResolvedSourceOrigin::Existing,
             source: AudioSource {
@@ -217,6 +227,19 @@ impl State {
                 .and_then(|rows| replaced(&|i| rows.iter().any(|row| number(row) == Some(i)))),
             _ => None,
         }
+    }
+
+    /// Whether the action would take up the owner's tune after its time. The station that is
+    /// playing now has not been left.
+    pub(super) fn tune_expired(&self, action: &str, command: &Value) -> bool {
+        let Some((entry, _, expires)) = &self.directory_tune else {
+            return false;
+        };
+        self.selection_after(action, command).is_some_and(|target| {
+            self.entries.get(target) == Some(entry)
+                && !(target == self.index && self.status == "playing")
+                && Instant::now() >= *expires
+        })
     }
 
     /// Whether a playback action would start, or go on with, the owner's temporary tune.

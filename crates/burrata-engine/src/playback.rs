@@ -1628,7 +1628,9 @@ struct State {
     cancel: Option<watch::Sender<bool>>,
     buffered_audio: Option<BufferedAudioLease>,
     station: Option<RadioStation>,
-    directory_tune: Option<(String, RadioStation)>,
+    /// The owner's tune: its queue occurrence, the trusted station, and until when a stopped
+    /// tune may be taken up again.
+    directory_tune: Option<(String, RadioStation, Instant)>,
     steady_http_stream: bool,
     radio_delay_seconds: u8,
     radio_now: Value,
@@ -2462,7 +2464,7 @@ fn mark_queue_changed(state: &mut State) {
     if state
         .directory_tune
         .as_ref()
-        .is_some_and(|(entry, _)| !entries.contains(entry.as_str()))
+        .is_some_and(|(entry, _, _)| !entries.contains(entry.as_str()))
     {
         state.directory_tune = None;
     }
@@ -6255,6 +6257,18 @@ impl PlaybackService {
                 return Err(OWNER_STATION.into());
             }
         }
+        // A stopped tune is good for half a day. Playback that never stopped goes on, and so does
+        // its own recovery.
+        if matches!(action, "resume" | "seek" | "select" | "next" | "previous")
+            && self
+                .inner
+                .state
+                .lock()
+                .unwrap()
+                .tune_expired(action, &command)
+        {
+            return Err(directory_radio::SEARCH_AGAIN.into());
+        }
         if action == "pause_after" {
             let (active, withdrawn, rearm) = {
                 let mut state = self.inner.state.lock().unwrap();
@@ -6456,7 +6470,8 @@ impl PlaybackService {
                         .unwrap()
                         .activate(s, index, None, candidate_only);
                     if let Some(station) = directory_station {
-                        s.directory_tune = Some((s.entries[s.index].clone(), station));
+                        let expires = Instant::now() + directory_radio::TUNE_LIFE;
+                        s.directory_tune = Some((s.entries[s.index].clone(), station, expires));
                     }
                     s.position = position;
                 });
@@ -7484,7 +7499,12 @@ impl PlaybackService {
             let result = if let Err(error) = activation {
                 Err(error)
             } else if directory_radio::temporary(&track) {
-                service.inner.state.lock().unwrap().directory_source(&track)
+                service
+                    .inner
+                    .state
+                    .lock()
+                    .unwrap()
+                    .directory_source(&track, recovery > 0)
             } else if let Some(resolved) = resolved_source {
                 Ok(resolved)
             } else if recovery > 0 {

@@ -3,6 +3,7 @@ use crate::playback::OWNER_STATION;
 use crate::playback_history::PlaybackHistory;
 use burrata_store::storage::{GuestSearchScope, Store, GUEST_CALLER};
 use std::sync::Arc;
+use std::time::Duration;
 
 const ID: &str = "rb:960e57c5-0601-11e8-ae97-52543be04c81";
 
@@ -119,7 +120,7 @@ fn tuned_state() -> State {
     state.entries = vec!["one".into(), "station".into(), "three".into()];
     state.index = 1;
     state.status = "paused".into();
-    state.directory_tune = Some(("station".into(), public()));
+    state.directory_tune = Some(("station".into(), public(), Instant::now() + TUNE_LIFE));
     state
 }
 
@@ -131,12 +132,12 @@ fn the_address_belongs_to_the_tuned_occurrence_and_is_never_saved() {
         .unwrap()
         .contains("example.com"));
     assert_eq!(
-        state.directory_source(&track).unwrap().source.input,
+        state.directory_source(&track, false).unwrap().source.input,
         "https://stream.example.com/live"
     );
     assert_eq!(state.checkpoint_session()["index"], 0);
     state.entries[1] = "another-occurrence".into();
-    assert!(state.directory_source(&track).is_err());
+    assert!(state.directory_source(&track, false).is_err());
 }
 
 #[test]
@@ -477,4 +478,42 @@ async fn an_unmarked_copy_never_replaces_the_station_row() {
         .await
         .unwrap_err();
     assert_eq!(error, OWNER_STATION);
+}
+
+/// Searching is good for half an hour; a tune in hand lasts until the owner has clearly left it.
+#[tokio::test]
+async fn a_tune_left_for_half_a_day_has_to_be_searched_again() {
+    let data = tempfile::tempdir().unwrap();
+    let (_, player) = service(data.path());
+    let track = display_track(&public());
+    let expiring = |left: Duration| {
+        let mut state = tuned_state();
+        state.directory_tune = Some(("station".into(), public(), Instant::now() + left));
+        state
+    };
+    // Well past the search result's half hour, as after lunch.
+    let later = expiring(TUNE_LIFE - Duration::from_secs(3 * 60 * 60));
+    assert!(later.directory_source(&track, false).is_ok());
+    let over = expiring(Duration::ZERO);
+    assert_eq!(
+        over.directory_source(&track, false).err().unwrap(),
+        SEARCH_AGAIN
+    );
+    // Playback that never stopped recovers by itself.
+    assert!(over.directory_source(&track, true).is_ok());
+    // An output still open does not get round it.
+    for (index, command) in [
+        (1, json!({"action":"resume"})),
+        (1, json!({"action":"select","index":1})),
+        (0, json!({"action":"next"})),
+        (2, json!({"action":"previous"})),
+    ] {
+        let mut state = expiring(Duration::ZERO);
+        state.index = index;
+        state.output_ready = true;
+        *player.inner.state.lock().unwrap() = state;
+        let error = player.execute(command.clone()).await.err();
+        assert_eq!(error.as_deref(), Some(SEARCH_AGAIN), "{command}");
+        assert_eq!(player.inner.state.lock().unwrap().index, index);
+    }
 }
