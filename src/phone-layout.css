@@ -993,6 +993,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .settings.tab-page > :not(.phone-tab-page) { display: none; }
 /* A phone shows the category list and a category as separate pages: never the desktop's two columns, even in landscape. */
 .app-shell.phone .settings-layout { grid-template-columns: minmax(0, 1fr); }
+/* The page title is in the header: nothing but a hair of room between it and the first card. */
+.app-shell.phone .settings .settings-layout { padding-top: 4px; row-gap: 0; }
 .app-shell.phone .settings-side { position: static; }
 /* Help text a component left unstyled inherited the body size. :where keeps this a default any component rule overrides. */
 :where(.app-shell.phone .settings) :is(p, small) { font-size: var(--settings-hint-size, .75rem); line-height: 1.5; }
