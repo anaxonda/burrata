@@ -5,7 +5,7 @@ use burrata_providers::{
     monochrome_playback::{AuthSourceFailure, MonochromeAuthSource, PlaybackSession},
     monochrome_resolver::AuthConfig,
 };
-use burrata_service::handlers::window::WindowBridgeHost;
+use burrata_service::handlers::WindowBridgeHost;
 use serde_json::{json, Value};
 use std::{
     sync::{Arc, Mutex},
