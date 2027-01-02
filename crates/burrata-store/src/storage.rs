@@ -24,6 +24,9 @@ mod playlist_revision;
 use playlist_revision::ReplaceGuard;
 pub use playlist_revision::Replacement;
 
+#[path = "storage_guest_rows.rs"]
+mod guest_rows;
+pub use guest_rows::GUEST_ROW_LIMIT;
 #[path = "storage_ai_match.rs"]
 pub mod ai_match;
 #[path = "storage_artist_links.rs"]
@@ -4010,15 +4013,6 @@ impl Store {
         tx.commit().map_err(err)
     }
 
-    /// A song being put into a queue or playlist of the host needs a catalog row. One already
-    /// there is left as it is.
-    pub fn ensure_listing_row(&self, track: &Track) -> Result<()> {
-        let mut conn = self.lock_connection()?;
-        let tx = conn.transaction().map_err(err)?;
-        insert_missing_listings(&tx, [track])?;
-        tx.commit().map_err(err)
-    }
-
     /// What a playlist still says about a song a guest added whose guest listing is gone: the
     /// provider's names only. Playing it looks it up again.
     pub fn guest_entry_names(&self, id: &str) -> Result<Option<Track>> {
@@ -7814,7 +7808,7 @@ impl Store {
             // The entry refers to a catalog row: a song the host never saw gets one from the
             // checked listing, in the same transaction. A row already there is left as it is.
             if let Some(found) = Self::public_listing(&tx, listing)?.filter(|_| *public) {
-                insert_missing_listings(&tx, [&found])?;
+                guest_rows::insert(&tx, &found, guest)?;
             }
             // A guest's entry never grants anyone the host's copy.
             tx.execute("INSERT INTO playlist_ordered_entries(collection_id,position,listing_id,occurrence_id) VALUES(?1,?2,?3,?4)",params![id,position,listing,uuid::Uuid::new_v4().to_string()]).map_err(err)?;

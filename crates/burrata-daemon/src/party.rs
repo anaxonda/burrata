@@ -2685,7 +2685,7 @@ impl Party {
         let adding = Adding(self);
         // The player queues by id, from the catalog.
         ctx.store
-            .ensure_listing_row(&track)
+            .ensure_listing_row(&track, &device.id)
             .map_err(CommandError::failed)?;
         ctx.store
             .remember_guest_songs_from([track_id.as_str()], &device.id)

@@ -149,7 +149,7 @@ impl Active {
         .map_err(Refusal::into_error)?;
         // Moving playback to the server and saving the party's history read catalog rows.
         ctx.store
-            .ensure_listing_row(&row)
+            .ensure_listing_row(&row, actor)
             .map_err(CommandError::failed)?;
         ctx.store
             .remember_guest_songs_from([id], actor)

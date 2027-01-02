@@ -630,6 +630,9 @@ impl Store {
             .unwrap_or(0);
         if now - last >= CACHE_MAINTENANCE_INTERVAL_SECONDS {
             set_status(serde_json::json!({"task":"providerCache","state":"pruning"}));
+            if let Err(error) = self.drop_unused_guest_rows() {
+                eprintln!("[maintenance] guest song cleanup failed: {error}");
+            }
             if let Err(error) = self.prune_provider_cache(DEFAULT_PROVIDER_CACHE_MAX_BYTES) {
                 eprintln!("[maintenance] provider cache pruning failed: {error}");
             } else {
@@ -700,6 +703,7 @@ impl Store {
         }
         if options.prune_caches {
             while self.prune_analysis_cache_batch(ANALYSIS_PRUNE_BATCH)? {}
+            self.drop_unused_guest_rows()?;
             report.cache = self.prune_provider_cache(DEFAULT_PROVIDER_CACHE_MAX_BYTES)?;
         }
         if options.vacuum {
