@@ -1441,6 +1441,9 @@
     }
     return filters;
   });
+  // A wide page shows the source, scope, type and catalog choices in its search row: only list filters get a chip there.
+  const ROW_CHOICES = ["scope", "sources", "result-type", "catalogs"];
+  const filterChips = $derived(phone ? activeSearchFilters : activeSearchFilters.filter(chip => !ROW_CHOICES.includes(chip.id)));
   const searchOptionsLabel = $derived(activeSearchFilters.length
     ? `Search options, ${activeSearchFilters.length} active filter${activeSearchFilters.length === 1 ? "" : "s"}`
     : "Search options");
@@ -1451,7 +1454,7 @@
   }
   async function removeSearchFilter(chip: SearchFilterChip, button: HTMLButtonElement) {
     const focused = document.activeElement === button;
-    const index = activeSearchFilters.indexOf(chip);
+    const index = filterChips.indexOf(chip);
     chip.clear();
     if (chip.rerunsSearch) refreshAfterFilterRemoval();
     if (!focused) return;
@@ -1467,13 +1470,15 @@
     if (searchSpec.sorts) { const next = defaultState(searchSpec); setSearchView(next, false); saveState(searchSpec, next); }
     await resetSearchFilters();
   }
+  /** The phone window resets its choices too; a wide page's Reset leaves the search row as it is. */
   async function resetSearchFilters() {
-    const restart = activeSearchFilters.some(filter => filter.rerunsSearch);
-    searchMode = enabledOnlineSources.length || !sourceEnabled("library") ? "online" : "library";
-    sourceChoice = "all";
-    customSourceIds = [];
-    if (!phone) kind = baseKind;
-    mergeCatalogs = true;
+    const restart = filterChips.some(filter => filter.rerunsSearch);
+    if (phone) {
+      searchMode = enabledOnlineSources.length || !sourceEnabled("library") ? "online" : "library";
+      sourceChoice = "all";
+      customSourceIds = [];
+      mergeCatalogs = true;
+    }
     minimumDuration = maximumDuration = "";
     releaseFrom = releaseTo = "";
     downloadAvailability = "all";
@@ -1981,12 +1986,14 @@
   const canQueueResults = $derived(Boolean(trackControlsApplicable && onQueueTracks && playableOccurrences.length));
   function queueResults() { onQueueTracks?.(playableOccurrences.map(({ track, row }) => trackWithSearchChapters(track, row)), "append"); }
   // The ⋯ menu at the end of the results bar. Switches live in the menu component.
+  let coverageAsked = $state(false);
   const searchMoreGroups: ActionGroup[] = $derived.by(() => {
     const entries: ActionEntry[] = [];
     const entry = (id: string, label: string, icon: MenuIconName, disabled: boolean, run: () => void): ActionEntry => ({ id, label, icon, disabled, run, destructive: false, primary: false });
     if (phone && canQueueResults) entries.push(entry("queue-results", "Queue results", "queue", false, queueResults));
     if (onPlaylistTracks && loadedSearchTrackRows.length && !searchSelectionMode) entries.push(entry("select-search-tracks", "Select tracks", "select", false, () => searchSelectionMode = true));
     if (!phone && (Object.values(cursors).some(Boolean) || Object.values(overflowRows).some(rows => rows.length > 0))) entries.push(entry("collect-more", "Collect more tracks", "plus", collectingSearch, () => void collectMoreSearchResults()));
+    if (!phone && submitted && displayedSources.length) entries.push(entry("source-status", coverageAsked ? "Hide source status" : "Source status", "info", false, () => coverageAsked = !coverageAsked));
     return entries.length ? [{ id: "info", title: "Results", entries }] : [];
   });
   const searchMoreItems = $derived(trackControlsApplicable && (searchMoreGroups.length > 0 || !guest || Boolean(onQueueTracks)));
@@ -2693,10 +2700,10 @@
   {/snippet}
   {#snippet sourceCoverage(inPhoneOptions: boolean)}
           {#if submitted && displayedSources.length}
-            <details class="catalog-coverage" open={inPhoneOptions ? phoneSourceCoverageOpen : !sections.length && displayedSources.some(({ id }) => Boolean(errors[id]))}
+            <details class="catalog-coverage" open={inPhoneOptions ? phoneSourceCoverageOpen : coverageAsked || !sections.length && displayedSources.some(({ id }) => Boolean(errors[id]))}
               ontoggle={inPhoneOptions ? event => { phoneSourceCoverageOpen = event.currentTarget.open; } : undefined}
               class:calm={!displayedSources.some(({ id }) => errors[id] || statuses[id]?.endsWith("…"))}
-              class:no-failure={!displayedSources.some(({ id }) => errors[id] || warnings[id]?.length)}>
+              class:no-failure={!coverageAsked && !displayedSources.some(({ id }) => errors[id] || warnings[id]?.length || statuses[id]?.endsWith("…"))}>
               <summary>Source status{Object.values(statuses).some(status => status.includes("Searching") || status === "Loading more…") ? " · searching" : ""}{displayedSources.some(provider => Boolean(errors[provider.id])) ? " · some sources unavailable" : ""}</summary>
               <ul>
                 {#each displayedSources as provider (provider.id)}
@@ -2807,10 +2814,10 @@
   {:else if selectedSourceUnsupportedKinds.length}
     <p id="unsupported-result-kinds" hidden>{@render unsupportedKindsNote()}</p>
   {/if}
-  {#if activeSearchFilters.length}
+  {#if filterChips.length}
     <div class="search-active-filters" role="group" aria-label="Active search filters" inert={phone && filtersOpen} bind:this={activeFilterBar}>
       {#if phone && shownTrackCount !== collectedTrackCount}<span class="phone-result-count">{shownTrackCount} of {collectedTrackCount}</span>{/if}
-      {#each activeSearchFilters as filter (filter.id)}
+      {#each filterChips as filter (filter.id)}
         <button class="search-filter-chip" type="button" aria-label={`Remove filter: ${filter.label}`}
           onclick={event => void removeSearchFilter(filter, event.currentTarget)}>
           <span>{filter.label}</span><span aria-hidden="true">×</span>
@@ -3043,7 +3050,7 @@
   :global(.app-shell.phone) .landing-recent-searches { padding-inline: 12px; }
 
   .search-control-label { color: var(--muted); font-size: .78rem; white-space: nowrap; }
-  /* Wide layouts take no row for sources that answered; "Load more results" below the list pages them. */
+  /* Wide layouts take no row for sources that answered (⋯ brings it up); "Load more results" below the list pages them. */
   :global(.app-shell:not(.phone)) .catalog-coverage.no-failure { display: none; }
   /* Wide layouts: sources and types share one row where there is room; the controls name themselves. */
   :global(.app-shell:not(.phone)) .primary-controls-toolbar .search-control-label { display: none; }
@@ -3061,6 +3068,8 @@
   .search-toolbar:not(.phone-sheet-open) > * { flex:none; }
   .search-tail { flex:0 0 1px }
   .search-content { display:flex; flex:1; flex-direction:column; gap:inherit; min-height:0; overflow-y:auto; overflow-x:hidden; padding-inline:var(--search-inline-inset); }
+  /* This column scrolls, so no row of it may shrink: a row that clips (the chip row scrolls sideways) would lose half its height. */
+  .search-content > :global(*) { flex-shrink:0; }
   .search-content .results-text-filter.sticky-toolbar { top:var(--search-form-height); }
   /* The recent-searches and suggestion lists hang over the sticky results filter, which shares the form's sticky level. */
   .search-content > .search-form:focus-within { z-index:8; }
