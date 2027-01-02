@@ -3,11 +3,15 @@
 //! Every program that opens a profile's databases holds this for its lifetime.
 //! It is two OS file locks, because older versions know only one of them each:
 //! the app's [`APP_LOCK_FILE`] and the daemon's [`SERVER_LOCK_FILE`].
+use burrata_store::inspect::{self, IDENTITY_KEY};
+use burrata_store::storage::Store;
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
-    io::Read,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, Weak,
+    },
     time::{Duration, Instant},
 };
 
