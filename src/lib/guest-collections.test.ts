@@ -93,7 +93,12 @@ it("removes exactly the named copy of a repeated recording, as the normal playli
   const page = (await c.handle("list_tracks_page", { collectionId: made.id })).value as { tracks: Track[] };
   const entry = entryToRemove(occurrenceRows(page.tracks, true, true)[2]);
   expect(entry).toEqual({ trackId: "1", ordinal: 1 });
-  expect((await c.handle("remove_playlist_entries", { playlistId: made.id, entries: [entry] })).value).toEqual({ playlistId: made.id, removed: [2] });
+  const answer = (await c.handle("remove_playlist_entries", { playlistId: made.id, entries: [entry] })).value as { undoToken: string };
+  expect(answer).toMatchObject({ playlistId: made.id, removed: [2] });
   const after = (await c.handle("list_tracks_page", { view: "collection", collectionId: made.id })).value as { tracks: Track[] };
   expect(after.tracks.map(item => item.id)).toEqual(["1", "2"]);
+  // Undo puts the copy back where it was.
+  await c.handle("append_playlist_entries", { collectionId: made.id, undoTokens: [answer.undoToken] });
+  const back = (await c.handle("list_tracks_page", { collectionId: made.id })).value as { tracks: Track[] };
+  expect(back.tracks.map(item => item.id)).toEqual(["1", "2", "1"]);
 });

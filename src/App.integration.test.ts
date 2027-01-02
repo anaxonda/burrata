@@ -4744,6 +4744,23 @@ describe("saved recording navigation", () => {
     expect([...playlistMenu.querySelectorAll<HTMLButtonElement>("button")].some((item) => menuActionText(item) === "Add to queue")).toBe(false);
   });
 
+  it("asks before removing every missing download, and removes nothing on Cancel", async () => {
+    const answer = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: unknown) => command === "list_collections"
+      ? [{ id: "00000000-0000-4000-8000-000000000001", name: "Downloads", trackCount: 1, durationSeconds: 100 }]
+      : await answer(command, args));
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    eventHandlers.get("automation-ui-navigation")!({ event: "automation-ui-navigation", id: 1, payload: { requestId: "missing-downloads", target: { kind: "local_playlist", collectionId: "00000000-0000-4000-8000-000000000001" } } });
+    await waitFor(() => expect(document.querySelector('[aria-label^="More playlist actions for "]')).not.toBeNull());
+    document.querySelector<HTMLButtonElement>('[aria-label^="More playlist actions for "]')!.click(); await settle();
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent?.trim() === "Remove missing")!.click(); await settle();
+    expect(document.body.textContent).toContain("Remove all missing downloads?");
+    await answerConfirm(false);
+    expect(mocks.call.mock.calls.some(([command]) => command === "remove_missing_downloads")).toBe(false);
+  });
+
   it("explicitly removes all occurrences of a recording from the active playlist only", async () => {
     delayedBrowserImports = Promise.resolve([]);
     const unrelated = { ...collectionTrack, id: "unrelated-playlist-recording", title: "Unrelated Playlist Recording", provenance: { playlistPosition: 3 } };
@@ -4760,11 +4777,14 @@ describe("saved recording navigation", () => {
     expect([...document.querySelectorAll(".shared-track-list .track-title")].filter(item => item.textContent?.trim() === "Existing Collection Member")).toHaveLength(2);
     mocks.call.mockClear();
     await chooseTrackAction("Remove all occurrences of this recording", "Existing Collection Member");
-    expect(mocks.call).toHaveBeenCalledWith("remove_from_collection", { collectionId: "collection-full", trackIds: [collectionTrack.id] });
-    expect(mocks.call.mock.calls.filter(([command]) => command === "remove_from_collection")).toHaveLength(1);
+    // Every copy goes as one entry removal, so one Undo puts each back in its place.
+    expect(mocks.call).toHaveBeenCalledWith("remove_playlist_entries", { playlistId: "collection-full", entries: [{ trackId: collectionTrack.id, ordinal: 1 }, { trackId: collectionTrack.id, ordinal: 0 }] });
+    expect(mocks.call.mock.calls.some(([command]) => command === "remove_from_collection")).toBe(false);
     expect(document.querySelector(".shared-track-list")?.textContent).not.toContain("Existing Collection Member");
     expect(document.querySelector(".shared-track-list")?.textContent).toContain("Unrelated Playlist Recording");
-    expect(document.body.textContent).toContain("Removed all occurrences of this recording from the playlist.");
+    expect(document.body.textContent).toContain("Removed 2 songs from the playlist.");
+    [...document.querySelectorAll<HTMLButtonElement>(".banner.notice button")].find(button => button.textContent === "Undo")!.click(); await settle(); await settle();
+    expect(mocks.call).toHaveBeenCalledWith("append_playlist_entries", { collectionId: "collection-full", undoTokens: ["batch-one"] });
     expect(collectionCard("Empty Collection")).not.toBeNull();
     expect(mocks.call).toHaveBeenCalledWith("list_track_prefix", expect.objectContaining({view:"collections",collectionId:"collection-full",limit:3}));
     expect(mocks.call.mock.calls.some(([command]) => command === "list_tracks")).toBe(false);
