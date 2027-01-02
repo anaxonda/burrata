@@ -2,7 +2,11 @@
 //! TEMP objects never enter backups and invalidate automatically on a cold start.
 use burrata_core::playlist_sync_status::PlaylistSyncStatus;
 use rusqlite::Connection;
-use std::{collections::HashMap, time::Instant};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
 
 #[derive(Default)]
 pub struct Cache {
@@ -11,6 +15,7 @@ pub struct Cache {
     pub verified_at: Option<Instant>,
     pub mirror_work: usize,
     pub noops: usize,
+    watched: Option<((i64, i64, i64), Arc<[String]>)>,
 }
 #[derive(Default)]
 pub struct Revisions {
@@ -57,9 +62,13 @@ fn local_match_collections(row: &str) -> String {
 }
 
 pub fn install(conn: &Connection) -> Result<(), String> {
-    conn.execute_batch("CREATE TEMP TABLE playlist_sync_epoch(id INTEGER PRIMARY KEY,generation INTEGER NOT NULL,global INTEGER NOT NULL);
-        INSERT INTO playlist_sync_epoch VALUES(1,0,0);
-        CREATE TEMP TABLE playlist_sync_dirty(collection_id TEXT PRIMARY KEY,revision INTEGER NOT NULL);")
+    // `matches` counts changes to which files stand in for listed songs, which
+    // a read can add without changing any playlist.
+    conn.execute_batch("CREATE TEMP TABLE playlist_sync_epoch(id INTEGER PRIMARY KEY,generation INTEGER NOT NULL,global INTEGER NOT NULL,matches INTEGER NOT NULL);
+        INSERT INTO playlist_sync_epoch VALUES(1,0,0,0);
+        CREATE TEMP TABLE playlist_sync_dirty(collection_id TEXT PRIMARY KEY,revision INTEGER NOT NULL);
+        CREATE TEMP TRIGGER playlist_sync_matches_insert AFTER INSERT ON local_match_dependencies BEGIN UPDATE playlist_sync_epoch SET matches=matches+1 WHERE id=1; END;
+        CREATE TEMP TRIGGER playlist_sync_matches_delete AFTER DELETE ON local_match_dependencies BEGIN UPDATE playlist_sync_epoch SET matches=matches+1 WHERE id=1; END;")
         .map_err(|e| e.to_string())?;
     let bump = "UPDATE playlist_sync_epoch SET generation=generation+1 WHERE id=1;";
     let mark = |select: &str| {
@@ -235,3 +244,30 @@ pub fn revisions(conn: &Connection) -> Result<Revisions, String> {
         external,
     })
 }
+
+/// Where the songs of the playlists are, their own files and the ones matched
+/// to them. Asked of the database again only after something changed, so a
+/// check at rest costs the same however large the library is.
+pub(crate) fn watched_paths(
+    connection: impl Fn() -> Result<Vec<String>, String>,
+    key: (i64, i64, i64),
+    cache: &Mutex<Cache>,
+) -> Result<Arc<[String]>, String> {
+    if let Some((held, paths)) = &cache.lock().map_err(|e| e.to_string())?.watched {
+        if *held == key {
+            return Ok(paths.clone());
+        }
+    }
+    let paths: Arc<[String]> = connection()?.into();
+    cache.lock().map_err(|e| e.to_string())?.watched = Some((key, paths.clone()));
+    Ok(paths)
+}
+
+pub(crate) const WATCHED_PATHS_SQL: &str = "WITH member(recording_id) AS (
+        SELECT recording_id FROM collection_members
+        UNION SELECT l.recording_id FROM playlist_ordered_entries e CROSS JOIN catalog_listings l ON l.id=e.listing_id
+        UNION SELECT id FROM recordings WHERE favorite=1)
+    SELECT a.path FROM member m CROSS JOIN local_assets a ON a.recording_id=m.recording_id
+    UNION SELECT a.path FROM member m CROSS JOIN catalog_listings l ON l.recording_id=m.recording_id
+        CROSS JOIN local_match_dependencies d ON d.listing_id=l.id CROSS JOIN local_assets a ON a.id=d.asset_id
+    ORDER BY 1";

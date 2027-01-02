@@ -2986,11 +2986,23 @@ impl Store {
             .map_err(err)?;
         Ok((generation, external))
     }
-    pub fn local_match_dependency_paths(&self) -> Result<Vec<String>> {
-        let conn = self.lock_connection()?;
-        let mut statement = conn.prepare("SELECT DISTINCT a.path FROM local_assets a JOIN local_match_dependencies d ON d.asset_id=a.id ORDER BY a.path").map_err(err)?;
-        let rows = statement.query_map([], |row| row.get(0)).map_err(err)?;
-        rows.collect::<std::result::Result<_, _>>().map_err(err)
+    /// The files whose place on disk matters to the mirrored playlists.
+    pub fn playlist_watched_paths(&self) -> Result<std::sync::Arc<[String]>> {
+        let key = self.lock_connection()?
+            .query_row("SELECT generation,matches,(SELECT data_version FROM pragma_data_version) FROM playlist_sync_epoch WHERE id=1", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .map_err(err)?;
+        crate::playlist_incremental::watched_paths(
+            || {
+                let conn = self.lock_connection()?;
+                let mut statement = conn
+                    .prepare(crate::playlist_incremental::WATCHED_PATHS_SQL)
+                    .map_err(err)?;
+                let rows = statement.query_map([], |row| row.get(0)).map_err(err)?;
+                rows.collect::<std::result::Result<_, _>>().map_err(err)
+            },
+            key,
+            &self.playlist_incremental,
+        )
     }
     pub fn playlist_asset_paths(&self, id: &str) -> Result<Vec<String>> {
         let conn = self.lock_connection()?;
