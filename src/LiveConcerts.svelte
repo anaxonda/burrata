@@ -19,7 +19,8 @@
   import MenuIcon from "./MenuIcon.svelte";
   import TrackList from "./TrackList.svelte";
   import { scrollPage } from "./lib/auto-page";
-  import { isPhoneLandscape, isSmallPhone } from "./lib/phone.svelte";
+  import { isPhone, isPhoneLandscape, isSmallPhone } from "./lib/phone.svelte";
+  import PhoneSheet from "./PhoneSheet.svelte";
   import { buildActionGroups, ZIP_LABEL } from "./lib/track-actions";
   import type { Track } from "./lib/types";
   import { matchesListFilter } from "./lib/list-filter";
@@ -512,6 +513,13 @@
     }
   }
 
+  const pageLabels = { shows: "Shows", venues: "Venues", songs: "Live songs" };
+  const narrowEmbed = $derived(Boolean(embedded) && isPhone());
+  let pagesOpen = $state(false);
+  function openPage(artist: LiveArtist, id: string) {
+    if (id === "shows") openShows(artist, undefined, false); else if (id === "venues") openVenues(artist, false); else openSongs(artist, "", false);
+  }
+
   function openShows(artist: LiveArtist, venue?: LiveVenue, step = true) {
     const next = artistShows(artist, venue);
     navigate(next, step);
@@ -760,8 +768,16 @@
 
 {#snippet sections(artist: LiveArtist)}
   <Tabs label="Concert discovery" value={page.kind === "show" ? "shows" : page.kind}
-    items={[{ id: "shows", label: "Shows" }, { id: "venues", label: "Venues" }, { id: "songs", label: "Live songs" }]}
-    onchange={id => { if (id === "shows") openShows(artist, undefined, false); else if (id === "venues") openVenues(artist, false); else openSongs(artist, "", false); }} />
+    items={Object.entries(pageLabels).map(([id, label]) => ({ id, label }))} onchange={id => openPage(artist, id)} />
+{/snippet}
+
+<!-- Inside an artist's page on a phone the pages are a drop-down in the filter row: a row of tabs of their own
+     would be a second row under the artist's. -->
+{#snippet pageButton()}
+  {#if narrowEmbed && page.kind !== "show" && page.kind !== "artists" && page.kind !== "collection"}
+    <button type="button" class="embedded-page" aria-haspopup="dialog" aria-expanded={pagesOpen} aria-label={`Concert pages: ${pageLabels[page.kind]}`}
+      onclick={() => pagesOpen = true}><span>{pageLabels[page.kind]}</span><span aria-hidden="true">▾</span></button>
+  {/if}
 {/snippet}
 
 {#snippet narrowLoaded()}
@@ -851,7 +867,7 @@
 
     {#if page.kind === "collection" && !phoneNav}
       <div class="choice-row end">{@render filterButton()}</div>
-    {:else if page.kind !== "artists" && page.kind !== "show" && page.kind !== "collection" && !phoneNav}
+    {:else if page.kind !== "artists" && page.kind !== "show" && page.kind !== "collection" && !phoneNav && !narrowEmbed}
       <div class="choice-row">{@render sections(page.artist)}</div>
     {/if}
 
@@ -860,7 +876,7 @@
       <div class="list-row-bar">
         <ListHeader {spec} ariaLabel="Filter concerts" listName="concerts" noun="concert" resultCount={listed(page).length} totalCount={page.results?.shows.length}
           bind:value={() => (page as ShowsPage).find, find => updatePage({ ...(page as ShowsPage), find })}
-          bind:filter={() => showsFilter(page as ShowsPage, spec), changeShows} onOptionsOpen={() => void loadVenues()} />
+          bind:filter={() => showsFilter(page as ShowsPage, spec), changeShows} onOptionsOpen={() => void loadVenues()} trailing={pageButton} />
       </div>
     {/if}
 
@@ -947,7 +963,7 @@
         <input type="search" aria-label="Venue or location" placeholder="Venue or location" maxlength={MAX_LIVE_QUERY_LENGTH} value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} />
         <button type="submit" class="primary" disabled={!liveQueryFits(current.query) || Boolean(loading)}>Search</button>
       </form>
-      {@render filterButton()}
+      {@render filterButton()}{@render pageButton()}
       </div>
       {/if}
       {#if !liveQueryFits(current.query)}<p class="hint" role="status">Enter up to {MAX_LIVE_QUERY_LENGTH} characters.</p>{/if}
@@ -982,7 +998,7 @@
         <input type="search" aria-label="Song title" placeholder="Song title" maxlength={MAX_LIVE_QUERY_LENGTH} value={current.query} oninput={(event) => edit({ ...current, query: event.currentTarget.value, results: null })} />
         <button type="submit" class="primary" disabled={!current.query.trim() || !liveQueryFits(current.query) || Boolean(loading)}>Search</button>
       </form>
-      {@render filterButton()}
+      {@render filterButton()}{@render pageButton()}
       </div>
       {/if}
       {#if !liveQueryFits(current.query)}<p class="hint" role="status">Enter up to {MAX_LIVE_QUERY_LENGTH} characters.</p>{/if}
@@ -1070,6 +1086,14 @@
   {/if}
 </section>
 
+{#if pagesOpen && page.kind !== "show" && page.kind !== "artists" && page.kind !== "collection"}
+  {@const shown = page}
+  <PhoneSheet label="Concert pages" title="Concerts" closeX footer={false} onClose={() => pagesOpen = false}>
+    {#each Object.entries(pageLabels) as [id, label] (id)}
+      <button type="button" class="sheet-row" aria-pressed={id === shown.kind} onclick={() => { pagesOpen = false; if (id !== shown.kind) openPage(shown.artist, id); }}><span>{label}</span></button>
+    {/each}
+  </PhoneSheet>
+{/if}
 {#if rowMenu}
   <ActionSheet label="Show actions" title={rowMenu.title} closeLabel="Close show actions" anchorRect={rowMenu.point.rect} anchor={rowMenu.point.rect ? null : rowMenu.point} groups={[]} onClose={() => rowMenu = null}>
     {#snippet extra()}
@@ -1079,9 +1103,11 @@
 {/if}
 
 <style>
+  .embedded-page { display: flex; flex: none; align-items: center; gap: 4px; min-height: 44px; margin: 0; padding: 0 8px; font-weight: 600; color: var(--accent); }
   /* A phone keeps no place for a cover that is not there: the text starts beside Back. */
   :global(.app-shell.phone .artist-banner.album-hero.no-cover > .portrait) { display: none; }
-  :global(.app-shell.phone .artist-banner.album-hero.no-cover:not(.one-row)) { padding-left: 52px; }
+  /* Only the title and artist step aside for Back; the date and buttons below it start at the edge. */
+  :global(.app-shell.phone .artist-banner.album-hero.no-cover:not(.one-row):has(> .hero-back) .identity > :is(.artist-name, .artists)) { padding-inline-start: 44px; }
   :global(.app-shell.phone .artist-banner.album-hero.no-cover.one-row .identity > .artist-name) { grid-column: 2 / -1; }
   .sheet-heading { display: block; padding: 6px 12px 2px; color: var(--muted); font-size: .8rem; }
   :global(.concert-row .phone-row-art) { display: none; }
