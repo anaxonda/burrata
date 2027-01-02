@@ -2835,6 +2835,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!canOpenGuestCatalogProvider(release.release.provider)) return;
     if (remoteParty && !page.catalogPages) return;
     const stillAuthorized = albumOpeningScope();
+    // An album is shown by the search view, but opening one from the library must not move the phone's bottom tab.
+    const openedFrom = phoneViewTab ?? lastPhoneTab;
     rememberRoute();
     const isSearchView = () => view === "search";
     if (!isSearchView()) {
@@ -2846,6 +2848,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     clearSearchPanelInstance();
     const request=++searchReleaseRequest;
     searchRelease=release;searchReleaseTracks=[];searchReleaseError="";searchReleaseBusy=true;
+    lastPhoneTab = openedFrom;
     try {
       const rows = await readAlbumHandoff(preview, () => loadSearchAlbumTracks(release, artistHint));
       if(stillAuthorized()&&request===searchReleaseRequest&&view==="search"&&searchRelease?.sourceUrl===release.sourceUrl&&searchRelease.release.id===release.release.id)searchReleaseTracks=rows;
@@ -14240,7 +14243,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return () => clearTimeout(timer);
   });
   // Concerts, Works and By place name no tab: they stay under the one they were opened from.
-  const phoneViewTab = $derived<PhoneTabId | null>(view === "places" && artistPlaces?.entry.source === "library" ? "library" : view === "search" || view === "radio" && radioFromSearch ? "search" : view === "settings" ? "settings"
+  const phoneViewTab = $derived<PhoneTabId | null>(view === "places" && artistPlaces?.entry.source === "library" ? "library" : view === "search" && !searchRelease || view === "radio" && radioFromSearch ? "search" : view === "settings" ? "settings"
     : ["library","directory-browser","radio","history","favorites","collections","downloads"].includes(view) ? "library" : null);
   const phoneRoot = $derived.by((): Section | null => {
     if (view === "history") return "history";

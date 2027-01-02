@@ -16055,14 +16055,18 @@ describe("native playback frontend", () => {
       document.querySelector<HTMLButtonElement>("footer .phone-recording-links ." + link + "-link")!.click();
       await settle();
     }
+    const bottomTab = () => document.querySelector(".phone-tabs [aria-current=page]")?.getAttribute("aria-label");
     await tap("artist");
     await waitFor(() => expect(document.querySelector(".artist-heading h2")?.textContent).toBe(track.artist));
+    // Opened from the library, these pages stay under Library.
+    if (surface === "row") expect(bottomTab()).toBe("Library");
     if (surface === "row") {
       document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();
       await settle();
     }
     await tap("album");
     await waitFor(() => expect(document.querySelector(".release-view h1")?.textContent).toBe(track.album));
+    if (surface === "row") expect(bottomTab()).toBe("Library");
     expect(document.querySelector(".phone-np")).toBeNull();
   });
 
