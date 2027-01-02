@@ -45,7 +45,7 @@ const MAX_RADIO_METADATA_BYTES: usize = 32 * 1024;
 const SAVED_RADIO_STATIONS_KEY: &str = "radioStations.v1";
 const HIDDEN_BUILT_IN_RADIO_STATIONS_KEY: &str = "hiddenRadioStations.v1";
 const RADIO_BROWSER_SOURCE_URL: &str = "https://www.radio-browser.info/";
-const RADIO_BROWSER_SERVERS: &[&str] = &[
+pub(crate) const RADIO_BROWSER_SERVERS: &[&str] = &[
     "https://de1.api.radio-browser.info",
     "https://nl1.api.radio-browser.info",
     "https://at1.api.radio-browser.info",
@@ -944,6 +944,25 @@ impl WorldwideDirectory {
     }
 }
 
+/// A stream address the directory may be shown with.
+pub(crate) fn listable_stream(url: &str) -> bool {
+    validate_stream_url(url).is_ok_and(|stream| guest_link(stream.as_str(), false))
+}
+
+/// One station picked on the world map, as the caller may see it.
+pub async fn picked_station(id: &str) -> Result<Option<RadioDirectoryResult>, String> {
+    if !burrata_store::storage::radio_directory_allowed() {
+        return Err("Online search is not allowed for guests".into());
+    }
+    let found = directory_station(id).await?;
+    let rows = found.map(|station| RadioDirectoryResult {
+        station,
+        location: None,
+        votes: None,
+    });
+    Ok(directory_rows_for_caller(rows.into_iter().collect()).pop())
+}
+
 /// Load a single bounded sample of public, coordinate-bearing directory entries.
 pub async fn browse_radio_stations() -> Result<Vec<RadioDirectoryResult>, String> {
     static DIRECTORY: tokio::sync::Mutex<WorldwideDirectory> =
@@ -1673,7 +1692,7 @@ fn stable_url_hash(value: &str) -> String {
     format!("{hash:016x}")
 }
 
-fn radio_http_client(timeout: Duration) -> Result<reqwest::Client, String> {
+pub(crate) fn radio_http_client(timeout: Duration) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(3))
         .timeout(timeout)

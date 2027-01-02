@@ -1379,7 +1379,9 @@ async fn gated_call(
         }
         if listening
             && name == "search_radio_stations"
-            && call.arguments["browse"] == true
+            && (call.arguments["browse"] == true
+                || call.arguments["world"] == true
+                || call.arguments["stationId"].is_string())
             && guest_perms.as_ref().is_some_and(|p| p.search_online)
         {
             let devices = state.devices.clone();
