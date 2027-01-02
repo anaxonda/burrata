@@ -534,7 +534,7 @@
       <div class="sidebar-section-title playlist-heading" data-sidebar-actions="playlists">
         <button class="personal-playlists-toggle" type="button" aria-expanded={personalPlaylistsOpen} aria-controls="sidebar-personal-playlists"
           onclick={() => personalPlaylistsOpen = !personalPlaylistsOpen}>Playlists <span aria-hidden="true"><MenuIcon name={personalPlaylistsOpen ? "chevron-up" : "chevron-down"} size="1em" /></span></button>
-        <button class="icon-button" aria-label="Create playlist" title="Create playlist" onclick={() => { onImport(); closeDrawer(); }}><MenuIcon name="plus" size="1em" /></button>
+        <button class="icon-button" aria-label="Create playlist" title="Create playlist" onclick={() => { onImport(); closeDrawer(); }}><MenuIcon name="plus" size=".85em" /></button>
       </div>
       <div id="sidebar-personal-playlists" class="playlist-list built-in-playlists" hidden={!personalPlaylistsOpen}>
         {@render ownCards()}

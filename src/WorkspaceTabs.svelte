@@ -40,7 +40,7 @@
       </div>
     {/each}
   </div>
-  <button class="new-tab" type="button" aria-label="New tab" title="New tab" disabled={busy} onclick={onNew}><MenuIcon name="plus" size="1em" /></button>
+  <button class="new-tab" type="button" aria-label="New tab" title="New tab" disabled={busy} onclick={onNew}><MenuIcon name="plus" size=".85em" /></button>
 </div>
 
 <style>

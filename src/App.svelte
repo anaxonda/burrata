@@ -15326,7 +15326,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <button type="button" class="show-library-sidebar" bind:this={showSidebarButton} onclick={() => void setSidebarHidden(false, "toolbar")}>Show sidebar</button>
         {/if}
         <button aria-label="Go back" title="Back (right-click for history)" use:navHistoryTrigger={openNavHistory("back")} disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button><button aria-label="Go forward" title="Forward (right-click for history)" use:navHistoryTrigger={openNavHistory("forward")} disabled={restoringRoute || !forwardRoutes.length} onclick={() => void stepRoute("forward")}>→</button>
-        {#if workspaceTabs.length === 1}<button type="button" class="open-workspace-tab" aria-label="New tab" title="New tab" disabled={restoringRoute} onclick={() => void createWorkspaceTab()}><MenuIcon name="plus" size="1em" /></button>{/if}
+        {#if workspaceTabs.length === 1}<button type="button" class="open-workspace-tab" aria-label="New tab" title="New tab" disabled={restoringRoute} onclick={() => void createWorkspaceTab()}><MenuIcon name="plus" size=".85em" /></button>{/if}
       </div>
       {#if phone && phoneRoot && (!playlistHeroVisible || phoneHomeShown)}
         <div class="phone-library-heading">
@@ -17131,7 +17131,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           onclick={toggleCurrentPlayback} oncontextmenu={pauseAfterContextMenu} onkeydown={pauseAfterKeyboard}
           onpointerdown={pauseAfterPress} onpointerup={() => heldPauseAfterEntry = null} onpointercancel={() => heldPauseAfterEntry = null}
           use:touchGestures={{ onLongPress: pauseAfter.current ? pauseAfterLongPress : undefined }}>
-          <span class="play-button-icon" aria-hidden="true">{#if phone}<svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">{#if playbackLoading || !paused}<rect x="6" y="4.5" width="4" height="15" rx="1"/><rect x="14" y="4.5" width="4" height="15" rx="1"/>{:else}<path d="M7 4.8v14.4a1 1 0 0 0 1.5.86l11.6-7.2a1 1 0 0 0 0-1.72L8.5 3.94A1 1 0 0 0 7 4.8z"/>{/if}</svg>{:else}{#if !playbackLoading && paused}<MenuIcon name="play" size="1em" />{:else}<svg aria-hidden="true" width="1em" height="1em" viewBox="0 0 24 24" fill="currentColor"><path d="M6 4h4v16H6zM14 4h4v16h-4z" /></svg>{/if}{/if}</span>
+          <span class="play-button-icon" aria-hidden="true">{#if phone}<svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">{#if playbackLoading || !paused}<rect x="6" y="4.5" width="4" height="15" rx="1"/><rect x="14" y="4.5" width="4" height="15" rx="1"/>{:else}<path d="M7 4.8v14.4a1 1 0 0 0 1.5.86l11.6-7.2a1 1 0 0 0 0-1.72L8.5 3.94A1 1 0 0 0 7 4.8z"/>{/if}</svg>{:else}<svg aria-hidden="true" width="1em" height="1em" viewBox="0 0 24 24" fill="currentColor"><path d={!playbackLoading && paused ? "M7 4l13 8-13 8z" : "M6 4h4v16H6zM14 4h4v16h-4z"} /></svg>{/if}</span>
           {#if playbackLoading}
             <svg class="play-button-loading-ring" width="30" height="30" viewBox="0 0 30 30" aria-hidden="true" focusable="false">
               <path d="M15 2.5a12.5 12.5 0 0 1 12.5 12.5" />
