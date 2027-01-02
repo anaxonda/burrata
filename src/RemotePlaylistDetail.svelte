@@ -367,7 +367,8 @@
   function playAll() { if (visibleTracks.length) void playRows(visibleTracks[0]!, visibleTracks, 0); }
   /** Playing a row plays the whole list: pages not loaded yet join the end of the queue. */
   async function playRows(track: Track, list: Track[], index: number, reorder?: (page: Track[]) => Track[]) {
-    const from = cursor, loaded = tracks, source = { provider, playlistId: playlistUrl };
+    // Playing a selection plays those songs only.
+    const from = list.length === visibleTracks.length ? cursor : null, loaded = tracks, source = { provider, playlistId: playlistUrl };
     const view = { availability: downloadAvailability, query: filter, ...durationRange(minDuration, maxDuration), ...releaseArguments({ releaseFrom, releaseTo }) };
     const field = sort, direction = sortDirection;
     await onPlay?.(track, list, index);
