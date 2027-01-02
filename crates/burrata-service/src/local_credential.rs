@@ -3,11 +3,41 @@
 //! MCP, daemon admin) read `token`, the owner's window reads `windowToken`. Neither is accepted on
 //! the other's routes. Threat model: `docs/specs/player-split-functions.md`.
 use axum::http::{header, HeaderMap};
-use ring::rand::{SecureRandom, SystemRandom};
+use ring::{
+    hmac,
+    rand::{SecureRandom, SystemRandom},
+};
 use std::{fs::File, io, path::Path};
 
 /// 256 bits, written as hex.
 const VALUE_LENGTH: usize = 64;
+
+// A discovery file outlives a player that crashed, and another program may then listen on its
+// port. So before a value is sent, the listener proves that it holds it: a program asks
+// `/v1/window/hello` with a fresh nonce and no value, and checks the answer. The port is part of
+// what is signed, so the proof of the real player cannot be handed on from another port.
+/// The label of the proof for the owner's window.
+pub const WINDOW_HELLO: &str = "burrata-window-hello";
+/// The label of the proof for a local tool, with the value of its own file.
+pub const TOOL_HELLO: &str = "burrata-tool-hello";
+
+/// A fresh value to be proven against.
+pub fn nonce() -> Result<[u8; 32], String> {
+    let mut bytes = [0u8; 32];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| "the system gave no random numbers".to_owned())?;
+    Ok(bytes)
+}
+
+/// The build a player names in its answer, as it is signed.
+pub fn hello_build(server: &serde_json::Value) -> String {
+    format!(
+        "{}/{}",
+        server["appVersion"].as_str().unwrap_or_default(),
+        server["buildId"].as_str().unwrap_or_default()
+    )
+}
 
 /// No `Debug`: the value must not reach a log.
 #[derive(Clone)]
@@ -26,6 +56,31 @@ impl LocalCredential {
     pub fn from_value(value: String) -> Option<Self> {
         (value.len() == VALUE_LENGTH && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
             .then_some(Self(value))
+    }
+
+    fn signed(label: &str, nonce: &[u8], port: u16, build: &str) -> Vec<u8> {
+        [
+            label.as_bytes(),
+            nonce,
+            &port.to_be_bytes(),
+            build.as_bytes(),
+        ]
+        .concat()
+    }
+
+    /// HMAC-SHA256 with this value, as hex: that the listener on `port` holds it.
+    pub fn prove(&self, label: &str, nonce: &[u8], port: u16, build: &str) -> String {
+        let key = hmac::Key::new(hmac::HMAC_SHA256, self.0.as_bytes());
+        hex(hmac::sign(&key, &Self::signed(label, nonce, port, build)).as_ref())
+    }
+
+    /// Whether `proof` is that, compared in constant time.
+    pub fn verifies(&self, label: &str, nonce: &[u8], port: u16, build: &str, proof: &str) -> bool {
+        let Some(proof) = unhex(proof) else {
+            return false;
+        };
+        let key = hmac::Key::new(hmac::HMAC_SHA256, self.0.as_bytes());
+        hmac::verify(&key, &Self::signed(label, nonce, port, build), &proof).is_ok()
     }
 
     /// The value itself, for the player's file and the `Authorization` header only.
@@ -49,6 +104,23 @@ impl LocalCredential {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// 32 bytes written as 64 hex digits, or nothing.
+pub fn unhex(text: &str) -> Option<[u8; 32]> {
+    if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut bytes = [0u8; 32];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * index..2 * index + 2], 16).ok()?;
+    }
+    Some(bytes)
+}
+
+/// Lowercase hex, for a nonce in an address.
+pub fn nonce_text(nonce: &[u8]) -> String {
+    hex(nonce)
 }
 
 /// A request made by a program and addressed to this loopback listener: no web page (`Origin`, a
@@ -344,5 +416,28 @@ mod tests {
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
         assert!(create_private_file(&path).is_err());
+    }
+}
+
+#[cfg(test)]
+mod hello_tests {
+    use super::*;
+
+    #[test]
+    fn a_proof_holds_for_its_value_label_nonce_port_and_build_only() {
+        let value = LocalCredential::generate().unwrap();
+        let other = LocalCredential::generate().unwrap();
+        let nonce = [7u8; 32];
+        let proof = value.prove(WINDOW_HELLO, &nonce, 4000, "0.1.69/a");
+        let holds = |who: &LocalCredential, label, nonce: &[u8; 32], port, build| {
+            who.verifies(label, nonce, port, build, &proof)
+        };
+        assert!(holds(&value, WINDOW_HELLO, &nonce, 4000, "0.1.69/a"));
+        assert!(!holds(&other, WINDOW_HELLO, &nonce, 4000, "0.1.69/a"));
+        assert!(!holds(&value, TOOL_HELLO, &nonce, 4000, "0.1.69/a"));
+        assert!(!holds(&value, WINDOW_HELLO, &[8; 32], 4000, "0.1.69/a"));
+        assert!(!holds(&value, WINDOW_HELLO, &nonce, 4001, "0.1.69/a"));
+        assert!(!holds(&value, WINDOW_HELLO, &nonce, 4000, "0.1.69/b"));
+        assert!(!value.verifies(WINDOW_HELLO, &nonce, 4000, "0.1.69/a", "00"));
     }
 }

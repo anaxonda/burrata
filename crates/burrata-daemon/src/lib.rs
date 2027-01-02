@@ -1578,6 +1578,7 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
             raw_playback,
             shutdown.subscribe(),
             credential,
+            [tokens.full.clone(), tokens.read_only.clone()],
             window.clone(),
             addr,
         )?)
