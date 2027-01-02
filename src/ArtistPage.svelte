@@ -2869,7 +2869,7 @@ import { compareTrackText } from "./lib/track-sort";
           {/snippet}
         </CompactAlbumCard>
       {/each}</div>
-      {#if combinedReleaseItems.length && !releaseGroups.length}<p class="muted">No loaded releases match these filters. <button class="secondary" onclick={() => { releaseQuery = ""; releaseFilter = "All"; }}>Clear filters</button></p>{/if}
+      {#if combinedReleaseItems.length && !releaseGroups.length}<p class="muted">No loaded releases match these filters. {#if releaseQuery || releaseFilter !== "Albums"}<button class="secondary" onclick={() => { releaseQuery = ""; releaseFilter = "Albums"; }}>Clear filters</button>{:else}<button class="secondary" onclick={() => releaseFilter = "All"}>Show all releases</button>{/if}</p>{/if}
       <div class="release-pagination" role="group" aria-label="Discography source pages" use:autoPage={automaticReleasePage}>
         {#if !primaryReleaseRetry && releases?.nextCursor && (releaseProvider === "All sources" || releaseProvider === releases.artist.provider || releases.sourceCoverage.some(coverage => coverage.provider === releaseProvider))}
           <button class="secondary" onclick={() => void moreReleases()} disabled={busy}>Load more{supplementalArtists.length ? ` ${providerLabel(releases.artist.provider)}` : ""} releases</button>
