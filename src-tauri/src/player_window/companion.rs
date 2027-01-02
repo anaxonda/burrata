@@ -10,7 +10,6 @@ use crate::{
     },
     models::Track,
 };
-use burrata_providers::provider_transport::ProviderTransport as _;
 use burrata_service::collection_imports::CompanionLibrary;
 use serde_json::{json, Map, Value};
 use std::{
