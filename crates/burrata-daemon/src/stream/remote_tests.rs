@@ -2205,6 +2205,50 @@ async fn a_guest_saves_a_song_the_host_never_saw_and_hears_the_same_either_way()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_guests_cursor_this_server_did_not_write_starts_the_search_over() {
+    use crate::{
+        guest_access::{GuestLibraryAccess, GuestPermissions},
+        tokens::Tier,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = crate::DaemonConfig::new(dir.path().join("data"));
+    config.start_playback = false;
+    config.use_memory_credentials();
+    let daemon = crate::start(config).await.unwrap();
+    let remote = crate::remote_http::RemoteState::new(
+        daemon.service.clone(),
+        daemon.devices.clone(),
+        crate::remote::RemotePolicy {
+            remote_manage: false,
+        },
+        Arc::new(StreamSigner::new(vec![1; 32], daemon.devices.clone())),
+    );
+    let (_, token) = daemon
+        .devices
+        .create_guest(
+            "guest-pager",
+            Tier::Read,
+            None,
+            Some(GuestPermissions {
+                library_access: Some(GuestLibraryAccess {
+                    saved_library: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let mut search =
+        serde_json::json!({"query":"Fixture","sourceIds":["library"],"kinds":["track"]});
+    let first = spotify_call(&remote, &token, "search_source", search.clone()).await;
+    assert!(!first.contains("restarted"), "{first}");
+    search["cursor"] = "dsb1:eyJzb3VyY2VJZCI6ImxpYnJhcnkifQ".into();
+    let over = spotify_call(&remote, &token, "search_source", search).await;
+    assert!(over.contains("\"restarted\":true"), "{over}");
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn spotify_public_search_excludes_playlist_bindings_and_edit_state() {
     use crate::guest_access::SpotifyAccess;
     use serde_json::json;
