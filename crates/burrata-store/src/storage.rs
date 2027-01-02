@@ -17798,6 +17798,31 @@ mod tests {
         );
     }
 
+    /// Measurement, not a check: what the artist and album rebuild costs in an optimised build.
+    /// `BURRATA_PERF_TRACE=1 cargo test --release -p burrata-store entity_rebuild_cost -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measurement"]
+    fn entity_rebuild_cost() {
+        for rows in [1_000, 4_000, 15_000] {
+            let (_directory, store) = seed_realistic_library(rows);
+            store.refresh_library_entities_if_dirty().unwrap();
+            for round in 0..3 {
+                store
+                    .connection
+                    .lock()
+                    .unwrap()
+                    .execute(
+                        "UPDATE recordings SET manual_metadata=manual_metadata WHERE id='fixture:000001'",
+                        [],
+                    )
+                    .unwrap();
+                let started = std::time::Instant::now();
+                assert!(store.refresh_library_entities_if_dirty().unwrap());
+                eprintln!("ENTITY_ONE_CHANGE rows={rows} round={round} {:?}", started.elapsed());
+            }
+        }
+    }
+
     /// The Library's first page must not scale with the size of the library. The fixture is 5k rows:
     /// seeding is superlinear in debug builds (20k rows took ~5 min), while the first page takes ~100 ms
     /// at any size, so a whole-library scan still shows against the 500 ms bound.
