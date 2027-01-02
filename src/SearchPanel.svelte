@@ -705,7 +705,7 @@
       describedby: unsupported ? "unsupported-result-kinds" : undefined,
       title: unsupported ? `${item.label} search is not supported by ${selectedSource?.name}` : undefined,
     };
-  }), availableDestinations));
+  }), availableDestinations).map(item => ({ ...item, kind: sectionKind(item.id) })));
   const selectedSourceUnsupportedKinds = $derived(searchMode === "online" && sourceChoice !== "all" && !configuredSourceMode(sourceChoice) && selectedSource
     ? visibleKinds.filter(item => item.id === kind && !sourceSupportsKind(selectedSource.id, item.id))
     : []);
@@ -3042,6 +3042,8 @@
   :global(.app-shell.phone) .landing-recent-searches { padding-inline: 12px; }
 
   .search-control-label { color: var(--muted); font-size: .78rem; white-space: nowrap; }
+  /* Wide layouts: sources and types share one row where there is room; the controls name themselves. */
+  :global(.app-shell:not(.phone)) .primary-controls-toolbar .search-control-label { display: none; }
   .search-type-group { display: flex; align-items: center; gap: .4rem; min-width: 0; }
   .search-active-filters { display: flex; align-items: center; gap: 6px; min-width: 0; overflow-x: auto; padding: 2px; }
   .search-active-filters > button { flex: 0 0 auto; max-width: min(17rem, 75%); min-height: 32px; white-space: nowrap; font-size: .8rem; }

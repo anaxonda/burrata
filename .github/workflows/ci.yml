@@ -196,6 +196,9 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - name: Check that a manual release build cannot publish and builds the checked commit
+        if: ${{ runner.os == 'Linux' && !inputs.test_filter && !inputs.vitest_files }}
+        run: python3 scripts/release/test_workflow_source.py
       - name: Verify extension version against latest release tag
         if: ${{ !inputs.test_filter && !inputs.vitest_files }}
         run: |

@@ -53,13 +53,136 @@ fn pass_cost(files: usize) -> u64 {
     cost
 }
 
-/// The check looks at every saved file's location to notice changes (measured
-/// 1 January 2027: 25 hundred steps with 100 files, 500 with 2,000). It may not
-/// cost more than that per file, and may write nothing.
+/// At rest the check asks the database only whether anything changed
+/// (1 January 2027: under one hundred steps; before, 125 hundred with 500
+/// files, growing with the library). It may write nothing.
 #[test]
 fn an_idle_mirror_check_stays_within_its_budget() {
     let files = 500;
     let cost = pass_cost(files);
     println!("idle mirror check, {files} files: {cost} hundred steps");
-    assert!(cost <= 140, "{cost} hundred steps with {files} files");
+    assert!(cost <= 2, "{cost} hundred steps with {files} files");
+}
+
+/// Two saved songs on disk, the first one in a mirrored playlist.
+struct Mirrored {
+    directory: tempfile::TempDir,
+    store: Store,
+    history: crate::playback_history::PlaybackHistory,
+    settings: Settings,
+    playlist: String,
+}
+
+impl Mirrored {
+    fn new() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("library.sqlite");
+        let store = crate::storage_open::open_store(&path).unwrap();
+        let history = crate::playback_history::PlaybackHistory::open(
+            &directory.path().join("history.sqlite"),
+        )
+        .unwrap();
+        for name in ["listed", "other"] {
+            let file = directory.path().join(format!("{name}.flac"));
+            fs::write(&file, name).unwrap();
+            let asset: LocalAsset = serde_json::from_value(serde_json::json!({
+                "id": name, "recordingId": "", "path": file, "hash": name,
+                "sourceCodec": "flac", "finalCodec": "flac", "sourceBitrate": null,
+                "finalBitrate": null, "durationSeconds": 200.0, "processing": "complete",
+                "track": Track {
+                    id: format!("manual:{name}"),
+                    provider: "manual".into(),
+                    provider_id: name.into(),
+                    title: name.into(),
+                    artist: "Artist".into(),
+                    duration_seconds: Some(200.),
+                    ..Default::default()
+                },
+            }))
+            .unwrap();
+            store.save_asset(&asset).unwrap();
+        }
+        let playlist = store.create_collection("Mine").unwrap().id;
+        let track = store.get_track("manual:listed").unwrap().unwrap();
+        store.add_to_collection(&playlist, &[track]).unwrap();
+        let mut settings = store.settings().unwrap();
+        settings.music_directory = directory
+            .path()
+            .join("Music")
+            .to_string_lossy()
+            .into_owned();
+        settings.playlist_mirroring_enabled = true;
+        let mirrored = Self {
+            directory,
+            store,
+            history,
+            settings,
+            playlist,
+        };
+        mirrored.sync();
+        mirrored.sync();
+        assert!(mirrored.is_at_rest());
+        mirrored
+    }
+
+    fn sync(&self) {
+        sync_playlists_with_history(&self.store, &self.settings, &self.history).unwrap();
+    }
+
+    /// Whether the next check finds nothing to do.
+    fn is_at_rest(&self) -> bool {
+        let noops = || self.store.playlist_incremental.lock().unwrap().noops;
+        let before = noops();
+        self.sync();
+        noops() > before
+    }
+
+    /// The playlist's own mirror file, named by its id.
+    fn mirror(&self) -> std::path::PathBuf {
+        mirrors_dir(&self.settings)
+            .unwrap()
+            .join("Personal")
+            .join(format!("{}.m3u8", self.playlist))
+    }
+}
+
+#[test]
+fn an_edit_from_outside_and_a_deleted_mirror_are_seen() {
+    let mirrored = Mirrored::new();
+    let mirror = mirrored.mirror();
+    let body = fs::read_to_string(&mirror).unwrap();
+    fs::write(
+        &mirror,
+        format!("{body}#EXTINF:1,Added\nhttps://example.invalid/a\n"),
+    )
+    .unwrap();
+    assert!(!mirrored.is_at_rest());
+    mirrored.sync();
+    fs::remove_file(&mirror).unwrap();
+    // Noticed; a deleted mirror stays away until the user resumes it.
+    assert!(!mirrored.is_at_rest());
+    assert!(!mirror.is_file());
+}
+
+#[test]
+fn a_moved_song_of_a_playlist_is_seen_and_other_files_are_not_looked_at() {
+    let mirrored = Mirrored::new();
+    let at = |name: &str| mirrored.directory.path().join(name);
+    fs::rename(at("other.flac"), at("other-moved.flac")).unwrap();
+    assert!(mirrored.is_at_rest());
+    fs::rename(at("listed.flac"), at("listed-moved.flac")).unwrap();
+    assert!(!mirrored.is_at_rest());
+}
+
+#[test]
+fn a_rename_by_a_second_process_reaches_the_mirror() {
+    let mirrored = Mirrored::new();
+    let second =
+        crate::storage_open::open_store(&mirrored.directory.path().join("library.sqlite")).unwrap();
+    second
+        .rename_collection(&mirrored.playlist, "Renamed")
+        .unwrap();
+    mirrored.sync();
+    let body = fs::read_to_string(mirrored.mirror()).unwrap();
+    assert!(body.contains("Renamed"), "{body}");
 }

@@ -357,7 +357,6 @@ import { compareTrackText } from "./lib/track-sort";
   let releaseIdentityRequest: AbortController | undefined;
   let releaseIdentityRevision = $state(0);
   let tracks = $state<ArtistTrackPage | null>(null);
-  let catalogTrackInput = $state("");
   let catalogTrackQuery = $state("");
   let collaborations = $state<ArtistCollaborationPage | null>(null);
   let collaborationQuery = $state("");
@@ -773,7 +772,7 @@ import { compareTrackText } from "./lib/track-sort";
   onDestroy(() => { navigationDestroyed=true; navigationRestoreGeneration++; advanceRequestGeneration(); localArtistRequestGeneration++; });
   let openingAlbumPreview: { sourceUrl: string; tracks: Promise<Track[]> } | null = null;
   function nativeNavigationSnapshot() {
-    return { controls:{query, section, catalogTrackInput, catalogTrackQuery, releaseFilter, releaseQuery, releaseProvider, releaseSort, discographyLayout, releaseDownloadAvailability, notedOnly, trackQuery, trackSort, trackSortDirection, trackMinDuration, trackMaxDuration, trackReleaseFrom, trackReleaseTo, releaseTrackQuery, releaseTrackSort, releaseTrackSortDirection, releaseTrackMinDuration, releaseTrackMaxDuration, releaseTrackReleaseFrom, releaseTrackReleaseTo, trackAvailability, topTrackQuery, topTrackSort, topTrackDirection, topTrackMinDuration, topTrackMaxDuration, localArtistQuery, localArtistSort, localArtistDirection, localArtistMinDuration, localArtistMaxDuration, localArtistReleaseFrom, localArtistReleaseTo, localArtistAvailability, expandedEditionUrl, editionByGroup:{...editionByGroup}}, selectedArtist, requestedArtistRef, profile, releases, tracks, collaborations, results, searchTerm, searchMoreQuery, searchPage, searchHasMore, searchWarnings,
+    return { controls:{query, section, catalogTrackQuery, releaseFilter, releaseQuery, releaseProvider, releaseSort, discographyLayout, releaseDownloadAvailability, notedOnly, trackQuery, trackSort, trackSortDirection, trackMinDuration, trackMaxDuration, trackReleaseFrom, trackReleaseTo, releaseTrackQuery, releaseTrackSort, releaseTrackSortDirection, releaseTrackMinDuration, releaseTrackMaxDuration, releaseTrackReleaseFrom, releaseTrackReleaseTo, trackAvailability, topTrackQuery, topTrackSort, topTrackDirection, topTrackMinDuration, topTrackMaxDuration, localArtistQuery, localArtistSort, localArtistDirection, localArtistMinDuration, localArtistMaxDuration, localArtistReleaseFrom, localArtistReleaseTo, localArtistAvailability, expandedEditionUrl, editionByGroup:{...editionByGroup}}, selectedArtist, requestedArtistRef, profile, releases, tracks, collaborations, results, searchTerm, searchMoreQuery, searchPage, searchHasMore, searchWarnings,
       localArtistTracks,localArtistTotal,localArtistSortAvailability,releaseTrackCache:{...releaseTrackCache},releaseEditionPages:{...releaseEditionPages},linkedReleasePages:{...linkedReleasePages},releaseIdentityLinks:{...releaseIdentityLinks},
       loadedEditionPageTargets:Object.entries(releaseEditionPages).map(([sourceUrl,page])=>({sourceUrl,loadedPages:page.loadedPages})),
       loadedReleases:releases?.items.length??0,loadedTracks:tracks?.items.length??0,loadedCollaborations:collaborations?.items.length??0,loadedLocal:localArtistTracks.length,loadedSearch:results.length,
@@ -856,7 +855,7 @@ import { compareTrackText } from "./lib/track-sort";
       if(!isCurrent()||generation!==requestGeneration||controls!==JSON.stringify(nativeNavigationSnapshot().controls)){navigationRestoreGeneration++;return false;}
       return true;
     };
-    const applyControls=()=>{ ({query, section, catalogTrackInput, catalogTrackQuery, releaseFilter, releaseQuery, releaseProvider, releaseSort, discographyLayout, releaseDownloadAvailability, notedOnly, trackQuery, trackSort, trackSortDirection, trackMinDuration, trackMaxDuration, trackReleaseFrom = "", trackReleaseTo = "", releaseTrackQuery, releaseTrackSort, releaseTrackSortDirection, releaseTrackMinDuration, releaseTrackMaxDuration, releaseTrackReleaseFrom = "", releaseTrackReleaseTo = "", trackAvailability, topTrackQuery, topTrackSort, topTrackDirection, topTrackMinDuration, topTrackMaxDuration, localArtistQuery, localArtistSort, localArtistDirection, localArtistMinDuration, localArtistMaxDuration, localArtistReleaseFrom = "", localArtistReleaseTo = "", localArtistAvailability, expandedEditionUrl}=saved.controls);editionByGroup={...saved.controls.editionByGroup}; };
+    const applyControls=()=>{ ({query, section, catalogTrackQuery, releaseFilter, releaseQuery, releaseProvider, releaseSort, discographyLayout, releaseDownloadAvailability, notedOnly, trackQuery, trackSort, trackSortDirection, trackMinDuration, trackMaxDuration, trackReleaseFrom = "", trackReleaseTo = "", releaseTrackQuery, releaseTrackSort, releaseTrackSortDirection, releaseTrackMinDuration, releaseTrackMaxDuration, releaseTrackReleaseFrom = "", releaseTrackReleaseTo = "", trackAvailability, topTrackQuery, topTrackSort, topTrackDirection, topTrackMinDuration, topTrackMaxDuration, localArtistQuery, localArtistSort, localArtistDirection, localArtistMinDuration, localArtistMaxDuration, localArtistReleaseFrom = "", localArtistReleaseTo = "", localArtistAvailability, expandedEditionUrl}=saved.controls);editionByGroup={...saved.controls.editionByGroup}; };
     selectedArtist=saved.selectedArtist;requestedArtistRef=saved.requestedArtistRef ?? saved.selectedArtist?.artist ?? null;applyControls();
     if(saved.needsRefetch){
       if(saved.selectedArtist){
@@ -2116,7 +2115,7 @@ import { compareTrackText } from "./lib/track-sort";
     resetTopTracks();
     selectedArtist = artist; profile = null; section = initialSection;
     releaseProvider = artistProviderOnly ? artist.artist.provider : "All sources";
-    catalogTrackInput = trackSearch; catalogTrackQuery = trackSearch;
+    catalogTrackQuery = trackSearch;
     scrollRestorePending = true;
     releases = null; tracks = null; collaborations = null;
     try {
@@ -2325,6 +2324,17 @@ import { compareTrackText } from "./lib/track-sort";
     finally { if (generation === requestGeneration) busy = false; }
   }
 
+  function searchTypedTitle() {
+    const title = trackQuery.trim().slice(0, 120);
+    if (!title || busy || !selectedArtist) return;
+    trackQuery = "";
+    void searchCatalogTracks(title);
+  }
+  // The field lives in the shared list bar (on wide layouts, in the app header): Enter is read where it is typed.
+  function catalogSearchKey(event: KeyboardEvent) {
+    if (section === "tracks" && event.key === "Enter" && !event.isComposing && (event.target as Element | null)?.getAttribute?.("aria-label") === "Filter loaded tracks") searchTypedTitle();
+  }
+
   async function searchCatalogTracks(title: string) {
     if (!selectedArtist || busy) return;
     const artist = selectedArtist;
@@ -2441,6 +2451,8 @@ import { compareTrackText } from "./lib/track-sort";
     if (selectedArtist?.name && artistNoteArgs) openNoteEditor({ target: { kind: "artist", label: selectedArtist.name, args: artistNoteArgs } });
   }
 </script>
+
+<svelte:window onkeydown={catalogSearchKey} />
 
 <section bind:this={pageElement} class="artist-page" aria-label="Artist discovery" use:onPageScroll={(top) => onScroll?.(top)} onscroll={(event) => onScroll?.(event.currentTarget.scrollTop)}>
   <!-- One Back and one ⋯ per page: once the hero is showing, a phone has Back inside it (and ⋯ in its action row). -->
@@ -2908,12 +2920,13 @@ import { compareTrackText } from "./lib/track-sort";
           bind:filter={() => fromLegacy(loadedSpec, { sort: trackSort, dir: trackSortDirection, availability: asDownloaded(trackAvailability), minDuration: trackMinDuration, maxDuration: trackMaxDuration, releaseFrom: trackReleaseFrom, releaseTo: trackReleaseTo, noted: notedOnly }), next => {
             const vars = toLegacy(next); trackSort = vars.sort as TrackSortField; trackSortDirection = vars.dir; trackAvailability = asOnDevice(vars.availability); trackMinDuration = vars.minDuration; trackMaxDuration = vars.maxDuration; trackReleaseFrom = vars.releaseFrom; trackReleaseTo = vars.releaseTo; notedOnly = vars.noted; }} />
       </div>
-      <form class="catalog-controls" aria-label="Artist catalog search" onsubmit={(event) => { event.preventDefault(); void searchCatalogTracks(catalogTrackInput.trim()); }}>
-          <input bind:value={catalogTrackInput} maxlength="120" placeholder="Song title" aria-label="Song title" />
-          <button class="secondary" type="submit" disabled={busy || !catalogTrackInput.trim()}>{tracks?.catalogSearchAvailable === false ? "Find songs by artist name" : "Search artist catalog"}</button>
-          {#if catalogTrackQuery}<button class="secondary" type="button" disabled={busy} onclick={() => { catalogTrackInput = ""; void searchCatalogTracks(""); }}>Clear catalog search</button>{/if}
-      </form>
-      {#if catalogTrackQuery}<p class="muted" role="status">Catalog results for “{catalogTrackQuery}”</p>{/if}
+      <!-- One field: what it filters here can also be searched in the artist's whole catalog (button or Enter). -->
+      {#if trackQuery.trim() || catalogTrackQuery}
+        <div class="catalog-controls" role="group" aria-label="Artist catalog search">
+          {#if trackQuery.trim()}<button class="secondary" type="button" disabled={busy} onclick={searchTypedTitle}>{tracks?.catalogSearchAvailable === false ? "Find songs by artist name" : "Search artist catalog"}</button>{/if}
+          {#if catalogTrackQuery}<span class="muted" role="status">Catalog results for “{catalogTrackQuery}”</span><button class="secondary" type="button" disabled={busy} onclick={() => void searchCatalogTracks("")}>Clear catalog search</button>{/if}
+        </div>
+      {/if}
       <p class="muted">{tracks?.source ?? "Loading source recordings…"} · {sourceTrackCount(visibleSourceTracks.length, (tracks?.items ?? []).length)}{tracks?.nextCursor ? " · more load as you scroll" : ""}</p>
       <TrackList {showProviderCounts} showLibraryStatus presentation="playlist" scrollContainer={pageElement} tracks={visibleSourceTracks} isCurrentRow={playingTrack ? (_, index) => visibleSourceOccurrences[index]?.sourceIndex === currentSourceIndex : undefined} selectionContext={`artist-source:${selectedArtist?.artist.provider}:${selectedArtist?.artist.id}:${tracks?.source ?? ""}:${catalogTrackQuery}`} selectionKeys={visibleSourceOccurrences.map(row => String(row.sourceIndex))} selectionTracks={tracks?.items ?? []} selectionTrackKeys={(tracks?.items ?? []).map((_, index) => String(index))} listLabel="Artist recordings" meta={track => track.releaseDate ?? "Date unknown"} onPlay={onPlayTrack} onDownload={onDownloadTrack} onFavorite={onFavoriteTrack} onNext={track => onQueueTracks?.([track], "next")} onQueue={track => onQueueTracks?.([track], "append")} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={onTrackContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
       {#if tracks && !visibleSourceTracks.length}<p class="muted">{tracks.items.length ? "No loaded tracks match these filters." : catalogTrackQuery ? "No catalog tracks match this title." : "No tracks have been returned by this source."}</p>{/if}

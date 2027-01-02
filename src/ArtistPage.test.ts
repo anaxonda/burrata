@@ -1761,10 +1761,12 @@ describe("ArtistPage", () => {
       getArtistProfile: async () => profile(ref), getArtistTracks });
     await settle();
     expect(target.textContent).toContain("0 tracks");
-    const input = target.querySelector<HTMLInputElement>('[aria-label="Song title"]')!;
+    // One text field: the loaded-list filter also searches the catalog, with Enter or its button.
+    expect(target.querySelector('[aria-label="Artist catalog search"]')).toBeNull();
+    const input = target.querySelector<HTMLInputElement>('[aria-label="Filter loaded tracks"]')!;
     input.value = "Song Title";
     input.dispatchEvent(new Event("input", { bubbles: true }));
-    target.querySelector<HTMLFormElement>('[aria-label="Artist catalog search"]')!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await settle();
     expect(getArtistTracks).toHaveBeenLastCalledWith(ref.artist, undefined, "Song Title");
     expect(target.querySelector(".shared-track-list")?.textContent).toContain("Song Title");
@@ -1791,7 +1793,7 @@ describe("ArtistPage", () => {
         catalogSearchAvailable: false, warnings: ["This Discogs artist has no verified MusicBrainz link."] }),
     });
     await settle();
-    const input = target.querySelector<HTMLInputElement>('[aria-label="Song title"]')!;
+    const input = target.querySelector<HTMLInputElement>('[aria-label="Filter loaded tracks"]')!;
     input.value = "A Pair of Brown Eyes";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
@@ -1821,7 +1823,7 @@ describe("ArtistPage", () => {
     expect(onPlayTrack).toHaveBeenLastCalledWith(songs[1], [songs[1], songs[2], songs[0]], 0);
     const search = target.querySelector<HTMLInputElement>('[aria-label="Filter loaded tracks"]')!;
     const controls = search.closest(".artist-list-controls.sticky-toolbar");
-    expect(controls?.nextElementSibling).toBe(target.querySelector('[aria-label="Artist catalog search"]'));
+    expect(target.querySelector('[aria-label="Artist catalog search"]')).toBeNull();
     expect(controls?.querySelector("form")).toBeNull();
     expect(controls?.parentElement).toBe(target.querySelector(".artist-page"));
     search.value = "Blue Record"; search.dispatchEvent(new Event("input", { bubbles: true })); await settle();

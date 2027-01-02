@@ -684,7 +684,8 @@
     {#if browserState.entity?.kind === 'artist'}
     <Tabs label="Library artist sections" value={browserState.section} items={[{ id: 'albums', label: 'Albums' }, { id: 'tracks', label: 'All tracks' }]} onchange={section => change({ section: section as 'albums' | 'tracks' })} />
     {/if}
-    {#if (!loading && !error) || items.length || tracks.length}<ListCount shown={trackView ? tracks.length : items.length} total={total} noun={trackView ? 'track' : artistListView ? 'artist' : 'album'} />{/if}
+    <!-- A phone's filter field already names the count until something is typed (the artists' field is too narrow to). -->
+    {#if (!phone || artistListView || browserState.query) && ((!loading && !error) || items.length || tracks.length)}<ListCount shown={trackView ? tracks.length : items.length} total={total} noun={trackView ? 'track' : artistListView ? 'artist' : 'album'} />{/if}
   {/if}
   {#if !albumDetailView}
     {#if notice}<p role="status">{notice}</p>{/if}

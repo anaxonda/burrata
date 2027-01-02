@@ -319,6 +319,8 @@
   .pl { position: fixed; inset: 0; z-index: 75; pointer-events: none; color: #fff; box-sizing: border-box; padding: max(2.2vmin, var(--sai-top)) max(2.4vw, var(--sai-right)) max(2.2vmin, var(--sai-bottom)) max(2.4vw, var(--sai-left)); --accent: #f0abfc; text-shadow: 0 1px 10px rgba(0,0,0,.55); }
   .pl.standalone { pointer-events: auto; background: #0b0b10; }
   /* Light theme: Now Playing behind the layer is light, so text on it takes the theme ink; the dark pills keep white. */
+  /* Over Now Playing, votes and guest counts take the theme's party colour. */
+  :global(.app-shell) .pl:not(.standalone) { --accent: var(--party); }
   :global(.app-shell.light) .pl:not(.standalone) { color: var(--text); text-shadow: none; --accent: var(--party); }
   :global(.app-shell.light) .pl:not(.standalone) :is(.pl-stale, .pl-paused, .pl-join.chip, .pl-menu),
   :global(.app-shell.light) .pl:not(.standalone):is([data-layout="stacked"], [data-layout="phone"]) .pl-join { color: #fff; --accent: #f0abfc; }
@@ -421,6 +423,8 @@
   /* --- Join: a corner chip on narrow screens, expanding on tap; always below the header row --- */
   .pl-join.chip { top: calc(max(1.6vmin, var(--sai-top)) + 52px); right: max(2.4vw, var(--sai-right)); transform: none; display: grid; justify-items: end; gap: .5rem; width: auto; max-width: 80vw; padding: 0; color: inherit; /* not the ink of the app's own .chip */ }
   .pl-chip { min-height: 36px; padding: 0 12px; border-radius: var(--preset-corner, 999px); border: 1px solid rgba(255,255,255,.28); background: rgba(10,10,16,.6); color: #fff; font: inherit; font-size: 12.5px; text-shadow: none; backdrop-filter: blur(6px); cursor: pointer; }
+  /* Over a light theme's paper the buttons are the theme's own, not dark glass. */
+  :global(.app-shell.light) .pl:not(.standalone) :is(.pl-chip, .pl-btn) { background: var(--surface); color: var(--text); border-color: var(--line); backdrop-filter: none; }
   .pl-join.chip.open { grid-template-columns: auto; padding: 10px; border-radius: var(--preset-corner, 14px); background: rgba(10,10,16,.78); backdrop-filter: blur(8px); text-align: left; justify-items: stretch; }
   .pl-join.chip.open .pl-qr { width: clamp(6rem, 30vw, 9rem); justify-self: center; }
   .pl[data-phone-landscape="true"] .pl-next { top: 50%; bottom: auto; transform: translateY(-50%); }

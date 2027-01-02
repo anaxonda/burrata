@@ -781,7 +781,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { cachedPageTheme, setPageControls, setPageTheme, systemPrefersLight } from "./lib/page-tone";
   import { loadSidebarHidden, saveSidebarHidden, sidebarStorageChange } from "./lib/sidebar-visibility";
   import { loadInterfaceFont, saveInterfaceFont, type InterfaceFont } from "./lib/interface-font";
-  import { coverWash, isMonochromePreset, isRavePreset, loadPrintTheme, pageKind, sectionKind, palettePrefersLight, ravePaperColor, ravePaperFor, savePrintTheme, type PrintTheme } from "./lib/print-theme";
+  import { APPEARANCE_PRESETS, coverWash, isMonochromePreset, isRavePreset, loadPrintTheme, pageKind, sectionKind, palettePrefersLight, ravePaperColor, ravePaperFor, savePrintTheme, type PrintTheme } from "./lib/print-theme";
   import { highResArtworkSources } from "./lib/artwork-url";
   import { createWaveformDemand } from "./lib/waveform-demand";
   import { coverTintKey, loadCoverTintMode, parseCoverTintMode, type CoverTintMode } from "./lib/cover-tint";
@@ -4475,13 +4475,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let ytUpdateBusy = $state(false);
   let ytUpdateProgress = $state<YoutubeUpdateProgress | null>(null);
   const settingsSummaries = $derived.by((): Partial<Record<SettingsCategory, string>> => {
+    // A preset or print look replaces the plain Dark or Light choice.
+    const themeName = printTheme.enabled ? "print" : APPEARANCE_PRESETS.find(preset => preset.value === printTheme.preset)?.label ?? settings.theme ?? "system";
     if (!hostTools) return {
-      general: `Theme ${settings.theme ?? "system"}`,
+      general: `Theme ${themeName}`,
       playback: [page.lyrics && "Lyrics", beatsAllowed && "Beats"].filter(Boolean).join(", "),
     };
     const on = (value: boolean | undefined, name: string) => `${name} ${value ? "on" : "off"}`;
     return {
-      general: `Theme ${settings.theme ?? "system"}`,
+      general: `Theme ${themeName}`,
       playback: [on(settings.crossfadeEnabled, "Crossfade"), `matching ${settings.matchingLevel === "flexible" ? "flexible" : "strict"}`].join(", "),
       library: settings.playlistMirroringEnabled ? "Playlist files kept in sync" : "Liked Songs, playlists, backup",
       // A server leaves host paths out of a remote device's settings: absent is not the same as unset.
@@ -14353,7 +14355,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     (discoveryDestinations.includes(view as DiscoveryDestination) && !(view === "places" && artistPlaces?.entry.source === "library"))
   ));
   const hideDesktopListTitle = $derived(!phone && (
-    view === "library" || view === "artist" || view === "radio" || view === "works" || view === "places" || isLiveDiscovery(view) ||
+    view === "library" || view === "artist" || view === "radio" ||
     (view === "source-browser" && Boolean(remotePlaylistUrl))
   ));
   /** Deletes the WHOLE listening history (not just the filtered view), after an explicit confirmation with the real total and an Export-first option. */
@@ -15308,7 +15310,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {/if}
       </div>
       {/if}
-      {#if phone && view === "downloads" && !phoneHomeShown && !showQueue}<button type="button" class="phone-downloads-saved" onclick={() => void openPlaylist(DOWNLOADS_PLAYLIST_ID)}>Downloaded tracks <span aria-hidden="true">›</span></button>{/if}
       {#if phone && hasPageOptions && !showQueue && !phoneHomeShown && view !== "directory-browser" && view !== "artist"}
         <button type="button" aria-label="Page options" aria-haspopup="dialog" onclick={openPageOptions}><MenuIcon name="more" /></button>
       {/if}
@@ -16084,7 +16085,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       <LinkedDownloads play={(track) => void playArtistTrack(track)} />
       <DownloadWatches onCount={(count)=>activeDownloadWatchCount=count} onReview={(track)=>openDownloadChooser(track,undefined,undefined,undefined,"slskd")} />
       {#if webDevice.active && !webDevice.active.guest}<ServerDownloads refreshKey={jobs} />{/if}
-      <DownloadsList refreshKey={jobs} playlistTracks={webDownloads || phone ? collections.find(item => item.id === DOWNLOADS_PLAYLIST_ID)?.trackCount : undefined} onSavedSearches={soulseekConfigured ? () => showSavedSoulseekSearches = true : undefined} canShowFile={supports("open_in_file_manager")} onFindSource={(job) => void openDownloadChooser(job.track)} onShowFile={(id) => { const job = jobs.find(item => item.id === id); if (job?.outputPath) void run(() => call("open_in_file_manager", { path: job.outputPath })); }} />
+      <DownloadsList refreshKey={jobs} onDownloadedTracks={phone ? () => void openPlaylist(DOWNLOADS_PLAYLIST_ID) : undefined} playlistTracks={webDownloads || phone ? collections.find(item => item.id === DOWNLOADS_PLAYLIST_ID)?.trackCount : undefined} onSavedSearches={soulseekConfigured ? () => showSavedSoulseekSearches = true : undefined} canShowFile={supports("open_in_file_manager")} onFindSource={(job) => void openDownloadChooser(job.track)} onShowFile={(id) => { const job = jobs.find(item => item.id === id); if (job?.outputPath) void run(() => call("open_in_file_manager", { path: job.outputPath })); }} />
     {:else if view === "library" && mediaServerScope}
       {@const server = mediaServerScope}
       {@const serverStatus = mediaServerStatus(server)}
@@ -16928,7 +16929,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     <div class="np-slim-keep" class:over-cover={npLoading && npImmersedBare && !phone} bind:this={npSlimBlock} style:--np-slim-inset={phone ? "16px" : "48px"} style:top={npIdleLayout ? `${npIdleLayout.slimTop}px` : null}><div class="np-slim-title"><strong>{liveRadioPlayback ? playerDisplayText.title : playingTrack.title}</strong>{#if liveRadioPlayback ? playerArtistLine.text : playingTrack.artist}<span>{liveRadioPlayback ? playerArtistLine.text : playingTrack.artist}</span>{/if}{#if npLoading && npLoadingSlow}<span class="np-slim-loading" aria-hidden="true">Loading…</span>{/if}</div>{#if npLoading || !liveRadioPlayback && playerDuration > 0}<div class="np-slim-line" class:floating={phone && liveRadioPlayback}><SlimSeekLine loading={npLoading} playing={!paused && !bufferingAudio && !heardHeld} rate={visualSample.rate} positionSec={heardSeconds} duration={playerDuration} bookmarks={playingBookmarkMarkers.map(b => b.positionSeconds)} canSeek={Boolean(nativeSnapshot?.canSeek)} coverUrl={radioStationCover ?? playingDisplayCover} onSeek={(value) => void seekPlayer(value)} /></div>{/if}</div>
   {/if}
   {#if npGridMode && playingTrack}
-    <BeatGridSeek sample={visualSample} playbackIdentity={lyricsClockIdentity} reducedMotion={reducedMotionPref.value} track={npBeatGrid.track ?? expandedPlayingTrack ?? playingTrack} positionSec={playerPosition} duration={playerDuration} playing={!paused && !bufferingAudio} canSeek={Boolean(nativeSnapshot?.canSeek)} isLive={liveRadioPlayback}
+    <BeatGridSeek sample={visualSample} themed={Boolean(appearancePalette)} playbackIdentity={lyricsClockIdentity} reducedMotion={reducedMotionPref.value} track={npBeatGrid.track ?? expandedPlayingTrack ?? playingTrack} positionSec={playerPosition} duration={playerDuration} playing={!paused && !bufferingAudio} canSeek={Boolean(nativeSnapshot?.canSeek)} isLive={liveRadioPlayback}
       live={npBeatLive?.estimate ?? null} liveAtMs={npBeatLive?.atMs ?? 0} beatOff={!beatDetectionOn} {taggedBpm} pair={playingPair} showLiveBpm={settings.liveBpmEnabled === true} latencyMs={visualDelayMs} seekTarget={heldSeekSeconds} waveform={playbackWaveformForDisplay}
       coverUrl={radioStationCover ?? playingDisplayCover} bookmarks={playingBookmarkMarkers} noteAnchors={playingNoteAnchors} detections={playbackDetectionMarkers} detectionSourceOffset={playbackDetectionMarkerSourceOffset} onBookmarkRequest={hostTools && playingTrack && !liveRadioPlayback ? (request) => seekBookmarkRequest = request : undefined}
       showTitle placement={npGridPlacement} gridVertical={npGridVertical} album={playingTrack.album ?? ""} onArtist={() => void openPlayingArtist()} onAlbum={() => void openPlayingAlbum()} zoom={npGridZoom} onZoomChange={(zoom) => { npGridZoom = zoom; }} slim={npSlimSeek} snap={npSnapBeat} revealed={npRevealed} loading={npLoading && !npRevealed} loadingSlow={npLoadingSlow}
