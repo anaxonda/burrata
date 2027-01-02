@@ -419,6 +419,8 @@ pub struct RunningDaemon {
     _announce: Option<burrata_remote::discover::Responder>,
     /// Set by `POST /automation/quit` (see [`DaemonConfig::quit_on_request`]).
     pub quit: Arc<tokio::sync::Notify>,
+    /// Writers on plain threads; all have ended before the profile can be taken over.
+    workers: Vec<burrata_core::worker::Worker>,
     _lock: Arc<ProfileLock>,
 }
 
@@ -524,6 +526,14 @@ impl RunningDaemon {
         self.devices.flush();
         // The app keeps its discovery files, and with them the automation token.
         discovery::remove(&self.data_dir, &self.tokens);
+        now("library maintenance");
+        let workers = self.workers;
+        let _ = tokio::task::spawn_blocking(move || {
+            workers
+                .into_iter()
+                .for_each(|worker| worker.stop_and_wait())
+        })
+        .await;
         if drained {
             self._lock.retire();
         }
@@ -780,7 +790,10 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             )?;
         }
     }
-    store.spawn_background_maintenance(std::time::Duration::from_secs(60));
+    let mut workers: Vec<_> = store
+        .spawn_background_maintenance(std::time::Duration::from_secs(60))
+        .into_iter()
+        .collect();
     let history = Arc::new(PlaybackHistory::open_with_barrier(
         &data_dir.join("playback-history.sqlite"),
         store.library_write_barrier(),
@@ -788,7 +801,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     // Before the statistics thread, which holds the history alone.
     history.hold(lock.clone());
     store.set_play_stats_source(history.clone());
-    history.spawn_stats_backfill();
+    workers.extend(history.spawn_stats_backfill());
     if finishes {
         if let Err(error) = burrata_engine::backup_manager::finalize_pending_restore(&data_dir) {
             eprintln!("burrata-daemon: restore cleanup needs review: {error}");
@@ -1812,6 +1825,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         share_manager,
         _announce: announce,
         quit,
+        workers,
         _lock: lock,
     })
 }
