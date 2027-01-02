@@ -127,6 +127,9 @@ the library anyway.
 
 The profile path is resolved once, at start.
 
+On Windows the MCP bridge takes the discovery record without checking its access
+list, which Node cannot read; the record lies in the user's own profile folder.
+
 ## Second program
 
 | Running | Started | Result |
