@@ -1116,8 +1116,8 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
             })),
         )),
     );
-    // Not on the app's library: a backup made here lacks the window's preferences, and
-    // keeping only the newest few would delete the complete ones.
+    // On the app's library the schedule waits for a window (`backups::follow_window`).
+    let app_backups = desktop.then(|| Arc::downgrade(&backup_manager));
     if !desktop {
         backup_manager.start_scheduler(events.clone());
     }
@@ -1293,6 +1293,9 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
     });
     if let Some(window) = &window {
         let _ = window_for_backups.set(window.clone());
+        if let Some(manager) = app_backups {
+            backups::follow_window(window, manager, events.clone());
+        }
     }
     let signed_in: Arc<dyn burrata_providers::provider_transport::ProviderTransport> =
         Arc::new(burrata_service::keeper_transport::KeeperTransport::new(

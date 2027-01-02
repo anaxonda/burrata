@@ -40,6 +40,8 @@ pub struct DaemonWindow {
     left: Mutex<Option<Instant>>,
     /// The page's preferences, as its window left them; in memory only, for backups.
     preferences: Mutex<Option<Value>>,
+    first_attach: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    page_is_ready: OnceLock<Box<dyn Fn() + Send + Sync>>,
     timings: Mutex<Option<Value>>,
     created_epoch_ms: f64,
     store: Arc<Store>,
@@ -89,6 +91,8 @@ impl DaemonWindow {
             companion: AtomicBool::new(false),
             left: Mutex::new(None),
             preferences: Mutex::new(None),
+            first_attach: Mutex::new(None),
+            page_is_ready: OnceLock::new(),
             timings: Mutex::new(None),
             created_epoch_ms: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -104,6 +108,18 @@ impl DaemonWindow {
     /// Whether an extension can be asked through the window now.
     pub fn has_companion(&self) -> bool {
         self.companion.load(Ordering::Acquire)
+    }
+
+    /// Run `then` when a window reaches this player for the first time.
+    pub fn when_first_attached(&self, then: impl FnOnce() + Send + 'static) {
+        if let Ok(mut slot) = self.first_attach.lock() {
+            *slot = Some(Box::new(then));
+        }
+    }
+
+    /// Run `then` each time a window's page says it is ready.
+    pub fn when_page_ready(&self, then: impl Fn() + Send + Sync + 'static) {
+        let _ = self.page_is_ready.set(Box::new(then));
     }
 
     pub fn has_window(&self) -> bool {
@@ -153,9 +169,13 @@ impl DaemonWindow {
         if let Ok(mut left) = self.left.lock() {
             *left = None;
         }
-        // The window that is back answers for itself.
-        if let Ok(mut preferences) = self.preferences.lock() {
-            *preferences = None;
+        let first = self
+            .first_attach
+            .lock()
+            .ok()
+            .and_then(|mut then| then.take());
+        if let Some(then) = first {
+            then();
         }
         Attached {
             window: self.clone(),
@@ -237,6 +257,9 @@ impl WindowBridgeHost for DaemonWindow {
         let ready = a["ready"].as_bool().unwrap_or(false);
         self.page.frontend_ready.store(ready, Ordering::Release);
         if ready {
+            if let Some(then) = self.page_is_ready.get() {
+                then();
+            }
             page_requests::record_startup_timings(
                 &self.timings,
                 self.created_epoch_ms,
