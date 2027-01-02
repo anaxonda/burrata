@@ -8080,8 +8080,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     // when they are composed into a longer skipped-track notice.
     const fixedResolverFailure = Object.values(FIXED_RESOLVER_FAILURES).find(value => value === message);
     if (fixedResolverFailure) return fixedResolverFailure;
+    // What an older server or a saved diagnostic says is compared word for word; the person reads plain words.
     const missingDurationExplanation = "This saved song has no length, and no source could be confirmed as the same song.";
-    const nativeMissingDurationSuffix = `. ${missingDurationExplanation} Open the catalog source or choose another source`;
+    const nativeMissingDurationSuffix = `. Saved recording duration is missing; no source provided enough verified identity evidence for automatic playback. Open the catalog source or choose another source`;
     const normalNoMatchSuffix = ". No available source matched the requested recording and version. Open the catalog source or choose another source";
     if (message.startsWith("No playable audio match was found for ") && message.endsWith(normalNoMatchSuffix)) {
       return "No playable audio match was found for the requested recording and version. Open the catalog source or choose another source.";

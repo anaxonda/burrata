@@ -28,7 +28,7 @@ describe("LibraryCleanup", () => {
     destroy = () => unmount(instance); await settle();
 
     expect(target.textContent).toContain("may include old search results");
-    expect(target.textContent).toContain("Source cache, downloaded files, favorites, playlists, and assets are kept");
+    expect(target.textContent).toContain("Downloaded files, saved source data, Liked Songs and playlists are kept");
     const checkbox = target.querySelector<HTMLInputElement>("input[type=checkbox]")!;
     expect(checkbox.checked).toBe(false);
     expect(call).toHaveBeenCalledTimes(1);

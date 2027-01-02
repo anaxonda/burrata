@@ -5,7 +5,7 @@ export const FIXED_RESOLVER_FAILURES = {
   monochromeNoMatch: "Monochrome needs you to sign in. No other source found a match.",
   noAudioResults: "No audio results were returned by the available providers. Open the catalog source or choose another source.",
   recordingIdentityUnverified: "Audio results were found, but none could be verified as the requested recording and version. Open the catalog source or choose another source.",
-  missingDurationIdentityUnverified: "Audio was found, but this saved song has no length and no source could be confirmed as the same song. Open the catalog source or choose another source.",
+  missingDurationIdentityUnverified: "Audio results were found, but the saved recording has no duration and no source provided enough verified identity evidence. Open the catalog source or choose another source.",
   soulseekDownloadRequired: "Download this Soulseek file before playing it.",
   youtubePremierePending: "This YouTube premiere has not started yet.",
   monochromeUnavailable: "Monochrome isn't available right now.",

@@ -125,7 +125,7 @@
         <div><h2 id="library-cleanup-title">Review unsorted library entries</h2><p>These entries may include old search results. The label does not establish that an item is unwanted.</p></div>
         <button type="button" aria-label="Close cleanup review" onclick={onClose}>Close</button>
       </header>
-      <p class="cleanup-scope">Check the entries before removing them from your library. Downloaded files, Liked Songs and playlists are kept.</p>
+      <p class="cleanup-scope">Check the entries before removing them from your library. Downloaded files, saved source data, Liked Songs and playlists are kept.</p>
       {#if resultMessage}<p class="cleanup-result" role="status">{resultMessage}</p>{/if}
       {#if error}<p class="cleanup-error" role="alert">{error}</p>{/if}
       {#if busy}<p role="status">Loading review page…</p>

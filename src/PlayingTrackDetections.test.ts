@@ -90,7 +90,7 @@ describe("PlayingTrackDetections", () => {
     expect(row.querySelector("label")?.textContent).toContain("Detect tracks");
     expect(row.querySelector<HTMLInputElement>('input[type="checkbox"]')?.disabled).toBe(true);
     expect(row.querySelector('button[aria-label="About track detection"]')).not.toBeNull();
-    expect(target.querySelector('[role="status"]')?.textContent).toContain("stable identity");
+    expect(target.querySelector('[role="status"]')?.textContent).toContain("audio to be ready");
   });
 
   it("places marker controls below the detection and help row and forwards the preference", async () => {
@@ -139,7 +139,7 @@ describe("PlayingTrackDetections", () => {
     const unsupported=render({disabledReason:"Finding songs needs this track’s audio to be ready."});
     await tick();
     expect(unsupported.querySelector<HTMLInputElement>('input[type="checkbox"]')?.disabled).toBe(true);
-    expect(unsupported.textContent).toContain("stable identity");
+    expect(unsupported.textContent).toContain("audio to be ready");
   });
 
   it("explains when saved detection history is full and preserved", async () => {
