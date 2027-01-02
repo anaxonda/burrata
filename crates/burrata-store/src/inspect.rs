@@ -100,6 +100,26 @@ fn open_read_only(path: &Path) -> Result<Connection, String> {
         }
     };
     let (logged, journalled) = (holds("-wal")?, holds("-journal")?);
+    if journalled {
+        // Before anything is opened writable: plain files with one name, never a link.
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut name = path.as_os_str().to_owned();
+            name.push(suffix);
+            let name = Path::new(&name);
+            let refused =
+                |why: &dyn std::fmt::Display| format!("cannot open {}: {why}", name.display());
+            match std::fs::symlink_metadata(name) {
+                Ok(data) if !data.is_file() => return Err(refused(&"it is not a plain file")),
+                Ok(_) => {
+                    if burrata_core::safe_file::names(name).map_err(|e| refused(&e))? != 1 {
+                        return Err(refused(&"it has a second name"));
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(refused(&error)),
+            }
+        }
+    }
     let access = if journalled {
         OpenFlags::SQLITE_OPEN_READ_WRITE
     } else {
@@ -132,6 +152,21 @@ fn immutable_uri(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_journal_with_a_second_name_is_not_opened_writable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("PRAGMA user_version=3;")
+            .unwrap();
+        let journal = dir.path().join("library.sqlite-journal");
+        std::fs::write(&journal, [0; 512]).unwrap();
+        assert_eq!(inspect(&path).unwrap().unwrap().schema, 3);
+        std::fs::hard_link(&journal, dir.path().join("second")).unwrap();
+        assert!(inspect(&path).is_err());
+    }
 
     #[test]
     fn the_log_is_read_and_nothing_is_migrated_or_created() {

@@ -133,7 +133,8 @@ How a restore and a factory reset change files:
 - Nothing is touched unless the staging, recovery and profile folders are real folders (no
   link) and different ones by file identity.
 - A database is handled with its `-wal`, `-shm` and `-journal` files as one set. A link or a
-  second name is refused; a rollback journal is applied by SQLite before anything is copied.
+  second name is refused; SQLite applies a hot journal before anything is copied.
+- Cleanup removes only the file names a restore makes, then the folders if they are empty.
 - Until the first live file changes, any failure gives the restore up: the journal is removed
   and the library stays. After that, the old pair comes back from the verified recovery
   copies; the recovery archive is not needed for it.

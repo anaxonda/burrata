@@ -104,12 +104,29 @@ fn holds_something(path: &Path) -> Result<bool, String> {
     }
 }
 
-/// Let SQLite finish what a crash left: open the database once, so that a rollback journal
-/// is applied and the log taken up.
+/// Let SQLite finish what a crash left: open the database once, so that a hot journal is
+/// applied and the log taken up. A journal SQLite does not regard as hot stays, harmless.
 pub(crate) fn settle(database: &Path) -> Result<(), String> {
     if !check_set(database)? {
         return Ok(());
     }
+    open_once(database, false)
+}
+
+/// [`settle`], and everything is then in the database file itself, which may be moved or
+/// copied alone.
+pub(crate) fn make_single(database: &Path) -> Result<(), String> {
+    if !check_set(database)? {
+        return Ok(());
+    }
+    open_once(database, true)?;
+    if holds_something(&beside(database, "-wal"))? {
+        return Err(format!("{} could not be checkpointed", database.display()));
+    }
+    Ok(())
+}
+
+fn open_once(database: &Path, checkpoint: bool) -> Result<(), String> {
     step()?;
     let connection = rusqlite::Connection::open_with_flags(
         database,
@@ -119,29 +136,14 @@ pub(crate) fn settle(database: &Path) -> Result<(), String> {
     connection
         .execute_batch("PRAGMA trusted_schema=OFF; SELECT COUNT(*) FROM sqlite_master;")
         .map_err(|e| cannot("read", database, e))?;
-    connection
-        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
-        .map_err(|e| cannot("checkpoint", database, e))?;
+    if checkpoint {
+        connection
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .map_err(|e| cannot("checkpoint", database, e))?;
+    }
     connection
         .close()
-        .map_err(|(_, e)| cannot("close", database, e))?;
-    if holds_something(&beside(database, "-journal"))? {
-        return Err(format!(
-            "{} has an unfinished journal SQLite did not apply",
-            database.display()
-        ));
-    }
-    Ok(())
-}
-
-/// [`settle`], and everything is then in the database file itself, which may be moved or
-/// copied alone.
-pub(crate) fn make_single(database: &Path) -> Result<(), String> {
-    settle(database)?;
-    if holds_something(&beside(database, "-wal"))? {
-        return Err(format!("{} could not be checkpointed", database.display()));
-    }
-    Ok(())
+        .map_err(|(_, e)| cannot("close", database, e))
 }
 
 pub(crate) fn remove(path: &Path) -> Result<(), String> {
@@ -183,10 +185,45 @@ pub(crate) fn remove_dir_all(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Remove the named files from `folder`, then the folder if that left it empty. Never
+/// recursive: whatever else is in there, a folder or a mount included, stays.
+pub(crate) fn clear_folder(folder: &Path, names: &[String]) -> Result<(), String> {
+    for name in names {
+        let path = folder.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(found) if !found.is_dir() => remove(&path)?,
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(cannot("check", &path, error)),
+        }
+    }
+    step()?;
+    match fs::remove_dir(folder) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) if fs::read_dir(folder).is_ok_and(|mut left| left.next().is_some()) => {
+            eprintln!(
+                "burrata: {} holds files the restore does not know; they stay ({error})",
+                folder.display()
+            );
+            Ok(())
+        }
+        Err(error) => Err(cannot("remove", folder, error)),
+    }
+}
+
+/// Where a folder is, and what it is where the file system can say.
+fn identity(path: &Path) -> (PathBuf, Option<(u64, u64)>) {
+    (
+        fs::canonicalize(path).unwrap_or_else(|_| path.to_owned()),
+        safe_file::file_id(path).ok().filter(|(_, file)| *file != 0),
+    )
+}
+
 /// Each folder, and each one above it up to the profile, is a real folder or not there yet,
 /// and no two of them, the profile included, are the same folder.
 pub(crate) fn check_folders(profile: &Path, folders: &[&str]) -> Result<(), String> {
-    let mut seen = vec![safe_file::file_id(profile).map_err(|e| cannot("check", profile, e))?];
+    let mut seen = vec![identity(profile)];
     let mut checked = Vec::new();
     for folder in folders {
         let mut path = profile.to_owned();
@@ -201,11 +238,14 @@ pub(crate) fn check_folders(profile: &Path, folders: &[&str]) -> Result<(), Stri
                 Err(error) if error.kind() == ErrorKind::NotFound => break,
                 Err(error) => return Err(cannot("check", &path, error)),
             }
-            let id = safe_file::file_id(&path).map_err(|e| cannot("check", &path, e))?;
-            if seen.contains(&id) {
+            let (place, id) = identity(&path);
+            if seen
+                .iter()
+                .any(|(other, file)| *other == place || (id.is_some() && *file == id))
+            {
                 return Err(format!("{} is the same folder as another", path.display()));
             }
-            seen.push(id);
+            seen.push((place, id));
             checked.push(path.clone());
         }
     }

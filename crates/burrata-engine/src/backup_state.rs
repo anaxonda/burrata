@@ -357,7 +357,7 @@ fn validate_library_schema(version: i64, supported: i64) -> Result<()> {
 pub(crate) const REQUIRED_LIBRARY: &[TableSpec] = &[
     TableSpec {
         name: "works",
-        columns: &["id"],
+        columns: &["id", "title", "artist"],
     },
     TableSpec {
         name: "recordings",
@@ -379,6 +379,23 @@ pub(crate) const REQUIRED_LIBRARY: &[TableSpec] = &[
         name: "settings",
         columns: &["key", "value"],
     },
+];
+
+/// What a library of at least this schema has too: version, table, column, and what an
+/// archive without it is told.
+pub(crate) const VERSIONED_LIBRARY: &[(i64, &str, &str, &str)] = &[
+    (
+        11,
+        "playlist_ordered_entries",
+        "occurrence_id",
+        "Library schema v11 is missing playlist occurrence IDs",
+    ),
+    (
+        17,
+        "artist_manual_links",
+        "automatic_evidence",
+        "Library schema v17 is missing automatic artist link evidence",
+    ),
 ];
 
 const LIBRARY_TABLES: &[TableSpec] = &[
@@ -2828,10 +2845,10 @@ fn merge_library(
             ));
         }
     }
-    if user_version >= 11
-        && !table_columns(source, "playlist_ordered_entries")?.contains("occurrence_id")
-    {
-        return Err("Library schema v11 is missing playlist occurrence IDs".into());
+    for &(since, table, column, missing) in VERSIONED_LIBRARY {
+        if user_version >= since && !table_columns(source, table)?.contains(column) {
+            return Err(missing.into());
+        }
     }
     if user_version >= 16 {
         merge_artist_overrides(source, target, summary, user_version >= 17)?;
@@ -3364,11 +3381,6 @@ fn merge_artist_overrides(
 ) -> Result<()> {
     use crate::{artists::ArtistRef, storage::artist_links};
 
-    if has_automatic_evidence
-        && !table_columns(source, "artist_manual_links")?.contains("automatic_evidence")
-    {
-        return Err("Library schema v17 is missing automatic artist link evidence".into());
-    }
     for (table, columns, unlink) in [
         (
             "artist_manual_links",
