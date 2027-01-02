@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 /// `library.` records are never evicted with the ordinary provider caches.
 const NAMESPACE: &str = "library.ai-match.v1";
 /// Who queued a song and what was spent are no caches: cleaning up must not reset them.
-const GUEST_SONGS: &str = "library.ai-guest-songs.v1";
+pub(super) const GUEST_SONGS: &str = "library.ai-guest-songs.v1";
 /// At least this long, and for as long as the song stands in the saved queue.
 const GUEST_SONG_DAYS: i64 = 30;
 const STILL_QUEUED: &str =

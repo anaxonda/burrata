@@ -2,7 +2,11 @@
 //! selected source and render each bounded response as it arrives.
 mod public_catalog;
 
-pub use public_catalog::{enrich_deezer_search_track, find_deezer_release_recording};
+#[cfg(any(test, feature = "test-support"))]
+pub use public_catalog::TEST_LOOKUPS;
+pub use public_catalog::{
+    enrich_deezer_search_track, find_deezer_release_recording, public_id_lookup, public_track_by_id,
+};
 
 use crate::{
     acquisition::{AcquisitionManager, SlskdSearchPoll},

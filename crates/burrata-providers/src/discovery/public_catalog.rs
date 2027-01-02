@@ -189,6 +189,98 @@ fn bind_deezer_detail(
     Some((enriched, detail))
 }
 
+/// Songs a test's "provider" knows by id.
+#[cfg(any(test, feature = "test-support"))]
+pub static TEST_LOOKUPS: std::sync::Mutex<Vec<Track>> = std::sync::Mutex::new(Vec::new());
+
+/// The providers whose songs can be looked up again by id alone, with no account.
+pub fn public_id_lookup(id: &str) -> bool {
+    id.split_once(':')
+        .is_some_and(|(provider, item)| match provider {
+            "youtube" | "youtube-music" => {
+                item.len() == 11
+                    && item
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            }
+            "deezer" | "itunes" => item.parse::<u64>().is_ok_and(|n| n > 0),
+            _ => false,
+        })
+}
+
+/// One song of the public internet by its id ([`public_id_lookup`]); None when there is no such song.
+pub async fn public_track_by_id(id: &str) -> Result<Option<Track>, String> {
+    if !public_id_lookup(id) {
+        return Ok(None);
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        let known = TEST_LOOKUPS.lock().unwrap_or_else(|e| e.into_inner());
+        return Ok(known.iter().find(|track| track.id == id).cloned());
+    }
+    #[allow(unreachable_code)]
+    {
+        let (provider, item) = id.split_once(':').unwrap_or_default();
+        if provider == "deezer" {
+            let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
+            let body = isrc_crosswalk::fetch_path(&format!("/track/{item}"), &[], deadline)
+                .await
+                .map_err(|_| "Could not look up this song")?;
+            return Ok(deezer_track(&body).filter(|track| track.id == id));
+        }
+        let request = reqwest::Client::builder()
+            .timeout(REQUEST_TIMEOUT)
+            .redirect(Policy::none())
+            .build()
+            .map_err(|_| "Could not look up this song")?;
+        let watch = format!("https://www.youtube.com/watch?v={item}");
+        let request = if provider == "itunes" {
+            request
+                .get("https://itunes.apple.com/lookup")
+                .query(&[("id", item), ("country", "US")])
+        } else {
+            request
+                .get("https://www.youtube.com/oembed")
+                .query(&[("url", watch.as_str()), ("format", "json")])
+        };
+        let response = request
+            .send()
+            .await
+            .map_err(|_| "Could not look up this song")?;
+        // YouTube answers 400, 401, 403 or 404 for a video that is not public.
+        if response.status().is_client_error() && response.status().as_u16() != 429 {
+            return Ok(None);
+        }
+        let body = response
+            .error_for_status()
+            .map_err(|_| "Could not look up this song")?
+            .json::<Value>()
+            .await
+            .map_err(|_| "Could not look up this song")?;
+        if provider == "itunes" {
+            return Ok(body["results"]
+                .as_array()
+                .and_then(|rows| rows.iter().find_map(itunes_track))
+                .filter(|track| track.id == id));
+        }
+        Ok(text_field(&body["title"]).map(|title| {
+            let channel = text_field(&body["author_name"]).unwrap_or_default();
+            Track {
+                id: id.to_owned(),
+                provider: provider.into(),
+                provider_id: item.into(),
+                source_url: watch,
+                title,
+                artist: channel
+                    .strip_suffix(" - Topic")
+                    .unwrap_or(&channel)
+                    .to_owned(),
+                ..Track::default()
+            }
+        }))
+    }
+}
+
 pub(super) async fn search_deezer(
     query: &str,
     isrc: Option<&str>,

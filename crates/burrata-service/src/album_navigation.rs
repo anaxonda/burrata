@@ -1103,7 +1103,7 @@ mod tests {
             })
             .await;
         assert_ne!(guest, owner);
-        assert_eq!(party, owner);
+        assert_ne!(party, owner);
     }
 
     fn track() -> Track {
@@ -2382,7 +2382,8 @@ fn source_album_choice(track: &Track) -> Option<(AlbumChoice, ArtistReleaseRef)>
 
 fn public_membership_key(track: &Track) -> String {
     let key = cache_key(track);
-    if !burrata_store::storage::is_listening_guest_call() {
+    // Every guest, party guests too, reads and writes only what guests looked up.
+    if !burrata_store::storage::is_guest_call() {
         return key;
     }
     let access = if burrata_store::storage::catalog_credentials_allowed() {

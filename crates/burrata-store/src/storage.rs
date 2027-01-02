@@ -921,6 +921,13 @@ pub fn guest_search_scope() -> Option<GuestSearchScope> {
 }
 const GUEST_CATALOG_TRACKS: &str = "guest.public-catalog-track.v1";
 const GUEST_CATALOG_TTL: u64 = 365 * 24 * 60 * 60;
+/// Guest listings kept at most; past it the longest unused go. One row is about 500 bytes of
+/// data, so the cap is about 15 MB on disk with its index.
+pub const GUEST_LISTING_LIMIT: usize = 20_000;
+/// A listing read again is renewed when this much of its life has passed, not on every read.
+const GUEST_LISTING_RENEW_DAYS: i64 = 1;
+/// Marks that the listings guests already used were carried over once.
+const GUEST_LISTING_SEEDED: &str = "guest.listing-seeded.v1";
 /// Public details of Spotify songs looked up for guests. A cache only: it permits nothing.
 const GUEST_SPOTIFY_TRACKS: &str = "guest.spotify-track.v1";
 const GUEST_SPOTIFY_TTL: u64 = 24 * 60 * 60;
@@ -988,6 +995,157 @@ pub fn guest_catalog_id(id: &str) -> bool {
             .is_some_and(|(source, item)| {
                 matches!(source, "musicbrainz" | "discogs" | "monochrome") && !item.is_empty()
             })
+}
+
+/// The call is a guest's: what it finds becomes a guest listing.
+fn guest_listing_call() -> bool {
+    GUEST_CATALOG.try_with(|_| ()).is_ok() || is_guest_call()
+}
+
+const GUEST_LISTING_PROVIDERS: &[&str] = &[
+    "youtube",
+    "youtube-music",
+    "soundcloud",
+    "bandcamp",
+    "monochrome",
+    "itunes",
+    "deezer",
+    "musicbrainz",
+    "relisten",
+];
+
+fn guest_listing_id(id: &str) -> bool {
+    guest_catalog_id(id)
+        || id.split_once(':').is_some_and(|(provider, item)| {
+            !item.is_empty() && GUEST_LISTING_PROVIDERS.contains(&provider)
+        })
+}
+
+/// The public fields of a song a provider answered with; None for anything else.
+pub fn guest_listing(track: &Track) -> Option<Track> {
+    // A file or a saved row of the host is never a provider's answer.
+    if track.local_path.is_some() || track.asset_id.is_some() || track.favorite {
+        return None;
+    }
+    if track.provider == "catalog" {
+        return None;
+    }
+    let metadata = serde_json::to_value(track).ok()?;
+    guest_listing_from(
+        &track.id,
+        &track.provider,
+        &track.provider_id,
+        &track.source_url,
+        &metadata,
+    )
+}
+
+fn guest_listing_from(
+    id: &str,
+    provider: &str,
+    item: &str,
+    url: &str,
+    metadata: &serde_json::Value,
+) -> Option<Track> {
+    if item.is_empty()
+        || id.split_once(':') != Some((provider, item))
+        || !GUEST_LISTING_PROVIDERS.contains(&provider)
+    {
+        return None;
+    }
+    // A local URL, query credential or private stream binding is never a public source.
+    let source_url = match provider {
+        "youtube" | "youtube-music"
+            if item
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) =>
+        {
+            format!("https://www.youtube.com/watch?v={item}")
+        }
+        "bandcamp" | "soundcloud" => url::Url::parse(url)
+            .ok()
+            .filter(|u| {
+                let domain = if provider == "bandcamp" {
+                    "bandcamp.com"
+                } else {
+                    "soundcloud.com"
+                };
+                u.scheme() == "https"
+                    && u.username().is_empty()
+                    && u.password().is_none()
+                    && u.port().is_none()
+                    && u.host_str()
+                        .is_some_and(|h| h == domain || h.ends_with(&format!(".{domain}")))
+            })
+            .map(|mut u| {
+                u.set_query(None);
+                u.set_fragment(None);
+                u.to_string()
+            })
+            .unwrap_or_default(),
+        // The public concert page and the tape chosen on it.
+        "relisten" => url::Url::parse(url)
+            .ok()
+            .filter(|u| {
+                u.scheme() == "https"
+                    && u.username().is_empty()
+                    && u.password().is_none()
+                    && u.port().is_none()
+                    && u.host_str() == Some("relisten.net")
+            })
+            .map(String::from)
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+    // Older imports can carry field-level overrides directly in a listing.
+    // Never substitute a manually supplied value for a provider field.
+    let public = |key: &str| metadata["provenance"]["manualFields"][key] != true;
+    let text = |key: &str| {
+        metadata[key]
+            .as_str()
+            .filter(|_| public(key))
+            .map(str::to_owned)
+    };
+    Some(Track {
+        id: id.to_owned(),
+        provider: provider.into(),
+        provider_id: item.into(),
+        source_url,
+        title: text("title").unwrap_or_default(),
+        artist: text("artist").unwrap_or_default(),
+        album: text("album"),
+        version: text("version").filter(|_| provider == "relisten"),
+        duration_seconds: metadata["durationSeconds"]
+            .as_f64()
+            .filter(|_| public("durationSeconds")),
+        ..Default::default()
+    })
+}
+
+/// Insert or refresh guest listings, then keep the table at its cap.
+fn write_guest_listings(conn: &Connection, tracks: impl IntoIterator<Item = Track>) -> Result<()> {
+    let expiry =
+        (chrono::Utc::now() + chrono::Duration::seconds(GUEST_CATALOG_TTL as i64)).to_rfc3339();
+    let mut written = false;
+    for track in tracks {
+        conn.prepare_cached(
+            "INSERT INTO provider_cache(namespace,key,payload,expires_at) VALUES(?1,?2,?3,?4)
+             ON CONFLICT(namespace,key) DO UPDATE SET payload=excluded.payload,expires_at=excluded.expires_at",
+        )
+        .map_err(err)?
+        .execute(params![GUEST_CATALOG_TRACKS, track.id, encode(&track)?, expiry])
+        .map_err(err)?;
+        written = true;
+    }
+    if written {
+        conn.execute(
+            "DELETE FROM provider_cache WHERE namespace=?1 AND key IN (SELECT key FROM provider_cache
+             WHERE namespace=?1 ORDER BY expires_at DESC,key LIMIT -1 OFFSET ?2)",
+            params![GUEST_CATALOG_TRACKS, GUEST_LISTING_LIMIT as i64],
+        )
+        .map_err(err)?;
+    }
+    Ok(())
 }
 
 /// Reserved collection identity for the automatically populated Downloads view.
@@ -2047,6 +2205,7 @@ impl Store {
         beat_prints::initialize(&conn)?;
         download_operations::initialize(&conn)?;
         enrichment::initialize(&conn)?;
+        Self::seed_guest_listings(&mut conn)?;
         mark(crate::startup_phases::Phase::Migrations);
         backfill_asset_durations(&conn)?;
         // Cache budget checks and LRU eviction intentionally exclude library
@@ -3699,7 +3858,8 @@ impl Store {
     /// Cache a provider or discovery result without adding it to the user's Library.
     /// Existing saved membership is monotonic, so enrichment cannot demote it.
     pub fn cache_track(&self, track: &Track) -> Result<Track> {
-        if GUEST_CATALOG.try_with(|_| ()).is_ok() {
+        // A guest never gets the host's stored row back: it may carry the host's edits.
+        if guest_listing_call() {
             self.cache_missing_tracks(std::slice::from_ref(track))?;
             return Ok(track.clone());
         }
@@ -3738,6 +3898,9 @@ impl Store {
             if !cached {
                 upsert_track(&tx, track, false)?;
             }
+        }
+        if guest_listing_call() && !catalog_request_is_read_only() {
+            write_guest_listings(&tx, tracks.iter().filter_map(guest_listing))?;
         }
         tx.commit().map_err(err)
     }
@@ -3881,11 +4044,25 @@ impl Store {
             )
             .map_err(err)
     }
-    /// Exact provider listing only. Never hydrate, join the canonical recording,
-    /// apply manual_metadata, load assets, or return arbitrary provenance.
+    /// The guest listing of this id only. Never the host's catalog.
     pub fn public_catalog_track(&self, id: &str) -> Result<Option<Track>> {
-        let conn = self.lock_read_connection()?;
-        Self::public_listing(&conn, id)
+        let found = Self::public_listing(&*self.lock_read_connection()?, id)?;
+        if found.is_some() {
+            self.renew_guest_listing(id);
+        }
+        Ok(found)
+    }
+
+    /// Keep a song looked up on the public internet for a guest; gives its guest listing.
+    pub fn cache_guest_lookup(&self, track: &Track) -> Result<Track> {
+        let public = guest_listing(track).ok_or("Invalid public song")?;
+        // Playing and queueing need a catalog row; one already there is left as it is.
+        self.cache_missing_tracks(std::slice::from_ref(&public))?;
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        write_guest_listings(&tx, [public.clone()])?;
+        tx.commit().map_err(err)?;
+        Ok(public)
     }
 
     /// Keep what a public catalog page returned to a guest, so the guest can
@@ -3911,8 +4088,13 @@ impl Store {
             isrc: track.isrc.clone(),
             ..Default::default()
         };
-        let value = serde_json::to_value(public).map_err(err)?;
-        self.set_provider_cache(GUEST_CATALOG_TRACKS, &track.id, &value, GUEST_CATALOG_TTL)
+        if catalog_request_is_read_only() {
+            return Ok(());
+        }
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        write_guest_listings(&tx, [public])?;
+        tx.commit().map_err(err)
     }
 
     /// Keep a looked-up Spotify song for a while, with its public details only; gives that copy.
@@ -3971,119 +4153,103 @@ impl Store {
             .and_then(guest_spotify_projection))
     }
 
+    /// A song as guests may see it: only what guests themselves looked up, never the host's
+    /// catalog, so whether the host has or looked up a song cannot be told from an answer.
     fn public_listing(conn: &Connection, id: &str) -> Result<Option<Track>> {
-        let Some((provider, item)) = id.split_once(':') else {
+        if !guest_listing_id(id) {
             return Ok(None);
-        };
-        if provider == "catalog" {
-            if !guest_catalog_id(id) {
-                return Ok(None);
-            }
-            let row: Option<(String, String)> = conn
-                .query_row(
-                    "SELECT payload,expires_at FROM provider_cache WHERE namespace=?1 AND key=?2",
-                    params![GUEST_CATALOG_TRACKS, id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-                .map_err(err)?;
-            return match row {
-                Some((raw, expires)) if expires > chrono::Utc::now().to_rfc3339() => {
-                    Ok(Some(decode(raw)?))
-                }
-                _ => Ok(None),
-            };
         }
-        if item.is_empty()
-            || !matches!(
-                provider,
-                "youtube"
-                    | "youtube-music"
-                    | "soundcloud"
-                    | "bandcamp"
-                    | "monochrome"
-                    | "itunes"
-                    | "deezer"
-                    | "musicbrainz"
-                    | "relisten"
+        let row: Option<(String, String)> = conn
+            .query_row(
+                "SELECT payload,expires_at FROM provider_cache WHERE namespace=?1 AND key=?2",
+                params![GUEST_CATALOG_TRACKS, id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
-        {
-            return Ok(None);
-        }
-        let row:Option<(String,String)>=conn.query_row(
-            "SELECT metadata,source_url FROM catalog_listings WHERE id=?1 AND provider=?2 AND provider_id=?3",
-            params![id,provider,item],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(err)?;
-        let Some((raw, url)) = row else {
-            return Ok(None);
-        };
-        let metadata: serde_json::Value = decode(raw)?;
-        // A local URL, query credential or private stream binding is never a public source.
-        let source_url = match provider {
-            "youtube" | "youtube-music"
-                if item
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) =>
-            {
-                format!("https://www.youtube.com/watch?v={item}")
+            .optional()
+            .map_err(err)?;
+        match row {
+            Some((raw, expires)) if expires > chrono::Utc::now().to_rfc3339() => {
+                Ok(Some(decode(raw)?))
             }
-            "bandcamp" | "soundcloud" => url::Url::parse(&url)
-                .ok()
-                .filter(|u| {
-                    let domain = if provider == "bandcamp" {
-                        "bandcamp.com"
-                    } else {
-                        "soundcloud.com"
-                    };
-                    u.scheme() == "https"
-                        && u.username().is_empty()
-                        && u.password().is_none()
-                        && u.port().is_none()
-                        && u.host_str()
-                            .is_some_and(|h| h == domain || h.ends_with(&format!(".{domain}")))
-                })
-                .map(|mut u| {
-                    u.set_query(None);
-                    u.set_fragment(None);
-                    u.to_string()
-                })
-                .unwrap_or_default(),
-            // The public concert page and the tape chosen on it.
-            "relisten" => url::Url::parse(&url)
-                .ok()
-                .filter(|u| {
-                    u.scheme() == "https"
-                        && u.username().is_empty()
-                        && u.password().is_none()
-                        && u.port().is_none()
-                        && u.host_str() == Some("relisten.net")
-                })
-                .map(String::from)
-                .unwrap_or_default(),
-            _ => String::new(),
+            _ => Ok(None),
+        }
+    }
+
+    /// A used listing lives on, so the cap drops the longest unused first. Best effort: a busy
+    /// writer leaves the renewal to the next use.
+    fn renew_guest_listing(&self, id: &str) {
+        let now = chrono::Utc::now();
+        let stale = now + chrono::Duration::seconds(GUEST_CATALOG_TTL as i64)
+            - chrono::Duration::days(GUEST_LISTING_RENEW_DAYS);
+        let Ok(_restore_lease) = self.try_library_write() else {
+            return;
         };
-        // Older imports can carry field-level overrides directly in a listing.
-        // Never substitute a manually supplied value for a provider field.
-        let public = |key: &str| metadata["provenance"]["manualFields"][key] != true;
-        let text = |key: &str| {
-            metadata[key]
-                .as_str()
-                .filter(|_| public(key))
-                .map(str::to_owned)
+        if let Ok(writer) = self.connection.try_lock() {
+            let _ = writer.execute(
+                "UPDATE provider_cache SET expires_at=?3 WHERE namespace=?1 AND key=?2 AND expires_at<?4",
+                params![
+                    GUEST_CATALOG_TRACKS,
+                    id,
+                    (now + chrono::Duration::seconds(GUEST_CATALOG_TTL as i64)).to_rfc3339(),
+                    stale.to_rfc3339()
+                ],
+            );
+        }
+    }
+
+    /// Once: the songs guests already saved or queued keep working. From the provider's own
+    /// fields of the stored listing only, never the host's edits, files or private addresses.
+    fn seed_guest_listings(conn: &mut Connection) -> Result<()> {
+        let seeded: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM provider_cache WHERE namespace=?1)",
+                [GUEST_LISTING_SEEDED],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        if seeded {
+            return Ok(());
+        }
+        let tx = conn.transaction().map_err(err)?;
+        let found = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id,provider,provider_id,source_url,metadata FROM catalog_listings
+                     WHERE id IN (SELECT listing_id FROM playlist_guest_entries WHERE guest=1
+                                  UNION SELECT key FROM provider_cache WHERE namespace=?1)
+                     LIMIT ?2",
+                )
+                .map_err(err)?;
+            let rows = stmt
+                .query_map(
+                    params![ai_match::GUEST_SONGS, GUEST_LISTING_LIMIT as i64],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, String>(4)?,
+                        ))
+                    },
+                )
+                .map_err(err)?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(err)?
         };
-        Ok(Some(Track {
-            id: id.to_owned(),
-            provider: provider.into(),
-            provider_id: item.into(),
-            source_url,
-            title: text("title").unwrap_or_default(),
-            artist: text("artist").unwrap_or_default(),
-            album: text("album"),
-            version: text("version").filter(|_| provider == "relisten"),
-            duration_seconds: metadata["durationSeconds"]
-                .as_f64()
-                .filter(|_| public("durationSeconds")),
-            ..Default::default()
-        }))
+        let listings = found
+            .into_iter()
+            .filter_map(|(id, provider, item, url, raw)| {
+                let metadata = decode::<serde_json::Value>(raw).ok()?;
+                guest_listing_from(&id, &provider, &item, &url, &metadata)
+            });
+        write_guest_listings(&tx, listings)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO provider_cache(namespace,key,payload,expires_at) VALUES(?1,'1','true','9999-12-31T23:59:59Z')",
+            [GUEST_LISTING_SEEDED],
+        )
+        .map_err(err)?;
+        tx.commit().map_err(err)
     }
 
     /// The predicate checks the snapshots in this batch without taking any locks.
@@ -19380,7 +19546,10 @@ mod tests {
             artist: "Artist".into(),
             ..Default::default()
         };
+        // The host's own lookup is not a guest's.
         store.cache_track(&listing).unwrap();
+        assert!(store.public_catalog_track(&listing.id).unwrap().is_none());
+        GUEST_CATALOG.sync_scope((), || store.cache_track(&listing).unwrap());
         let before = store.public_catalog_track(&listing.id).unwrap().unwrap();
         let private = Track {
             local_path: Some("/private/path".into()),
@@ -19410,6 +19579,114 @@ mod tests {
             .public_catalog_track("local:secret")
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn a_guest_gets_its_own_row_back_and_a_listing_without_the_host_details() {
+        let (_dir, store) = db();
+        let song = Track {
+            id: "youtube:abcdefghijk".into(),
+            provider: "youtube".into(),
+            provider_id: "abcdefghijk".into(),
+            title: "Public".into(),
+            artist: "Artist".into(),
+            ..Default::default()
+        };
+        store
+            .save_track(&Track {
+                local_path: Some("/private/path".into()),
+                favorite: true,
+                provenance: serde_json::json!({"rating":5,"notes":"private"}),
+                ..song.clone()
+            })
+            .unwrap();
+        store
+            .lock_connection()
+            .unwrap()
+            .execute(
+                r#"UPDATE recordings SET manual_metadata='{"title":"Private edit"}' WHERE id=?1"#,
+                [&song.id],
+            )
+            .unwrap();
+        assert!(store.public_catalog_track(&song.id).unwrap().is_none());
+        let back = GUEST_CATALOG.sync_scope((), || store.cache_track(&song).unwrap());
+        assert_eq!(back, song);
+        let public = store.public_catalog_track(&song.id).unwrap().unwrap();
+        assert_eq!(public.title, "Public");
+        assert!(public.local_path.is_none() && !public.favorite && public.provenance.is_null());
+    }
+
+    #[test]
+    fn upgrading_carries_over_only_songs_guests_used_with_provider_fields() {
+        let (dir, store) = db();
+        let song = |item: &str| Track {
+            id: format!("soundcloud:{item}"),
+            provider: "soundcloud".into(),
+            provider_id: item.into(),
+            source_url: format!("https://soundcloud.com/a/{item}?secret_token=private"),
+            title: "Provider title".into(),
+            artist: "Artist".into(),
+            local_path: Some("/private/path".into()),
+            ..Default::default()
+        };
+        let (used, unused) = (song("1"), song("2"));
+        store.save_track(&used).unwrap();
+        store.save_track(&unused).unwrap();
+        store
+            .lock_connection()
+            .unwrap()
+            .execute(
+                r#"UPDATE recordings SET manual_metadata='{"title":"Private edit"}' WHERE id=?1"#,
+                [&used.id],
+            )
+            .unwrap();
+        store
+            .remember_guest_songs_from([used.id.as_str()], "guest")
+            .unwrap();
+        store
+            .lock_connection()
+            .unwrap()
+            .execute(
+                "DELETE FROM provider_cache WHERE namespace=?1",
+                [GUEST_LISTING_SEEDED],
+            )
+            .unwrap();
+        drop(store);
+        let store = Store::open_for_test(&dir.path().join("library.sqlite")).unwrap();
+        let public = store.public_catalog_track(&used.id).unwrap().unwrap();
+        assert_eq!(public.title, "Provider title");
+        assert_eq!(public.source_url, "https://soundcloud.com/a/1");
+        assert!(public.local_path.is_none());
+        assert!(store.public_catalog_track(&unused.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_guest_listing_cap_drops_the_longest_unused() {
+        let (_dir, store) = db();
+        let song = |i: usize| Track {
+            id: format!("itunes:{i}"),
+            provider: "itunes".into(),
+            provider_id: i.to_string(),
+            title: "Song".into(),
+            ..Default::default()
+        };
+        let all: Vec<_> = (1..=GUEST_LISTING_LIMIT).map(song).collect();
+        GUEST_CATALOG.sync_scope((), || store.cache_missing_tracks(&all).unwrap());
+        // Song 1 was last used long ago, song 2 too but it is read again now.
+        store
+            .lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE provider_cache SET expires_at=?1 WHERE key IN ('itunes:1','itunes:2')",
+                [(chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339()],
+            )
+            .unwrap();
+        assert!(store.public_catalog_track("itunes:2").unwrap().is_some());
+        store
+            .cache_guest_lookup(&song(GUEST_LISTING_LIMIT + 1))
+            .unwrap();
+        assert!(store.public_catalog_track("itunes:1").unwrap().is_none());
+        assert!(store.public_catalog_track("itunes:2").unwrap().is_some());
     }
 
     #[test]
@@ -19508,7 +19785,7 @@ mod tests {
             ..track("public", "")
         };
         let private = track("private", "");
-        store.cache_track(&public).unwrap();
+        store.cache_guest_lookup(&public).unwrap();
         store.save_track(&private).unwrap();
         let save = |id: &str, tracks: &[(String, bool)], allowed: bool| {
             store.save_guest_playlist("guest", id, "Mix", tracks, false, Some(&[]), false, || {

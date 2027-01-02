@@ -146,7 +146,7 @@ async fn a_tape_song_keeps_its_identity_and_plays_only_from_its_tape() {
     assert_eq!(track.provenance["downloadable"], false);
 
     // Liked, in a playlist, in the saved queue and read for history: the same song.
-    let public = ctx.store.public_catalog_track(&track.id).unwrap().unwrap();
+    let public = burrata_store::storage::guest_listing(&track).unwrap();
     assert_eq!(
         (&public.source_url, &public.version),
         (&track.source_url, &track.version)

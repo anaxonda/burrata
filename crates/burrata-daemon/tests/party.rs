@@ -1224,9 +1224,7 @@ fn public_row(source: &RunningDaemon, dir: &Path, owned: bool) -> Track {
         ..Default::default()
     };
     let store = &source.service.ctx.store;
-    store
-        .cache_missing_tracks(std::slice::from_ref(&row))
-        .unwrap();
+    store.cache_guest_lookup(&row).unwrap();
     if !owned {
         return row;
     }

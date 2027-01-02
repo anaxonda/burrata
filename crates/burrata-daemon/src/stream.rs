@@ -1297,6 +1297,36 @@ async fn public_spotify_track(
         .ok_or(Refused::Spotify(GuestSpotifyLookupFailure::Unavailable))
 }
 
+/// A song no guest has looked up: looked up on the public internet by its id, whatever the host has.
+async fn public_online_track(
+    ctx: &burrata_service::ServiceCtx,
+    device_id: &str,
+    id: &str,
+) -> Result<Track, Refused> {
+    if !burrata_providers::discovery::public_id_lookup(id) {
+        return Err(Refused::NotAllowed);
+    }
+    if !guest_online_turn(
+        &format!("id-lookup:{device_id}"),
+        GUEST_ONLINE_SIGNS_PER_WINDOW,
+    ) {
+        return Err(Refused::TryAgain);
+    }
+    let found = tokio::time::timeout(
+        Duration::from_secs(10),
+        burrata_providers::discovery::public_track_by_id(id),
+    )
+    .await
+    .map_err(|_| Refused::TryAgain)?
+    .map_err(|_| Refused::TryAgain)?
+    .ok_or(Refused::NotAllowed)?;
+    let store = ctx.store.clone();
+    tokio::task::spawn_blocking(move || store.cache_guest_lookup(&found))
+        .await
+        .map_err(|_| Refused::TryAgain)?
+        .map_err(|_| Refused::TryAgain)
+}
+
 /// Rate-limit how many public online tracks one guest can have the host resolve and proxy.
 fn guest_online_budget(device_id: &str, signing: bool) -> bool {
     !signing || guest_online_turn(device_id, GUEST_ONLINE_SIGNS_PER_WINDOW)
@@ -1536,11 +1566,14 @@ pub(crate) async fn authorize_guest_stream(
             let track = if spotify_online {
                 public_spotify_track(ctx, &device.id, id).await?
             } else {
-                tokio::task::spawn_blocking(move || store.public_catalog_track(&key))
+                let known = tokio::task::spawn_blocking(move || store.public_catalog_track(&key))
                     .await
                     .map_err(|_| Refused::NotAllowed)?
-                    .map_err(|_| Refused::NotAllowed)?
-                    .ok_or(Refused::NotAllowed)?
+                    .map_err(|_| Refused::NotAllowed)?;
+                match known {
+                    Some(track) => track,
+                    None => public_online_track(ctx, &device.id, id).await?,
+                }
             };
             (track, true)
         }

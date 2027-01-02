@@ -1438,7 +1438,12 @@ async fn guest_public_download_after_restart_and_rejoin() {
         artist: "Public artist".into(),
         ..Default::default()
     };
-    first.service.ctx.store.cache_track(&listing).unwrap();
+    first
+        .service
+        .ctx
+        .store
+        .cache_guest_lookup(&listing)
+        .unwrap();
     first.shutdown().await;
     let daemon = boot().await.unwrap();
     let store = &daemon.service.ctx.store;
@@ -1622,6 +1627,95 @@ async fn guest_album_page_rows_play_and_say_nothing_about_the_host() {
         .await
         .is_err());
     daemon.shutdown().await;
+}
+
+/// Two hosts, one of which owns the song (with an edit) and looked it up: a guest's answers
+/// are the same on both, before and after the public lookup knows the song.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_guest_cannot_tell_whether_the_host_has_a_song() {
+    use crate::{guest_access::GuestPermissions, tokens::Tier};
+    const ID: &str = "youtube:twohostsAAA";
+    let song = Track {
+        id: ID.into(),
+        provider: "youtube".into(),
+        provider_id: "twohostsAAA".into(),
+        title: "Public title".into(),
+        artist: "Public artist".into(),
+        ..Default::default()
+    };
+    let mut hosts = Vec::new();
+    for owns in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = crate::DaemonConfig::new(dir.path().join("data"));
+        config.start_playback = false;
+        config.use_memory_credentials();
+        let daemon = crate::start(config).await.unwrap();
+        if owns {
+            daemon
+                .service
+                .ctx
+                .store
+                .save_track(&Track {
+                    title: "Host edit".into(),
+                    local_path: Some("/private/host.flac".into()),
+                    favorite: true,
+                    ..song.clone()
+                })
+                .unwrap();
+        }
+        let (_, token) = daemon
+            .devices
+            .create_guest(
+                "guest-two-hosts",
+                Tier::Read,
+                None,
+                Some(GuestPermissions {
+                    search_online: true,
+                    save_to_device: true,
+                    library_access: Some(Default::default()),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        let device = daemon.devices.authenticate(&token).unwrap();
+        hosts.push((daemon, device, dir));
+    }
+    for known in [false, true] {
+        *burrata_providers::discovery::TEST_LOOKUPS.lock().unwrap() =
+            if known { vec![song.clone()] } else { vec![] };
+        let mut answers = Vec::new();
+        for (daemon, device, _) in &hosts {
+            let ids = vec![ID.to_owned()];
+            let listed =
+                guest_record_visibility(&daemon.service.ctx, &daemon.devices, device, &ids)
+                    .await
+                    .unwrap();
+            let grant = authorize_guest_stream(
+                &daemon.service.ctx,
+                &daemon.devices,
+                Some(device),
+                ID,
+                false,
+                true,
+            )
+            .await
+            .map(|grant| (grant.public_only, grant.track));
+            let after = daemon.service.ctx.store.public_catalog_track(ID).unwrap();
+            answers.push((listed, grant, after));
+        }
+        assert_eq!(answers[0], answers[1], "known: {known}");
+        assert_eq!(answers[0].1.is_ok(), known);
+        if let Ok((_, Some(track))) = &answers[0].1 {
+            assert_eq!(track.title, "Public title");
+        }
+    }
+    burrata_providers::discovery::TEST_LOOKUPS
+        .lock()
+        .unwrap()
+        .clear();
+    for (daemon, ..) in hosts {
+        daemon.shutdown().await;
+    }
 }
 
 /// A signed-in Spotify that knows every well-formed id and counts its lookups. Set `.1` to
@@ -2969,7 +3063,7 @@ async fn guest_public_plan_is_independent_of_host_assets_and_choices() {
                 duration_seconds: Some(230.0),
                 ..Default::default()
             };
-            store.cache_track(&listing).unwrap();
+            store.cache_guest_lookup(&listing).unwrap();
             let expected = store.public_catalog_track(id).unwrap().unwrap();
             if owned {
                 let alternate = Track {
@@ -3196,6 +3290,12 @@ async fn a_public_id_a_guest_saved_is_served_from_the_public_source_only() {
         } else {
             store.cache_track(&listing).unwrap();
         }
+        store
+            .cache_guest_lookup(&Track {
+                local_path: None,
+                ..listing.clone()
+            })
+            .unwrap();
         // What the public source and the host's own plan would each give.
         let expected = store.public_catalog_track(id).unwrap().unwrap();
         let mut public = plan(station(url.clone()));
@@ -4004,7 +4104,7 @@ impl Guest {
         let daemon = crate::start(config).await.unwrap();
         let store = &daemon.service.ctx.store;
         store
-            .cache_track(&Track {
+            .cache_guest_lookup(&Track {
                 id: SONG.into(),
                 provider: "youtube".into(),
                 provider_id: "abcdefghijk".into(),
@@ -4533,7 +4633,7 @@ async fn a_lookup_nobody_wants_any_more_stops() {
         provider_id: "lmnopqrstuv".into(),
         ..guest.track.clone()
     };
-    store.cache_track(&track).unwrap();
+    store.cache_guest_lookup(&track).unwrap();
     let track = store.public_catalog_track(other).unwrap().unwrap();
     let found = online("https://media.example/a", Container::WebmOpus);
     guest.finds(&found);
