@@ -3095,7 +3095,7 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
   font-variant-numeric: tabular-nums;
 }
 /* Rave casts no shadows: no glow under filled buttons or the playing mark. */
-.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.row-actions .row-download, .row-actions .row-download:hover, .primary, .primary:active, .notification-stack .banner, .dropdown-menu, .bookmark-marker, .portrait, .info-content) {
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.row-actions .row-download, .row-actions .row-download:hover, .primary, .primary:active, .notification-stack .banner, .dropdown-menu, .bookmark-marker, .portrait, .info-content, .playlist-hero-cover) {
   box-shadow: none;
 }
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) .playing-indicator {
