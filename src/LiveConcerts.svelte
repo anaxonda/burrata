@@ -88,10 +88,10 @@
     matchesListFilter(current.find, show.date, show.venue?.name, show.venue?.location));
   const loaded = $derived.by(() => {
     const current = navigation.current.page;
-    if (current.kind === "show" || !current.results) return { total: 0, shown: 0, more: false, noun: "show" };
+    if (current.kind === "show" || !current.results) return { total: 0, shown: 0, more: false, noun: "concert" };
     // A collection is narrowed where it is kept, so every loaded row is shown.
     if (current.kind === "collection") return { total: current.results.total, shown: current.results.total, more: false, noun: "recording" };
-    if (current.kind === "shows") return { total: current.results.shows.length, shown: listed(current).length, more: current.results.truncated || current.results.next.length > 0, noun: "show" };
+    if (current.kind === "shows") return { total: current.results.shows.length, shown: listed(current).length, more: current.results.truncated || current.results.next.length > 0, noun: "concert" };
     switch (current.kind) {
       case "artists": return { total: current.results.artists.length, shown: current.results.artists.filter(row => matchesListFilter(loadedFilter, row.name)).length, more: current.results.truncated, noun: "artist" };
       case "venues": return { total: current.results.venues.length, shown: current.results.venues.filter(row => matchesListFilter(loadedFilter, row.name, row.location)).length, more: current.results.truncated || current.results.nextOffset !== null, noun: "venue" };
