@@ -120,8 +120,13 @@ mod tests {
     #[test]
     fn the_log_is_read_and_nothing_is_migrated_or_created() {
         let dir = tempfile::tempdir().unwrap();
-        // A name that a URI would cut short.
-        let path = dir.path().join("a #1?.sqlite");
+        // A name that a URI would cut short. Windows allows no '?' in a name.
+        let name = if cfg!(windows) {
+            "a #1%.sqlite"
+        } else {
+            "a #1?.sqlite"
+        };
+        let path = dir.path().join(name);
         let writer = Connection::open(&path).unwrap();
         writer.execute_batch("PRAGMA user_version=3;").unwrap();
         drop(writer);

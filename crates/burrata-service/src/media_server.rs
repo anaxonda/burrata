@@ -1568,6 +1568,7 @@ impl Service {
                         decoder_fingerprint: None,
                     }),
                     cenc: None,
+                    transport: Default::default(),
                 },
                 quality: json!({"sourceKind":"stream","provider":self.protocol.provider(),"analysisSourceId":analysis_id}),
                 candidate: None,
@@ -2468,6 +2469,7 @@ mod tests {
                 headers: Vec::new(),
                 decoder_hint: None,
                 cenc: None,
+                transport: Default::default(),
             },
             quality: json!({}),
             candidate: Some(Candidate {

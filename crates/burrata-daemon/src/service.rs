@@ -317,7 +317,11 @@ impl Handler for DaemonService {
         // Host availability applies to the embedded window too.
         // Anything `lists` offers to the host itself may be called. A host with no login window also
         // takes the sign-in call: its handler answers with a hint to sign in on a device and sync.
-        let login_hint = spec.name == LOGIN_WINDOW_TOOL && self.ctx.provider_session.is_some();
+        // An assistant of a player with a window is not one of them: it is refused like every
+        // other tool that drives the window, before its arguments are looked at.
+        let login_hint = spec.name == LOGIN_WINDOW_TOOL
+            && self.ctx.provider_session.is_some()
+            && !(LOCAL_ASSISTANT.try_with(|_| ()).is_ok() && self.ctx.window_bridge.is_some());
         if !self.lists(spec, true) && !login_hint {
             return Err(unsupported(&format!(
                 "{} (it drives the desktop window)",

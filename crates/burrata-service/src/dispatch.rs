@@ -804,7 +804,8 @@ mod tests {
                 "remove_unsorted_library_entries",
                 "import_onetagger_discogs",
                 "index_folder",
-                "detect_beat_again"
+                "detect_beat_again",
+                "remove_playback_history_entry"
             ]
         );
         let mock = Mock::default();

@@ -324,6 +324,8 @@ pub struct Duties {
     pub own_window: bool,
 }
 
+const NEWER: &str = "A newer Burrata has used this library. Update Burrata to open it.";
+
 /// [`examine`] for a server with [`Duties`] on the app's library.
 pub fn examine_as(dir: &Path, own: &str, claimed: bool, duties: Duties) -> Result<Library, String> {
     if !dir.try_exists().map_err(|error| error.to_string())? {
@@ -355,7 +357,7 @@ pub fn examine_as(dir: &Path, own: &str, claimed: bool, duties: Duties) -> Resul
         .chain(&set_aside)
         .any(|facts| facts.schema > latest)
     {
-        return Err("A newer Burrata has used this library. Update Burrata to open it.".into());
+        return Err(NEWER.into());
     }
     let mut identity = facts.as_ref().and_then(|facts| facts.identity.clone());
     if identity.is_none() {
@@ -589,7 +591,14 @@ mod tests {
         drop(store);
         fs::write(dir.path().join(LIBRARY_FILE), [7u8; 4096]).unwrap();
         assert!(examined(dir.path()).is_err(), "nothing is pending");
-        fs::write(dir.path().join(".burrata-pending-restore.json"), "{}").unwrap();
+        let journal = serde_json::json!({
+            "transactionId": "00000000-0000-4000-8000-000000000001",
+            "snapshotId": "00000000-0000-4000-8000-000000000002",
+            "stageDirectory": "", "recoveryDirectory": "", "recoveryArchive": "",
+            "mode": "replace", "phase": "swapping", "hadLibrary": true, "hadHistory": true,
+        });
+        let path = dir.path().join(".burrata-pending-restore.json");
+        fs::write(&path, journal.to_string()).unwrap();
         let duties = Duties {
             finishes: true,
             own_window: false,

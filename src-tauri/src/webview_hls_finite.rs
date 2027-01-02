@@ -907,7 +907,7 @@ mod tests {
                 let signature = ["new", "next", "last"].get(attempt).copied().unwrap_or("unexpected");
                 let input = format!("http://{address}/album.m3u8?signature={signature}");
                 Box::pin(async move {
-                    Ok(AudioSource { input, ffmpeg: Default::default(), headers: Vec::new(), decoder_hint: None, cenc: None })
+                    Ok(AudioSource { input, ffmpeg: Default::default(), headers: Vec::new(), decoder_hint: None, cenc: None, transport: Default::default() })
                 })
             }) as super::super::super::NativeSourceRefresh
         };

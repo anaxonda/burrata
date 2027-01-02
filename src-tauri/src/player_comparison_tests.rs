@@ -99,7 +99,15 @@ fn seed(daemon: &RunningDaemon, root: &Path) {
     // playlists of its own while the two sides are being compared.
     settings.playlist_mirroring_enabled = false;
     store.save_settings(&settings).unwrap();
-    std::fs::write(music.join("made-up.m3u8"), "#EXTM3U\none.wav\ntwo.wav\n").unwrap();
+    let playlist = music.join("made-up.m3u8");
+    std::fs::write(&playlist, "#EXTM3U\none.wav\ntwo.wav\n").unwrap();
+    // A fixed time: both copies of the library must report the same one.
+    std::fs::File::options()
+        .write(true)
+        .open(&playlist)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000))
+        .unwrap();
     std::fs::write(music.join("import.wav"), silent_wav()).unwrap();
     for (id, title) in [("one", "First Song"), ("two", "Second Song")] {
         let path = music.join(format!("{id}.wav"));
@@ -124,6 +132,7 @@ fn made_up(id: &str, title: &str) -> Track {
         title: title.into(),
         duration_seconds: Some(4.0),
         local_availability: "available".into(),
+        date_added: Some(json!("2020-01-01T00:00:00+00:00")),
         provenance: json!({"detailsFetchedAt": chrono::Utc::now().to_rfc3339()}),
         ..Default::default()
     }
@@ -168,8 +177,15 @@ fn in_profile(value: &Value, root: &Path) -> Value {
 }
 
 /// `$LIB` for the profile's own folder, times and build facts dropped, generated ids numbered by
-/// first appearance. Everything else, including which keys exist, must match.
-fn normalise(value: &mut Value, root: &str, ids: &mut Vec<String>) {
+/// first appearance. A track added while the test ran (an import) was added at another moment on
+/// each side: its `dateAdded` must be a time since `started`. Everything else, including which
+/// keys exist, must match.
+fn normalise(
+    value: &mut Value,
+    root: &str,
+    ids: &mut Vec<String>,
+    started: chrono::DateTime<chrono::Utc>,
+) {
     match value {
         Value::Object(object) => {
             object.retain(|key, _| {
@@ -186,13 +202,22 @@ fn normalise(value: &mut Value, root: &str, ids: &mut Vec<String>) {
                             | "buildId"
                     ))
             });
+            if let Some(added) = object.get_mut("dateAdded") {
+                if added
+                    .as_str()
+                    .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+                    .is_some_and(|time| time >= started)
+                {
+                    *added = json!("$DURING_THE_TEST");
+                }
+            }
             for child in object.values_mut() {
-                normalise(child, root, ids);
+                normalise(child, root, ids, started);
             }
         }
         Value::Array(items) => {
             for child in items {
-                normalise(child, root, ids);
+                normalise(child, root, ids, started);
             }
         }
         Value::String(text) => {
@@ -211,6 +236,7 @@ fn normalise(value: &mut Value, root: &str, ids: &mut Vec<String>) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_window_gets_the_answers_the_app_gets() {
+    let started = chrono::Utc::now();
     let dir = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(dir.path()).unwrap();
     let (app_root, player_root) = (root.join("app"), root.join("player"));
@@ -317,11 +343,13 @@ async fn the_window_gets_the_answers_the_app_gets() {
             &mut app_answer,
             &app_root.to_string_lossy(),
             &mut Vec::new(),
+            started,
         );
         normalise(
             &mut player_answer,
             &player_root.to_string_lossy(),
             &mut Vec::new(),
+            started,
         );
         if app_answer != player_answer {
             differences.push(format!(

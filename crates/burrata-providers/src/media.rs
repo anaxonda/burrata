@@ -3705,6 +3705,14 @@ fn tag_media(path: &Path, track: &Track, cover: Option<Vec<u8>>) -> Result<(), S
         }
         tag.insert_text(ItemKey::Comment, details.join("\n"));
     }
+    if track.provider == crate::relisten::PROVIDER {
+        // Where the recording is from, and who taped it when the tape says.
+        let tape = track.provenance["concert"]["tape"]
+            .as_str()
+            .unwrap_or_default();
+        let comment = format!("{}\n{tape}", track.source_url);
+        tag.insert_text(ItemKey::Comment, comment.trim().to_owned());
+    }
     for (key, value) in [
         (ItemKey::Label, track.label.clone()),
         (ItemKey::Bpm, track.bpm.map(|n| n.to_string())),

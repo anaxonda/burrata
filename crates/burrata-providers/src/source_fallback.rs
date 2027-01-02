@@ -55,6 +55,8 @@ pub fn validate(settings: &Settings) -> Result<(), String> {
 }
 pub fn may_switch(job: &DownloadJob, error: &str, settings: &Settings, cancelled: bool) -> bool {
     settings.download_fallback_enabled
+        // No other recording ever stands in for a concert song.
+        && job.candidate.provider != crate::relisten::PROVIDER
         && !crate::bandcamp::requires_exact_download_proof(&job.track, &job.candidate)
         && job.track.provenance["downloadAudioVerificationAttempted"] != true
         && !cancelled

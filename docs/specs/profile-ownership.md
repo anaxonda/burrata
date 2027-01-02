@@ -125,6 +125,16 @@ target and renames, so a crash leaves a file whole; while a live database is
 unreadable, the one set aside says whose the library is. A schema newer than this
 program's, in place or set aside, stops everything before any of that.
 
+A database replaces another, and a copy that could bring one back is deleted, only
+after it passes one test: not empty, sound, the schema and tables expected there, and
+the other database of the pair as the journal says. The recovery copy is a snapshot
+made by SQLite, so what is only in the write-ahead log is in it. A journal that is
+refused is kept, and nothing opens.
+
+Not guaranteed on Windows: a folder cannot be flushed there, so after a power cut a
+just created or renamed file may be missing. The restore then stops or repeats from
+what is there; it does not delete copies it could not verify.
+
 No trusted state is kept outside the profile: whoever can write there can delete
 the library anyway.
 

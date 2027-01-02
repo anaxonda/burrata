@@ -1132,6 +1132,7 @@ async fn decode_resolved_stream(
     let input = url::Url::parse(&resolved.source.input)
         .map_err(|_| StreamDecodeError::Failed("Resolved stream URL is invalid".into()))?;
     if input.scheme() != "https"
+        || !resolved.source.transport.allows_external_reader()
         || input.host_str().is_none()
         || !input.username().is_empty()
         || input.password().is_some()
@@ -1714,6 +1715,7 @@ mod tests {
                     headers: vec![],
                     decoder_hint: None,
                     cenc: None,
+                    transport: Default::default(),
                 },
                 candidate: None,
                 quality: serde_json::json!({}),
