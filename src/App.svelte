@@ -43,6 +43,7 @@
   import { browserCompanionStatus } from "./lib/browser-companion-status";
   import HeartIcon from "./HeartIcon.svelte";
   import ListHeader from "./ListHeader.svelte";
+  import ListStatusLine from "./ListStatusLine.svelte";
   import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
   import { closeOnChoice, dismissDetails } from "./lib/dismiss";
   import { createGuestArtistSuggestions, createArtistSuggestionSearch, type ArtistSuggestionSource, type FederatedArtistSuggestion } from "./lib/federated-artist-suggestions";
@@ -14316,7 +14317,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const phoneListOwnsNavigation = $derived(phone && !phoneHomeShown && !autotagReviewId && (
     phoneRoot === "playlists" || phoneRoot === "radio" ||
     (view === "library" && (!mediaServerScope || mediaServerStatus(mediaServerScope)?.visible)) || playlistHeroVisible ||
-    view === "artist" || view === "radio" || view === "history" || (view === "search" && Boolean(searchRelease)) || (view === "source-browser" && Boolean(remotePlaylistUrl))
+    view === "artist" || view === "radio" || view === "history" || (view === "search" && Boolean(searchRelease)) || (view === "source-browser" && Boolean(remotePlaylistUrl)) ||
+    // Concerts, Works and By place draw their own one row (PhoneSearchHeader), so no title row above it.
+    (discoveryDestinations.includes(view as DiscoveryDestination) && !(view === "places" && artistPlaces?.entry.source === "library"))
   ));
   const hideDesktopListTitle = $derived(!phone && (
     view === "library" || view === "artist" || view === "radio" || view === "works" || view === "places" || isLiveDiscovery(view) ||
@@ -16038,6 +16041,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           ...(hostTools ? [{ id: "download" as const, title: "Download and share", entries: [{ id: "export-history", label: "Export history…", icon: "download" as const, destructive: false, primary: false, disabled: false, run: () => { showPortableHistory = true; } }] }] : []),
           { id: "remove", title: "Remove", entries: [{ id: "clear-history", label: "Clear history", icon: "remove", destructive: true, primary: false, disabled: !(historyStored ?? historyItems.length) || !supports("clear_playback_history"), run: clearListeningHistory }] },
         ]} />{/if}
+        <ListStatusLine spec={historySpec} filter={historyView} onReset={setHistoryView} shown={historyTotal} noun="play" />
         {#if displayedHistoryItems.length}<TrackList showNotes={!startupPending} {playbackFailed} {playingFromStream} onAlbum={(track) => void openTrackAlbum(track)} virtualizationThreshold={50} orderedRows={displayedHistoryItems.map((item,index)=>({kind:"track" as const,key:item.sessionId,trackIndex:index}))} focusedRowKey={historyFocusedSessionId} tracks={displayedHistoryItems.map(item=>item.track)} listLabel="Playback history tracks" presentation="playlist" playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} playingTrackId={playingTrack?.id??""} bufferingTrackId={loadingPlaybackTrack?.id ?? ""} {paused} position={(_,index)=>index+1} meta={historySource} timestamp={(_,index)=>({label:new Date(displayedHistoryItems[index].playedAt).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"}),full:new Date(displayedHistoryItems[index].playedAt).toString()})} onPlay={async (track,list,index)=>{ await startPreview(track,false,false,list,index); }} onDownload={(track)=>openDownloadChooser(track)} onFavorite={favorite} onArtist={(track)=>discoverArtist(track)} onNext={(track)=>queueArtistTracks([track],"next")} onQueue={(track)=>queueArtistTracks([track],"append")} onPlaylist={addArtistTrack} onInfo={(track)=>openPlayerPanel("info",track)} onContextRow={(track,rowIndex)=>{actionRow={track,index:rowIndex};}} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} removeContext={capabilities().tauri ? "history" : undefined} onRemoveRow={(_track,index)=>removeHistoryEntry(index)} initialScroll={historyScroll} scrollContainer={phone ? mainElement : historyPage} onScroll={(value)=>historyScroll=value}/>
         {:else if historyBusy}<EmptyState icon="none" role="status"><span class="empty-title">Loading history…</span></EmptyState>
         {:else if historyError}<PageError message="Could not load your history." detail={historyError} onRetry={() => void loadHistory()} />

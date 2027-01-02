@@ -18738,20 +18738,20 @@ describe("narrow phone navigation", () => {
     expect(header.querySelector('[aria-label="New playlist"]')).toBeNull();
     const submit = document.querySelector<HTMLButtonElement>('.search-form button[type="submit"]')!;
     expect(submit.getAttribute("aria-label")).toBe("Search");
-    expect(submit.textContent?.trim()).toBe("");
-    const filters = document.querySelector<HTMLButtonElement>(".phone-filters-open")!;
-    expect(filters.getAttribute("aria-label")).toBe("Search options");
-    expect(filters.querySelector(".phone-filters-badge")).toBeNull();
+    expect(submit.classList.contains("sr-only")).toBe(true);
+    // The start page is one field: no type or filter button until there is something to filter.
+    expect(document.querySelector(".phone-filters-open")).toBeNull();
+    expect(document.querySelector(".phone-search-type")).toBeNull();
   });
   it("keeps Radio under Search on a phone and restores an unsubmitted draft with Back", async () => {
     await mountPhone();
     document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Search"]')!.click();
-    await waitFor(() => expect(document.querySelector(".initial-type-tabs [data-tab-id=radio]")).not.toBeNull());
+    await waitFor(() => expect(document.querySelector(".phone-start .explore button.radio")).not.toBeNull());
     const input = document.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     input.value = "Unsubmitted station name";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
-    document.querySelector<HTMLButtonElement>(".initial-type-tabs [data-tab-id=radio]")!.click();
+    document.querySelector<HTMLButtonElement>(".phone-start .explore button.radio")!.click();
     await waitFor(() => expect(document.querySelector(".radio-page")).not.toBeNull());
     expect(document.querySelector('.phone-tabs [aria-label="Search"]')?.getAttribute("aria-current")).toBe("page");
     document.querySelector<HTMLButtonElement>('.radio-page [aria-label="Go back"]')!.click();

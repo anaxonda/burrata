@@ -15,7 +15,6 @@
 .phone-sheet-scrim,
 .phone-sheet-handle,
 .phone-filters-open,
-.phone-recent-searches,
 .phone-swipe-hint { display: none; }
 
 .app-shell.phone {
@@ -437,11 +436,6 @@ html.page-scroll .app-shell.phone.tabs-away > main :is(.playlist-selection-actio
 .app-shell.phone .catalog-coverage[open] > summary::after { rotate: 90deg; }
 .app-shell.phone .search-content > .search-form input { width: 100%; min-height: 44px; padding-inline: 6px; box-sizing: border-box; font-size: 16px; }
 .app-shell.phone .search-content > .search-form button:not(.sr-only, .search-input-clear) { min-height: 44px; }
-.app-shell.phone .phone-recent-searches { display: block; padding: 4px 12px 12px; }
-.app-shell.phone .phone-recent-searches-head { display: flex; align-items: center; justify-content: space-between; min-height: 36px; }
-.app-shell.phone .phone-recent-searches h3 { margin: 0; font-size: 13px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase; color: var(--muted); }
-.app-shell.phone .phone-recent-searches ul { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.app-shell.phone .phone-recent-chip { min-height: 44px; max-width: 100%; padding: 0 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-shell.phone .search-toolbar.phone-sheet-open .scope-controls,
 .app-shell.phone .search-toolbar.phone-sheet-open .primary-controls-toolbar { display: flex; flex-direction: column; align-items: stretch; gap: 10px; min-width: 0; border: 0; padding: 0; margin: 0; }
 .app-shell.phone .search-toolbar.phone-sheet-open .section-switcher { flex-wrap: wrap; overflow: visible; padding: 0; }
@@ -489,7 +483,6 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .phone-swipe-hint button { min-height: 44px; padding: 0 14px; }
 /* Before the first search the page is just the box and the recent searches. */
 .app-shell.phone .search-panel.phone-idle .source-results { display: none; }
-.app-shell.phone .phone-see-all { width: 100%; min-height: 48px; margin: 4px 0 8px; }
 
 /* ---- Artist and album pages: header image and one compact action row (scrolls with the header) ---- */
 .app-shell.phone .artist-banner.album-hero,
@@ -610,7 +603,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* Playlists page: one list, rows carry their own actions menu. */
 .app-shell.phone .playlist-page-rows { display: contents; }
 .app-shell.phone .phone-playlists-header { display: flex; align-items: center; gap: 8px; margin-inline: -12px; padding: 0 12px; background: var(--base); }
-.app-shell.phone :is(.playlist-scroll-search, .remote-detail-tools, .phone-results-filter).sticky-toolbar { padding-block-start: 0; }
+.app-shell.phone :is(.playlist-scroll-search, .remote-detail-tools).sticky-toolbar { padding-block-start: 0; }
 .app-shell.phone .library-browser { padding-block-start: 0; }
 /* The sticky filter row takes the page colour: the desktop panel colour reads as a white band in the light theme. */
 .app-shell.phone .sticky-bar,

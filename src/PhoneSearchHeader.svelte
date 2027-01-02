@@ -90,4 +90,5 @@
   .type-sheet button[aria-pressed="true"] { background: var(--raised); color: var(--accent); }
   .type-sheet small { color: var(--muted); font-weight: 400; }
   .phone-search-filters { display: grid; gap: 10px; min-width: 0; padding-block-start: 4px; }
+  .phone-search-filters :global(.section-switcher button) { width: auto; flex: 1 0 auto; }
 </style>

@@ -3022,7 +3022,6 @@
   .recording-credits dd{margin:0;overflow-wrap:anywhere}
   .recording-credits button{border:0;padding:0;background:none;color:var(--accent);text-decoration:underline;text-align:left}
   .search-toolbar { display:contents; }
-  .initial-type-tabs { min-width: 0; }
   .landing-recent-searches { min-width: 0; padding: 4px var(--search-inline-inset, 12px); }
   .landing-recent-searches h2 { font-size: .84rem; margin: 0 0 4px; color: var(--muted); }
   .landing-recent-searches ul { display: flex; flex-wrap: wrap; gap: 3px 5px; list-style: none; margin: 0; padding: 0; }
@@ -3048,14 +3047,16 @@
   .search-content .results-text-filter.sticky-toolbar { top:var(--search-form-height); }
   /* The recent-searches and suggestion lists hang over the sticky results filter, which shares the form's sticky level. */
   .search-content > .search-form:focus-within { z-index:8; }
-  .search-content > .desktop-search-form, .search-content .results-text-filter:not(.phone-results-filter) {
+  .search-content > .desktop-search-form, .search-content .results-text-filter {
     margin-inline:calc(-1 * var(--search-inline-inset)); padding-inline:var(--search-inline-inset);
   }
   :global(.app-shell.phone) .search-panel { --search-inline-inset:0px; }
-  .phone-results-filter { padding-inline:12px; }
   .more-results { align-self:center; min-height:44px; }
   .phone-type-heading { display: flex; justify-content: space-between; width: 100%; min-height: 44px; margin: 0; padding: 0; border: 0; background: none; box-shadow: none; color: inherit; font: inherit; }
   .source-group > header:has(.phone-type-heading) h3 { flex: 1; }
+  /* The 44 px heading is its own spacing: no padding above or below it. */
+  :global(.app-shell.phone) .search-panel .source-group:has(> header .phone-type-heading) { padding-top: 0; }
+  :global(.app-shell.phone) .search-panel .source-group > header:has(.phone-type-heading) { padding: 0; }
   .phone-start { display: grid; gap: 10px; padding: 4px 12px 12px; min-width: 0; }
   .phone-start section { min-width: 0; }
   .phone-start h2 { margin: 0 0 4px; font-size: .84rem; color: var(--muted); }
@@ -3077,7 +3078,6 @@
   .source-subgroup > h4 { display:flex; align-items:center; justify-content:space-between; gap:.75rem; margin:0; padding:.25rem .15rem; font-size:.85rem; }
   .source-subgroup .source-count { color:var(--muted); font-size:.82rem; font-weight:400; }
   .source-subgroup + .source-subgroup { margin-top:.35rem; }
-  .phone-filters-open.filters-active { color:var(--accent); }
   /* The padding keeps the field's focus ring whole, and rows off it, while the form is pinned. */
   .search-content > .search-form { flex-wrap:nowrap; align-items:center; padding-block:3px; }
   .search-content > .search-form .search-input-wrap { flex:1 1 0; min-width:0; }
