@@ -222,10 +222,8 @@ impl BrowserBridge {
         }
         let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-        let url = format!(
-            "http://{}",
-            listener.local_addr().map_err(|e| e.to_string())?
-        );
+        let address = listener.local_addr().map_err(|e| e.to_string())?;
+        let url = format!("http://{address}");
         std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
         let discovery = data_dir.join("browser-bridge.json");
         let bytes = serde_json::to_vec(&Discovery {
@@ -275,13 +273,14 @@ impl BrowserBridge {
             .with_state(bridge.clone())
             .merge(extra_router)
             .layer(DefaultBodyLimit::max(MAX_MESSAGE));
+        // The extension's host, local tools and the audio relays: direct requests only.
+        let router = burrata_daemon::local_http::protect(router, address);
         tauri::async_runtime::spawn(async move {
             if let Ok(listener) = tokio::net::TcpListener::from_std(listener) {
-                let _ = axum::serve(listener, router)
-                    .with_graceful_shutdown(async {
-                        let _ = rx.await;
-                    })
-                    .await;
+                burrata_daemon::local_http::serve(listener, router, async {
+                    let _ = rx.await;
+                })
+                .await;
             }
         });
         // The listener is already bound, so connections queue until serving

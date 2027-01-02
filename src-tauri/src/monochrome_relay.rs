@@ -87,10 +87,13 @@ impl MonochromeResourceRegistrar for PlayerRelay {
                     .await
                     .map_err(failed)?;
                 let address = listener.local_addr().map_err(failed)?;
-                let router = self.relay.transport.router();
-                tokio::spawn(async move {
-                    let _ = axum::serve(listener, router).await;
-                });
+                let router =
+                    burrata_daemon::local_http::protect(self.relay.transport.router(), address);
+                tokio::spawn(burrata_daemon::local_http::serve(
+                    listener,
+                    router,
+                    std::future::pending(),
+                ));
                 self.relay
                     .transport
                     .set_base_url(format!("http://{address}"));
