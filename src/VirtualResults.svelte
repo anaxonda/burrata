@@ -5,7 +5,7 @@
   import { acquireVirtualScrollRoot, activateVirtualScroll, afterVirtualTick, getSavedVirtualHeights, prefixHeights, releaseVirtualScrollRoot, scrollAnchorDelta, setSavedVirtualHeights, virtualWindow } from "./lib/virtual-results";
   import type { VirtualScrollRootLease } from "./lib/virtual-results";
 
-  let { items, itemKey, estimateHeight, scrollKey, regionKey, scrollRootSelector = ".search-panel", ariaLabel = "Search result rows", children }: {
+  let { items, itemKey, estimateHeight, scrollKey, regionKey, scrollRootSelector = ".search-panel", ariaLabel = "Search result rows", asList = false, children }: {
     items: T[];
     itemKey: (item: T) => string;
     estimateHeight: (item: T) => number;
@@ -13,6 +13,8 @@
     regionKey: string;
     scrollRootSelector?: string;
     ariaLabel?: string;
+    /** Say how long the list is and where each drawn row stands, for screen readers: most rows are not in the page. */
+    asList?: boolean;
     children: Snippet<[T, number]>;
   } = $props();
 
@@ -198,11 +200,11 @@
   });
 </script>
 
-<div class="virtual-results" role="group" aria-label={ariaLabel} tabindex="-1" bind:this={host}>
+<div class="virtual-results" role={asList ? "list" : "group"} aria-label={ariaLabel} tabindex="-1" bind:this={host}>
   <div class="virtual-spacer" aria-hidden="true" style={`height:${currentWindow.top}px`}></div>
   {#each visibleItems as item, localIndex (itemKey(item))}
     {@const index = currentWindow.start + localIndex}
-    <div class="virtual-result-item" data-virtual-index={index} use:register={itemKey(item)}>{@render children(item, index)}</div>
+    <div class="virtual-result-item" data-virtual-index={index} role={asList ? "listitem" : undefined} aria-setsize={asList ? items.length : undefined} aria-posinset={asList ? index + 1 : undefined} use:register={itemKey(item)}>{@render children(item, index)}</div>
   {/each}
   <div class="virtual-spacer" aria-hidden="true" style={`height:${currentWindow.bottom}px`}></div>
 </div>
