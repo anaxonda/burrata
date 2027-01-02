@@ -2933,6 +2933,14 @@ async fn a_guests_server_download_is_limited_to_shared_songs_and_two_at_a_time()
         .unwrap_err();
     assert_eq!(refused, "INVALID_ARGUMENT");
 
+    // A playlist id would name the host's rows.
+    assert_eq!(
+        ask(json!({"kind":"playlist","playlistId":"any","dryRun":true}))
+            .await
+            .unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+
     // Rows would be downloaded instead of the ids that were checked.
     for extra in [json!({}), json!({"trackId": tracks[0].id})] {
         let mut arguments = json!({"kind":"track","dryRun":true,
@@ -2979,6 +2987,37 @@ async fn a_guests_server_download_is_limited_to_shared_songs_and_two_at_a_time()
             .unwrap();
         h.wait_operation(id, &["cancelled"]).await;
     }
+    // A public song is planned from the guest listing, not from the host's saved row.
+    let public = Track {
+        id: "deezer:4242".into(),
+        provider: "deezer".into(),
+        provider_id: "4242".into(),
+        source_url: "https://www.deezer.com/track/4242".into(),
+        title: "Public Provider Title".into(),
+        local_path: None,
+        asset_id: None,
+        favorite: false,
+        ..tracks[0].clone()
+    };
+    h.store().cache_guest_lookup(&public).unwrap();
+    h.store()
+        .save_track(&Track {
+            title: "Private host edit".into(),
+            ..public.clone()
+        })
+        .unwrap();
+    let started = ask(one(&public.id)).await.unwrap();
+    let id = op_id(&started);
+    let status = h
+        .full("get_download_operation", json!({"operationId": id}))
+        .await
+        .unwrap()
+        .to_string();
+    assert!(status.contains("Public Provider Title"), "{status}");
+    assert!(!status.contains("Private host edit"), "{status}");
+    h.full("cancel_download_operation", json!({"operationId": id}))
+        .await
+        .unwrap();
     for track in &missing {
         let started = ask(one(&track.id)).await.unwrap();
         h.wait_operation(&op_id(&started), &["partial"]).await;

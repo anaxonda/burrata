@@ -926,8 +926,8 @@ const GUEST_CATALOG_TTL: u64 = 365 * 24 * 60 * 60;
 pub const GUEST_LISTING_LIMIT: usize = 20_000;
 /// A listing read again is renewed when this much of its life has passed, not on every read.
 const GUEST_LISTING_RENEW_DAYS: i64 = 1;
-/// Marks that the listings guests already used were carried over once.
-const GUEST_LISTING_SEEDED: &str = "guest.listing-seeded.v1";
+/// A setting, so no cache cleanup forgets it: the listings guests already used were carried over.
+const GUEST_LISTING_SEEDED: &str = "guest.listingSeeded.v1";
 /// Public details of Spotify songs looked up for guests. A cache only: it permits nothing.
 const GUEST_SPOTIFY_TRACKS: &str = "guest.spotify-track.v1";
 const GUEST_SPOTIFY_TTL: u64 = 24 * 60 * 60;
@@ -1122,6 +1122,44 @@ fn guest_listing_from(
     })
 }
 
+fn insert_missing_listings<'a>(
+    conn: &Connection,
+    tracks: impl IntoIterator<Item = &'a Track>,
+) -> Result<()> {
+    for track in tracks {
+        let cached: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM catalog_listings WHERE id=?1)",
+                [&track.id],
+                |row| row.get(0),
+            )
+            .map_err(err)?;
+        if !cached {
+            upsert_track(conn, track, false)?;
+        }
+    }
+    Ok(())
+}
+
+fn locally_derived(metadata: &serde_json::Value) -> bool {
+    let provenance = &metadata["provenance"];
+    provenance["durationSource"] == "asset"
+        || provenance["manualFields"]
+            .as_object()
+            .is_some_and(|fields| fields.values().any(|field| *field == true))
+}
+
+/// A guest's playlist or a guests' queued song names it: kept, and outside the cap.
+fn guest_listing_pinned(conn: &Connection, id: &str) -> Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM playlist_guest_entries WHERE listing_id=?1 AND guest=1)
+             OR EXISTS(SELECT 1 FROM provider_cache WHERE namespace=?2 AND key=?1)",
+        params![id, ai_match::GUEST_SONGS],
+        |r| r.get(0),
+    )
+    .map_err(err)
+}
+
 /// Insert or refresh guest listings, then keep the table at its cap.
 fn write_guest_listings(conn: &Connection, tracks: impl IntoIterator<Item = Track>) -> Result<()> {
     let expiry =
@@ -1140,12 +1178,42 @@ fn write_guest_listings(conn: &Connection, tracks: impl IntoIterator<Item = Trac
     if written {
         conn.execute(
             "DELETE FROM provider_cache WHERE namespace=?1 AND key IN (SELECT key FROM provider_cache
-             WHERE namespace=?1 ORDER BY expires_at DESC,key LIMIT -1 OFFSET ?2)",
-            params![GUEST_CATALOG_TRACKS, GUEST_LISTING_LIMIT as i64],
+             WHERE namespace=?1
+               AND key NOT IN (SELECT listing_id FROM playlist_guest_entries WHERE guest=1)
+               AND key NOT IN (SELECT key FROM provider_cache WHERE namespace=?3)
+             ORDER BY expires_at DESC,key LIMIT -1 OFFSET ?2)",
+            params![
+                GUEST_CATALOG_TRACKS,
+                GUEST_LISTING_LIMIT as i64,
+                ai_match::GUEST_SONGS
+            ],
         )
         .map_err(err)?;
     }
     Ok(())
+}
+
+/// A catalog row's address only on the fixed hosts of the providers that have album pages.
+fn catalog_source_url(raw: &str) -> String {
+    url::Url::parse(raw)
+        .ok()
+        .filter(|u| {
+            u.scheme() == "https"
+                && u.username().is_empty()
+                && u.password().is_none()
+                && u.port().is_none()
+                && matches!(
+                    u.host_str(),
+                    Some(
+                        "tracks.monochrome.st"
+                            | "musicbrainz.org"
+                            | "www.discogs.com"
+                            | "discogs.com"
+                    )
+                )
+        })
+        .map(String::from)
+        .unwrap_or_default()
 }
 
 /// Reserved collection identity for the automatically populated Downloads view.
@@ -3883,26 +3951,58 @@ impl Store {
         if tracks.is_empty() {
             return Ok(());
         }
+        let guest = guest_listing_call();
         let mut conn = self.lock_connection()?;
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(err)?;
-        for track in tracks {
-            let cached: bool = tx
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM catalog_listings WHERE id=?1)",
-                    [&track.id],
-                    |row| row.get(0),
-                )
-                .map_err(err)?;
-            if !cached {
-                upsert_track(&tx, track, false)?;
-            }
-        }
-        if guest_listing_call() && !catalog_request_is_read_only() {
+        // What a guest looks up never becomes a row of the host's catalog: it gets a guest
+        // listing. A connected media server's own rows are the one thing kept.
+        insert_missing_listings(
+            &tx,
+            tracks.iter().filter(|track| {
+                !guest || matches!(track.provider.as_str(), "jellyfin" | "subsonic")
+            }),
+        )?;
+        if guest && !catalog_request_is_read_only() {
             write_guest_listings(&tx, tracks.iter().filter_map(guest_listing))?;
         }
         tx.commit().map_err(err)
+    }
+
+    /// A song being put into a queue or playlist of the host needs a catalog row. One already
+    /// there is left as it is.
+    pub fn ensure_listing_row(&self, track: &Track) -> Result<()> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        insert_missing_listings(&tx, [track])?;
+        tx.commit().map_err(err)
+    }
+
+    /// What a playlist still says about a song a guest added whose guest listing is gone: the
+    /// provider's names only. Playing it looks it up again.
+    pub fn guest_entry_names(&self, id: &str) -> Result<Option<Track>> {
+        let conn = self.lock_read_connection()?;
+        let row: Option<(String, String, String, String)> = conn
+            .query_row(
+                "SELECT provider,provider_id,source_url,metadata FROM catalog_listings WHERE id=?1
+                 AND EXISTS(SELECT 1 FROM playlist_guest_entries WHERE listing_id=?1 AND guest=1)",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(err)?;
+        let Some((provider, item, url, raw)) = row else {
+            return Ok(None);
+        };
+        let metadata: serde_json::Value = decode(raw)?;
+        Ok(
+            guest_listing_from(id, &provider, &item, &url, &metadata).map(|track| Track {
+                source_url: String::new(),
+                duration_seconds: None,
+                ..track
+            }),
+        )
     }
 
     /// Cache album/provider metadata and add all supplied tracks to the Library atomically.
@@ -4056,8 +4156,6 @@ impl Store {
     /// Keep a song looked up on the public internet for a guest; gives its guest listing.
     pub fn cache_guest_lookup(&self, track: &Track) -> Result<Track> {
         let public = guest_listing(track).ok_or("Invalid public song")?;
-        // Playing and queueing need a catalog row; one already there is left as it is.
-        self.cache_missing_tracks(std::slice::from_ref(&public))?;
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
         write_guest_listings(&tx, [public.clone()])?;
@@ -4077,7 +4175,7 @@ impl Store {
             id: track.id.clone(),
             provider: "catalog".into(),
             provider_id: track.provider_id.clone(),
-            source_url: track.source_url.clone(),
+            source_url: catalog_source_url(&track.source_url),
             title: track.title.clone(),
             artist: track.artist.clone(),
             album: track.album.clone(),
@@ -4168,7 +4266,9 @@ impl Store {
             .optional()
             .map_err(err)?;
         match row {
-            Some((raw, expires)) if expires > chrono::Utc::now().to_rfc3339() => {
+            Some((raw, expires))
+                if expires > chrono::Utc::now().to_rfc3339() || guest_listing_pinned(conn, id)? =>
+            {
                 Ok(Some(decode(raw)?))
             }
             _ => Ok(None),
@@ -4200,39 +4300,39 @@ impl Store {
     /// Once: the songs guests already saved or queued keep working. From the provider's own
     /// fields of the stored listing only, never the host's edits, files or private addresses.
     fn seed_guest_listings(conn: &mut Connection) -> Result<()> {
-        let seeded: bool = conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM provider_cache WHERE namespace=?1)",
-                [GUEST_LISTING_SEEDED],
-                |r| r.get(0),
-            )
-            .map_err(err)?;
-        if seeded {
+        const SEEDED: &str = "SELECT EXISTS(SELECT 1 FROM settings WHERE key=?1)";
+        if conn
+            .query_row(SEEDED, [GUEST_LISTING_SEEDED], |r| r.get::<_, bool>(0))
+            .map_err(err)?
+        {
             return Ok(());
         }
         let tx = conn.transaction().map_err(err)?;
+        // Another connection may have done it since.
+        if tx
+            .query_row(SEEDED, [GUEST_LISTING_SEEDED], |r| r.get::<_, bool>(0))
+            .map_err(err)?
+        {
+            return Ok(());
+        }
         let found = {
             let mut stmt = tx
                 .prepare(
                     "SELECT id,provider,provider_id,source_url,metadata FROM catalog_listings
                      WHERE id IN (SELECT listing_id FROM playlist_guest_entries WHERE guest=1
-                                  UNION SELECT key FROM provider_cache WHERE namespace=?1)
-                     LIMIT ?2",
+                                  UNION SELECT key FROM provider_cache WHERE namespace=?1)",
                 )
                 .map_err(err)?;
             let rows = stmt
-                .query_map(
-                    params![ai_match::GUEST_SONGS, GUEST_LISTING_LIMIT as i64],
-                    |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, String>(2)?,
-                            r.get::<_, String>(3)?,
-                            r.get::<_, String>(4)?,
-                        ))
-                    },
-                )
+                .query_map(params![ai_match::GUEST_SONGS], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                    ))
+                })
                 .map_err(err)?;
             rows.collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(err)?
@@ -4241,11 +4341,15 @@ impl Store {
             .into_iter()
             .filter_map(|(id, provider, item, url, raw)| {
                 let metadata = decode::<serde_json::Value>(raw).ok()?;
+                // A row that took anything from the host's file or edits is looked up again.
+                if locally_derived(&metadata) {
+                    return None;
+                }
                 guest_listing_from(&id, &provider, &item, &url, &metadata)
             });
         write_guest_listings(&tx, listings)?;
         tx.execute(
-            "INSERT OR IGNORE INTO provider_cache(namespace,key,payload,expires_at) VALUES(?1,'1','true','9999-12-31T23:59:59Z')",
+            "INSERT OR IGNORE INTO settings(key,value) VALUES(?1,'true')",
             [GUEST_LISTING_SEEDED],
         )
         .map_err(err)?;
@@ -7668,6 +7772,9 @@ impl Store {
             }
             tx.execute("INSERT INTO playlist_ordered_entries(collection_id,position,listing_id,occurrence_id) VALUES(?1,?2,?3,?4)",params![id,position,listing,uuid::Uuid::new_v4().to_string()]).map_err(err)?;
             // A guest's entry never grants anyone the host's copy.
+            if let Some(found) = Self::public_listing(&tx, listing)?.filter(|_| *public) {
+                insert_missing_listings(&tx, [&found])?;
+            }
             tx.execute("INSERT OR REPLACE INTO playlist_guest_entries(collection_id,listing_id,guest) VALUES(?1,?2,1)",params![id,listing]).map_err(err)?;
             tx.execute("INSERT OR IGNORE INTO collection_members(collection_id,recording_id,position) SELECT ?1,recording_id,?2 FROM catalog_listings WHERE id=?3",params![id,position,listing]).map_err(err)?;
         }

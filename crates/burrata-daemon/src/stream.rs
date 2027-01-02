@@ -1689,9 +1689,18 @@ pub(crate) async fn guest_has_shared_listing(
     perms: &crate::guest_access::GuestPermissions,
     id: &str,
 ) -> bool {
+    guest_shared_listing(ctx, perms, id).await.is_some()
+}
+
+/// The host's row for a listing shared with this guest.
+pub(crate) async fn guest_shared_listing(
+    ctx: &burrata_service::ServiceCtx,
+    perms: &crate::guest_access::GuestPermissions,
+    id: &str,
+) -> Option<Track> {
     explicit_guest_stream_track(ctx, &explicit_scope(perms), id, false)
         .await
-        .is_ok()
+        .ok()
 }
 
 /// Recheck the live grant at dispatch, including tracks queued for later native playback.

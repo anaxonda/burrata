@@ -435,9 +435,19 @@ fn resolve_track_ids(ctx: &ServiceCtx, a: &mut Value) -> Result<(), CommandError
     } else {
         return Ok(());
     };
+    let checked = crate::handlers::GUEST_DOWNLOAD_ROWS
+        .try_with(Clone::clone)
+        .ok();
     let tracks = ids
         .iter()
-        .map(|id| required_track(&ctx.store, id))
+        .map(|id| match &checked {
+            Some(rows) => rows
+                .iter()
+                .find(|row| &row.id == id)
+                .cloned()
+                .ok_or_else(|| CommandError::new(ErrorCode::NotFound, "Track was not found")),
+            None => required_track(&ctx.store, id),
+        })
         .collect::<Result<Vec<_>, _>>()?;
     a["tracks"] = json!(tracks);
     Ok(())

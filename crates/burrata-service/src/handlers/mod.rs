@@ -48,6 +48,12 @@ tokio::task_local! {
 }
 
 tokio::task_local! {
+    /// The rows a guest's download was checked against: names are planned from these alone,
+    /// never from the host's saved row.
+    pub static GUEST_DOWNLOAD_ROWS: Vec<burrata_core::models::Track>;
+}
+
+tokio::task_local! {
     /// What this guest may be told about the rows of playlists that hold
     /// entries added by guests, by playlist id.
     pub static GUEST_PLAYLIST_ROWS: std::collections::HashMap<String, GuestPlaylistRows>;

@@ -1441,11 +1441,22 @@ async fn gated_call(
         }
     };
     // A guest's server downloads: shared or public songs only, a few at a time.
-    let _downloads = match &guest_perms {
+    let (_downloads, download_rows) = match &guest_perms {
         Some(perms) if call.name == "download_on_server" => {
-            Some(check_guest_download(state, device, perms, &call.arguments).await?)
+            let (gate, rows) = check_guest_download(state, device, perms, &call.arguments).await?;
+            (Some(gate), Some(rows))
         }
-        _ => None,
+        _ => (None, None),
+    };
+    let dispatch = async {
+        match download_rows {
+            Some(rows) => {
+                burrata_service::handlers::GUEST_DOWNLOAD_ROWS
+                    .scope(rows, dispatch)
+                    .await
+            }
+            None => dispatch.await,
+        }
     };
     let protected_read = listening
         && guest_perms.is_some()
@@ -1657,9 +1668,15 @@ async fn check_guest_download(
     device: &Device,
     perms: &crate::guest_access::GuestPermissions,
     args: &Value,
-) -> Result<tokio::sync::MutexGuard<'static, ()>, CommandError> {
+) -> Result<
+    (
+        tokio::sync::MutexGuard<'static, ()>,
+        Vec<burrata_core::models::Track>,
+    ),
+    CommandError,
+> {
     // Rows would be downloaded in place of the ids checked below: a guest names songs by id only.
-    if ["tracks", "pickCandidateId"]
+    if ["tracks", "pickCandidateId", "playlistId"]
         .iter()
         .any(|key| args.get(key).is_some_and(|value| !value.is_null()))
     {
@@ -1680,21 +1697,23 @@ async fn check_guest_download(
         )));
     }
     let ctx = &state.service.ctx;
+    let mut rows = Vec::with_capacity(ids.len());
     for id in ids {
-        let (store, key) = (ctx.store.clone(), id.to_owned());
-        let public = tokio::task::spawn_blocking(move || store.public_catalog_track(&key))
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .flatten()
-            .is_some();
+        let row = match crate::stream::guest_shared_listing(ctx, perms, id).await {
+            Some(shared) => Some(shared),
+            None => {
+                let (store, key) = (ctx.store.clone(), id.to_owned());
+                tokio::task::spawn_blocking(move || store.public_catalog_track(&key))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .flatten()
+            }
+        };
         // A private id answers exactly like an unknown one.
-        if !public && !crate::stream::guest_has_shared_listing(ctx, perms, id).await {
-            return Err(CommandError::new(
-                ErrorCode::NotFound,
-                "That track is not available",
-            ));
-        }
+        rows.push(row.ok_or_else(|| {
+            CommandError::new(ErrorCode::NotFound, "That track is not available")
+        })?);
     }
     let gate = GUEST_DOWNLOAD_GATE.lock().await;
     let (own, total) = GUEST_DOWNLOADS.lock().map_or((0, 0), |mut map| {
@@ -1714,7 +1733,7 @@ async fn check_guest_download(
             "Wait for your earlier downloads to finish",
         ));
     }
-    Ok(gate)
+    Ok((gate, rows))
 }
 
 /// A started download answers with its id, state and counts only. A plan names the host's folder,

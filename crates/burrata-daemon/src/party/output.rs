@@ -135,15 +135,7 @@ impl Active {
         id: &str,
         next: bool,
     ) -> Result<Value, CommandError> {
-        let row = if party_shares(ctx, &self.rules, id) {
-            ctx.store.get_track(id)
-        } else {
-            ctx.store.public_catalog_track(id)
-        }
-        .ok()
-        .flatten()
-        .filter(queue_song)
-        .ok_or_else(|| err(ErrorCode::NotFound, "That track is not available"))?;
+        let row = guest_queue_row(ctx, &self.rules, id)?;
         let (entries, index, status) = self.position(ctx)?;
         let pending = Party::pending_for(self, actor, &entries, index, &status);
         let guest = self.guests.get_mut(actor).ok_or_else(no_party)?;
@@ -155,6 +147,10 @@ impl Active {
             is_explicit(&row),
         )
         .map_err(Refusal::into_error)?;
+        // Moving playback to the server and saving the party's history read catalog rows.
+        ctx.store
+            .ensure_listing_row(&row)
+            .map_err(CommandError::failed)?;
         ctx.store
             .remember_guest_songs_from([id], actor)
             .map_err(CommandError::failed)?;
@@ -184,6 +180,24 @@ impl Active {
         self.revision += 1;
         Ok(json!({"added":true,"entryId":entry,"addedBy":name,"title":track["title"]}))
     }
+}
+
+/// The row a guest may queue: the host's own only when the party shares it, else the public
+/// listing, which holds nothing from the host's library.
+pub(super) fn guest_queue_row(
+    ctx: &ServiceCtx,
+    rules: &PartySettings,
+    id: &str,
+) -> Result<Track, CommandError> {
+    if party_shares(ctx, rules, id) {
+        ctx.store.get_track(id)
+    } else {
+        ctx.store.public_catalog_track(id)
+    }
+    .ok()
+    .flatten()
+    .filter(queue_song)
+    .ok_or_else(|| err(ErrorCode::NotFound, "That track is not available"))
 }
 
 /// Whether the server's own queue is something else than this party song.

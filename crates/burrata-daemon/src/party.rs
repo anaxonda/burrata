@@ -2642,22 +2642,8 @@ impl Party {
             .playback_frontend
             .as_ref()
             .ok_or_else(|| err(ErrorCode::Unsupported, "Playback is not available"))?;
-        let track = ctx
-            .store
-            .get_track(&track_id)
-            .map_err(CommandError::failed)?
-            .filter(queue_song)
-            // A private listing stays private even while the owner has it queued.
-            .filter(|_| {
-                party_shares(ctx, &settings, &track_id)
-                    || ctx
-                        .store
-                        .public_catalog_track(&track_id)
-                        .ok()
-                        .flatten()
-                        .is_some()
-            })
-            .ok_or_else(|| err(ErrorCode::NotFound, "That track is not available"))?;
+        // A private listing stays private even while the owner has it queued.
+        let track = output::guest_queue_row(ctx, &settings, &track_id)?;
         // Read first: a command between these two lines then counts as one in between.
         let generation = playback.generation();
         let (before, index, status) = playback.queue_position();
@@ -2697,6 +2683,10 @@ impl Party {
             }
         }
         let adding = Adding(self);
+        // The player queues by id, from the catalog.
+        ctx.store
+            .ensure_listing_row(&track)
+            .map_err(CommandError::failed)?;
         ctx.store
             .remember_guest_songs_from([track_id.as_str()], &device.id)
             .map_err(CommandError::failed)?;

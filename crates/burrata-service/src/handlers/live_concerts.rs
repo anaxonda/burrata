@@ -259,7 +259,8 @@ async fn keep_songs(
     store: Arc<Store>,
     tracks: Vec<Track>,
 ) -> Result<Result<(), String>, tokio::task::JoinError> {
-    let guest = crate::handlers::GUEST_CATALOG.try_with(|_| ()).is_ok();
+    let guest = crate::handlers::GUEST_CATALOG.try_with(|_| ()).is_ok()
+        || burrata_store::storage::is_guest_call();
     let keep = move || {
         store.cache_missing_tracks(&tracks)?;
         // The songs were saved when the concert opened, before their names were known.
