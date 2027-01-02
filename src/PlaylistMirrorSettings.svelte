@@ -1,7 +1,7 @@
 <script lang="ts">
+  import { sheetDialog } from "./lib/sheet-dialog";
   import SettingChoice from "./SettingChoice.svelte";
 import { compareTrackText } from "./lib/track-sort";
-  import { modalDialog } from "./lib/modal-dialog";
   import { untrack } from "svelte";
   import type { Collection, PlaylistMirrorOptions, PlaylistMirrorOptionsView } from "./lib/types";
 
@@ -95,7 +95,7 @@ import { compareTrackText } from "./lib/track-sort";
   }
 </script>
 
-<dialog use:modalDialog={onClose} class="playlist-mirror-dialog" aria-label="Playlist file settings" aria-modal="true">
+<dialog use:sheetDialog={onClose} class="playlist-mirror-dialog" aria-label="Playlist file settings" aria-modal="true">
   <header>
     <h2>Playlist file settings</h2>
     <button type="button" aria-label="Close playlist file settings" onclick={onClose}>×</button>

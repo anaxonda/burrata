@@ -1,8 +1,8 @@
 <script lang="ts">
+  import { sheetDialog } from "./lib/sheet-dialog";
   import UndoNotice from "./UndoNotice.svelte";
   import { isRemoved } from "./lib/undo-removal.svelte";
   import { onMount } from "svelte";
-  import { modalDialog } from "./lib/modal-dialog";
   import BookmarkEditDialog from "./BookmarkEditDialog.svelte";
   import { formatSeekTime } from "./lib/seek-preview";
   import type { SeekBookmarkMarker, TrackBookmark } from "./lib/track-bookmarks";
@@ -49,7 +49,7 @@
 {#if editing}
   <BookmarkEditDialog bookmark={editing} focus="note" onSave={save} onClose={() => editing = null} />
 {:else}
-<dialog class="track-bookmarks-dialog" aria-labelledby={titleId} use:modalDialog={onClose}>
+<dialog class="track-bookmarks-dialog" aria-labelledby={titleId} use:sheetDialog={onClose}>
   <header><h2 id={titleId}>Bookmarks · {track.title}</h2><button type="button" class="close" aria-label="Close bookmarks" onclick={onClose}>×</button></header>
   {#if loading}<p class="muted">Loading…</p>
   {:else if failure}<p role="alert">{failure}</p>

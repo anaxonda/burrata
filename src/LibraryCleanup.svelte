@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { modalDialog } from "./lib/modal-dialog";
+  import { sheetDialog } from "./lib/sheet-dialog";
   import { untrack } from "svelte";
   export type UnsortedLibraryEntry = {
     id: string;
@@ -120,7 +120,7 @@
 </script>
 
 {#if open}
-  <dialog use:modalDialog={onClose} class="library-cleanup" aria-modal="true" aria-labelledby="library-cleanup-title">
+  <dialog use:sheetDialog={onClose} class="library-cleanup" aria-modal="true" aria-labelledby="library-cleanup-title">
       <header>
         <div><h2 id="library-cleanup-title">Review unsorted library entries</h2><p>These entries may include old search results. The label does not establish that an item is unwanted.</p></div>
         <button type="button" aria-label="Close cleanup review" onclick={onClose}>Close</button>
