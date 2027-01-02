@@ -1,9 +1,11 @@
 <script lang="ts">
   // "312 of 1,840 tracks · 2 filters · Reset": one quiet grey line, the first item inside the scrolling list (never in
   // the sticky header). Renders nothing, and takes no height, unless a filter (not just a sort) is active.
+  // A phone never has this row: the highlighted filter button says a filter is on, and Reset is in its window.
   import { listCountLabel } from "./lib/list-count";
   import { defaultState, filterCount, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
   import { saveState } from "./lib/list-filters";
+  import { isPhone } from "./lib/phone.svelte";
   let { spec, filter = $bindable(), active = 0, shown, total, noun = "track", hideCount = false, onReset, onClear }: {
     spec?: ListFilterSpec; filter?: ListFilterState; shown: number; total?: number; noun?: string; /** The page cannot count results (server-side paging): show only the filter count. */ hideCount?: boolean; onReset?: (state: ListFilterState) => void;
     /** Pages whose filters are not a list spec: how many are set, and how to clear them. */ active?: number; onClear?: () => void;
@@ -16,7 +18,7 @@
   }
 </script>
 
-{#if filters > 0}
+{#if filters > 0 && !isPhone()}
   <p class="list-status-line" data-testid="list-status-line">
     <span>{summary}</span>
     <span aria-hidden="true">·</span>

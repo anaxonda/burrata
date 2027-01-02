@@ -9,7 +9,9 @@
     LENGTH_PRESETS, SHOW_LABELS, chosenValues, lengthProblems, lengthState, lengthValues, SORT_LABELS, TYPE_LABELS, VIEW_LABELS, GROUP_LABELS, chooseSort, countLabel, defaultState, isDefault, saveAsDefaultForAll, toggleIn, toggleShow,
     type ExtraFilter, type ListFilterSpec, type ListFilterState,
   } from "./lib/list-filters";
-  let { spec, filter = $bindable(), count, noun = "track", onchange, sourceControls, externalActive = false, onExternalReset, hideSort = false, noDefaults = false, onApply }: {
+  let { spec, filter = $bindable(), count, noun = "track", onchange, sourceControls, externalActive = false, onExternalReset, hideSort = false, noDefaults = false, onApply, children }: {
+    /** What a page adds below the sections, above Reset. */
+    children?: Snippet;
     /** A dialog's own list: no "use for all lists". */
     noDefaults?: boolean;
     /** With `spec.apply`: the host commits its copy and closes. */
@@ -88,10 +90,11 @@
   }
 </script>
 
-{#snippet extras(section: ExtraFilter["section"])}
+<!-- In a section with no choices of its own, an extra is headed like a section: it never sits under another heading. -->
+{#snippet extras(section: ExtraFilter["section"], own: boolean)}
   {#each extrasIn(section) as extra (extra.id)}
     <div class="fp-extra" class:fp-inline={extra.inline} role="group" aria-label={extra.ariaLabel ?? extra.label}>
-      <span class="fp-sub" class:sr-only={extra.unlabelled}>{extra.label}</span>
+      <svelte:element this={own ? "h3" : "span"} class="fp-sub" class:fp-own={own} class:sr-only={extra.unlabelled}>{extra.label}</svelte:element>
       {#if extra.multi}
         {@const chosen = chosenValues(filter, extra.id)}
         {@const short = extra.chips || extra.choices.length <= 24}
@@ -170,7 +173,7 @@
           <button type="button" class="fp-chip" aria-pressed={filter.show.includes(flag)} onclick={() => set(toggleShow(filter, flag))}>{SHOW_LABELS[flag]}</button>
         {/each}
       </div>
-      {@render extras("show")}
+      {@render extras("show", !spec.show?.length)}
     </section>
   {/if}
 
@@ -182,7 +185,7 @@
           <button type="button" class="fp-chip" aria-pressed={filter.sources.includes(source.id)} onclick={() => set({ ...filter, sources: toggleIn(filter.sources, source.id) })}>{source.label}</button>
         {/each}
       </div>
-      {@render extras("source")}
+      {@render extras("source", !sources.length && !sourceControls)}
       {@render sourceControls?.()}
     </section>
   {/if}
@@ -195,7 +198,7 @@
           <button type="button" class="fp-chip" aria-pressed={filter.types.includes(type)} onclick={() => set({ ...filter, types: toggleIn(filter.types, type) })}>{TYPE_LABELS[type]}</button>
         {/each}
       </div>
-      {@render extras("type")}
+      {@render extras("type", !spec.types?.length)}
     </section>
   {/if}
 
@@ -214,7 +217,7 @@
         </div>
         {#if problem.message}<p class="fp-problem" id={`${uid}-length-problem`} role="status">{problem.message}</p>{/if}
       {/if}
-      {@render extras("length")}
+      {@render extras("length", !spec.length)}
     </section>
   {/if}
 
@@ -235,7 +238,7 @@
     </section>
   {/if}
 
-  {#if (spec.views && spec.views.length > 1) || spec.gridCards}
+  {#if (spec.views && spec.views.length > 1) || spec.gridCards || extrasIn("view").length}
     <section aria-labelledby={`${uid}-view`}>
       <h3 id={`${uid}-view`}>View</h3>
       {#if spec.views && spec.views.length > 1}
@@ -256,6 +259,7 @@
           <button type="button" class="fp-chip fp-detailed" aria-pressed={gridCardPrefs.detailed} onclick={() => { gridCardPrefs.detailed = !gridCardPrefs.detailed; }}>Detailed cards</button>
         </div>
       {/if}
+      {@render extras("view", false)}
     </section>
   {/if}
 
@@ -269,6 +273,8 @@
       </div>
     </section>
   {/if}
+
+  {@render children?.()}
 
   <footer class="fp-footer" class:fp-pinned={Boolean(spec.apply && onApply)}>
     {#if spec.apply && onApply}
@@ -297,6 +303,7 @@
   .fp-chip[aria-pressed="true"], .fp-chip[aria-checked="true"] { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
   .fp-extra { display: grid; gap: 6px; }
   .fp-detailed { justify-self: start; }
+  h3.fp-own { margin: 0; }
   .fp-inline { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; }
   .fp-extra select { max-width: 100%; }
   .fp-short { width: 7rem; }
