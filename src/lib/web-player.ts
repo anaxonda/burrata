@@ -1,5 +1,6 @@
 import { isTemporaryStation } from "./radio-song-identity";
 import { OFFER_TTL_MS, offerRemaining } from "./handoff";
+import { guestRelist } from "./guest-relist";
 import { GuestStore } from "./guest-store";
 import { GuestPersonal } from "./guest-personal";
 import type { HttpTransport } from "./http-transport";
@@ -236,6 +237,7 @@ export async function installWebPlayer(
       return page.results.some(row => row.track?.id === video.id);
     },
     signStream: (trackId, probe, signal) => http.signStream(trackId, probe, signal),
+    relist: options.guest ? guestRelist((args, signal) => http.callTool("search_source", args, false, signal)) : undefined,
     artworkUrl: (track: Track) => (track.artworkUrl ? http.signArtwork(track.artworkUrl) : null),
     preferAac: safari,
     nativeOpus: safari && playsOpus(typeof Audio === "function" ? new Audio() : null),

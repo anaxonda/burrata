@@ -63,6 +63,20 @@ describe("WebPlaybackBackend", () => {
     backend.dispose();
   });
 
+  it("asks a guest's relisting after a refused song and signs once more only when it was listed again", async () => {
+    for (const listed of [true, false]) {
+      const { backend, signStream } = setup();
+      const relist = vi.fn(async () => listed);
+      (backend as unknown as { deps: WebPlaybackDeps }).deps.relist = relist;
+      signStream.mockRejectedValueOnce(Object.assign(new Error("not allowed"), { status: 403 }));
+      await backend.command({ action: "play", tracks: [track("a")], index: 0 });
+      await settle();
+      expect(relist).toHaveBeenCalledTimes(1);
+      expect(signStream).toHaveBeenCalledTimes(listed ? 2 : 1);
+      backend.dispose();
+    }
+  });
+
   describe("fade out and pause", () => {
     const playing = async () => {
       const made = setup();
