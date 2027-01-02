@@ -308,6 +308,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { exportGuestPlaylist, importGuestPlaylist, saveGuestPlaylistToHost } from "./lib/guest-playlist-files";
   import { CannotSaveFileError } from "./lib/save-text-file";
   import { ADDRESS_CHANGE_NOTE, getGuestPlaylistStore } from "./lib/guest-playlists";
+  import InfoPopover from "./InfoPopover.svelte";
   import { trackArtworkSources } from "./lib/catalog-artwork";
   import BrandMark from "./BrandMark.svelte";
   import AppearanceSettings from "./AppearanceSettings.svelte";
@@ -15542,8 +15543,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             {#if shared.length && page.browserPlaylists}<h3 class="guest-playlist-group">Shared by the host</h3>{/if}
             {#each shared.filter(item => shows(item.name)) as item (item.id)}{@render playlistRow(item.id, item.name, item.trackCount)}{/each}
             {#if page.browserPlaylists}
-              <h3 class="guest-playlist-group">Yours</h3>
-              <p class="guest-playlist-note">Kept in this browser. {ADDRESS_CHANGE_NOTE}</p>
+              <h3 class="guest-playlist-group">Yours <InfoPopover label="About your playlists"><p class="guest-playlist-note">Kept in this browser. {ADDRESS_CHANGE_NOTE}</p></InfoPopover></h3>
               {#each own.filter(item => shows(item.name)) as item (item.id)}{@render playlistRow(item.id, item.name, item.trackCount)}{/each}
               {#if !own.length}<p class="playlists-page-empty">No playlists of your own yet.</p>{/if}
             {/if}
@@ -17395,8 +17395,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   /* Phone lyrics: the panel's buttons share the song row. */
   .np-lyrics-actions { display: flex; flex: none; align-items: center; padding-inline-end: 4px; --button-min-height: 40px; }
   .guest-nothing { padding: 16px; }
-  .playlist-page-rows > .guest-playlist-group, .playlist-page-rows > .guest-playlist-note, .playlist-page-rows > .playlists-page-empty { grid-column: 1 / -1; }
+  .playlist-page-rows > .guest-playlist-group, .playlist-page-rows > .playlists-page-empty { grid-column: 1 / -1; }
   .guest-playlist-tools { display: flex; gap: 8px; align-items: center; justify-content: flex-start; padding: 8px 12px; }
   .guest-playlist-group { margin: 12px 12px 0; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
-  .guest-playlist-note { margin: 2px 12px 4px; font-size: 12px; color: var(--muted); }
+  /* The note behind the heading's info button reads as ordinary text, not as a heading. */
+  .guest-playlist-note { margin: 0; font-size: 12px; font-weight: 400; text-transform: none; letter-spacing: normal; }
 </style>
