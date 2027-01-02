@@ -9,7 +9,8 @@ const GUEST_ROWS: &str = "library.guest-rows.v1";
 pub const GUEST_ROW_LIMIT: usize = 10_000;
 /// A new row is left this long: it is queued right after it is made.
 const GRACE_MINUTES: i64 = 60;
-const BATCH: usize = 20;
+/// Rows looked at in one go; the rest follow next time.
+const BATCH: usize = 50;
 
 /// Everything the owner can change on a row, as one value. None once the listing is gone or
 /// was joined to another recording.
@@ -165,8 +166,10 @@ pub(super) fn insert(conn: &Connection, track: &Track, guest: &str) -> Result<()
     if there {
         return Ok(());
     }
-    drop_unused(conn, &older_than_grace(), BATCH)?;
-    if caused_by(conn, guest)? >= GUEST_ROW_LIMIT {
+    // Looking for unused rows reads every table: here only at the limit, else in maintenance.
+    if caused_by(conn, guest)? >= GUEST_ROW_LIMIT
+        && drop_unused(conn, &older_than_grace(), BATCH)? == 0
+    {
         return Err("Guest song limit".into());
     }
     upsert_track(conn, track, false)?;
@@ -197,7 +200,7 @@ impl Store {
     pub fn drop_unused_guest_rows(&self) -> Result<usize> {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
-        let removed = drop_unused(&tx, &older_than_grace(), 500)?;
+        let removed = drop_unused(&tx, &older_than_grace(), BATCH)?;
         tx.commit().map_err(err)?;
         Ok(removed)
     }
