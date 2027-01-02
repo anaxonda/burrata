@@ -4,8 +4,9 @@ use crate::{BoxFuture, CommandError, ErrorCode, ServiceCtx};
 use burrata_core::models::Track;
 use burrata_providers::{
     relisten::{
-        self, calendar_date, playback, LiveError, Relisten, ShowDetails, ShowFilter, ShowRef,
-        Source, MAX_CURSOR, MAX_OFFSET, MAX_PAGE, MAX_QUERY, MAX_SONGS, MAX_VIEWED_SHOWS, PROVIDER,
+        self, calendar_date, playback, CollectionFilter, LiveError, Relisten, ShowDetails,
+        ShowFilter, ShowRef, Source, MAX_CURSOR, MAX_OFFSET, MAX_PAGE, MAX_QUERY, MAX_SONGS,
+        MAX_VIEWED_SHOWS, PROVIDER,
     },
     setlistfm::{self, SetlistFm},
 };
@@ -14,12 +15,17 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
 
+/// Venue names one collection list may be narrowed to.
+const MAX_VENUES: usize = 20;
+
 pub(super) const NAMES: &[&str] = &[
     "search_live_artists",
     "list_live_shows",
     "list_live_venues",
     "get_live_show",
     "search_live_songs",
+    "list_live_collections",
+    "list_live_collection_shows",
 ];
 
 #[derive(Deserialize)]
@@ -73,7 +79,26 @@ struct SearchSongs {
     viewed_shows: Vec<ShowRef>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListCollections {}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ListCollectionShows {
+    collection_id: String,
+    query: Option<String>,
+    #[serde(default)]
+    venues: Vec<String>,
+    year_from: Option<u16>,
+    year_to: Option<u16>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+}
+
 enum Request {
+    Collections,
+    CollectionShows(ListCollectionShows),
     Artists(SearchArtists),
     Shows(ListShows),
     Venues(ListVenues),
@@ -103,6 +128,11 @@ fn parse(name: &str, args: Value) -> Result<Request, CommandError> {
         "list_live_venues" => Request::Venues(decode(args)?),
         "get_live_show" => Request::Show(decode(args)?),
         "search_live_songs" => Request::Songs(decode(args)?),
+        "list_live_collections" => {
+            decode::<ListCollections>(args)?;
+            Request::Collections
+        }
+        "list_live_collection_shows" => Request::CollectionShows(decode(args)?),
         _ => {
             return Err(CommandError::new(
                 ErrorCode::UnknownTool,
@@ -111,6 +141,18 @@ fn parse(name: &str, args: Value) -> Result<Request, CommandError> {
         }
     };
     let valid = match &request {
+        Request::Collections => true,
+        Request::CollectionShows(args) => {
+            relisten::valid_collection_id(&args.collection_id)
+                && args.query.as_deref().is_none_or(query)
+                && args.venues.len() <= MAX_VENUES
+                && args.venues.iter().all(|name| query(name))
+                && [args.year_from, args.year_to]
+                    .into_iter()
+                    .all(|year| year.is_none_or(|year| (1..=9999).contains(&year)))
+                && args.offset.is_none_or(|offset| offset <= MAX_OFFSET)
+                && limit(args.limit, MAX_PAGE)
+        }
         Request::Artists(args) => {
             query(&args.query)
                 && args.offset.is_none_or(|offset| offset <= MAX_OFFSET)
@@ -371,6 +413,28 @@ fn apply_setlists(detail: &mut ShowDetails, setlists: Vec<setlistfm::Setlist>) -
 
 async fn execute(relisten: &Relisten, request: Request) -> Result<Value, LiveError> {
     Ok(match request {
+        Request::Collections => {
+            json!({"provider": PROVIDER, "collections": *relisten.collections().await?})
+        }
+        Request::CollectionShows(args) => {
+            let filter = CollectionFilter {
+                query: args.query,
+                venues: args.venues,
+                year_from: args.year_from,
+                year_to: args.year_to,
+            };
+            let page = relisten
+                .list_collection_shows(
+                    &args.collection_id,
+                    &filter,
+                    args.offset.unwrap_or(0),
+                    args.limit.unwrap_or(25),
+                )
+                .await?;
+            let mut result = serde_json::to_value(page).map_err(|_| LiveError::InvalidResponse)?;
+            result["provider"] = json!(PROVIDER);
+            result
+        }
         Request::Artists(args) => {
             let (artists, next_offset) = relisten
                 .search_artists(

@@ -1164,6 +1164,8 @@ mod tests {
         "list_live_venues",
         "get_live_show",
         "search_live_songs",
+        "list_live_collections",
+        "list_live_collection_shows",
         "list_composer_works",
         "get_catalog_work",
         "list_work_recordings",

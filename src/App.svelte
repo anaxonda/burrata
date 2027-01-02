@@ -11,7 +11,7 @@
   import Tabs from "./Tabs.svelte";
   import { discoveryTypeItems, isDiscoveryDestination, MUSIC_DISCOVERY_TYPES, type DiscoveryDestination } from "./lib/search-results";
   import type { DiscoveryTarget } from "./lib/discovery-shortcuts";
-  import { liveArtistDraft, liveConcertSnapshotRows, MAX_LIVE_QUERY_LENGTH, stripLiveConcertResults, withoutConcertYoutube, type LiveConcertsEntry, type LiveConcertsState } from "./lib/live-concerts";
+  import { liveArtistDraft, liveConcertCall, liveConcertSnapshotRows, matchingCollections, MAX_LIVE_QUERY_LENGTH, type LiveCollection, stripLiveConcertResults, withoutConcertYoutube, type LiveConcertsEntry, type LiveConcertsState } from "./lib/live-concerts";
   import type { AlbumRows } from "./PopularAlbums.svelte";
   import { artistPlacesSnapshotRows, stripArtistPlaces, type ArtistPlace, type ArtistPlacesEntry, type ArtistPlacesState } from "./lib/artist-places";
   import { stripWorksResults, workDiscoverySnapshotRows, worksDraft, type WorksDiscoveryState } from "./lib/works-discovery";
@@ -12191,7 +12191,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function openLiveDiscovery(entry: LiveConcertsEntry, fromAddress = false) {
     if (!liveDiscoveryAllowed || restoringRoute) return;
     const mode = entry.mode ?? "concerts";
-    const prior = !fromAddress && !entry.artist && !entry.song
+    const prior = !fromAddress && !entry.artist && !entry.song && !entry.collection && !entry.open
       ? [...backRoutes].reverse().find(({ view: target, liveDiscovery: saved }) => target === "concerts" && saved?.scope === liveDiscoveryScope &&
         (saved.entry.mode ?? "concerts") === mode &&
         (!entry.query || entry.query === saved.draft || entry.query === saved.entry.query))
@@ -12208,7 +12208,27 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (phone) phoneHome = false;
     await navigate("concerts", false);
   }
-  function openArtistConcerts() {
+  /** A collection chosen by name, from a Search result. */
+  function openConcertCollection(id: string, name: string) {
+    void openLiveDiscovery({ collection: { id, name } });
+  }
+
+  // Read once, and only after a search that could name one of them.
+  let concertCollections = $state.raw<LiveCollection[]>([]);
+  let concertCollectionsAsked = false;
+  function searchConcertCollections(query: string) {
+    if (!concertCollectionsAsked && query.trim().length >= 3) {
+      concertCollectionsAsked = true;
+      // The search panel asks while it works out what to show, so the read starts afterwards.
+      queueMicrotask(() => void liveConcertCall("list_live_collections", {}, new AbortController().signal)
+        .then(result => { concertCollections = (result as { collections?: LiveCollection[] }).collections ?? []; })
+        .catch(() => { concertCollectionsAsked = false; }));
+    }
+    return matchingCollections(query, concertCollections);
+  }
+
+  function openArtistConcerts(open?: import("./lib/live-concerts").LiveConcertsEntry["open"]) {
+    if (open) { void openLiveDiscovery({ open }); return; }
     const name = liveDiscoveryText(activeArtistName);
     if (!name) return;
     const musicbrainzId = activeArtistRef?.provider === "musicbrainz" ? activeArtistRef.id : undefined;
@@ -14088,6 +14108,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     searchSuggestionsEnabled: settings.searchSuggestionsEnabled !== false,
     startupReadStorage: backupStartupReadStorage,
     searchArtists: (value: string) => searchArtists(value, 1, 6).then(page => page.results),
+    ...(liveDiscoveryAllowed && supports("list_live_collections")
+      ? { matchingCollections: searchConcertCollections, onOpenConcertCollection: openConcertCollection } : {}),
     // The host's stored links and its evidence check are the owner's; a guest or party keeps the public grouping.
     artistLinks: desktop() && hostTools && !remoteParty && !webDevice.active?.guest && webDevice.hostTool("catalog_artist_corroborate") ? searchArtistLinks({
       overrides: artist => call<import("./lib/artist-corroboration").ArtistOverrides>("get_artist_overrides", { artist }),
@@ -16159,6 +16181,18 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <LazyView loader={loadLiveConcerts} label={view} pendingActions={phone ? mobileListPrelude : undefined} componentProps={{
           phoneNav: phone && discoveryDestinations.includes(view) ? { back: mobileListBack, party: partyButton, types: adjacentDiscoveryTypes, type: view, onType: chooseAdjacentType } : undefined,
           entry: active.entry, allowed: true, initialState: active.state, youtubeAllowed: concertYoutubeAllowed,
+          guest: !hostTools, mobileBack: phone ? mobilePartyBack : undefined, tracks: {
+            onDownload: webDevice.active?.guest && !webDevice.allowed.saveToDevice && !webDevice.allowed.downloadOnServer ? undefined : (track: Track) => void openDownloadChooser(track),
+            onSaveAlbum: hostTools ? saveTracksToLibrary : undefined,
+            onDownloadAlbum: webDevice.canDownloadAlbum ? (items: Track[]) => queueAlbumWithOwnership(items) : undefined,
+            onZipAlbum: webDevice.canZip ? (items: Track[], name: string) => webDevice.downloadZip({ kind: "album", name, tracks: items }) : undefined,
+            onPlay: playArtistTrack, onQueueTracks: queueArtistTracks, playingTrack, bufferingTrack: loadingPlaybackTrack, paused,
+            onFavorite: hostTools ? favorite : undefined, onPlaylist: webDevice.canAddToPlaylist ? addArtistTrack : undefined,
+            onAddSelectedToPlaylist: webDevice.canAddToPlaylist ? addTracksToPlaylist : undefined,
+            onArtist: hostTools ? (track: Track) => void discoverArtist(track) : undefined,
+            onInfo: hostTools ? (track: Track) => openPlayerPanel("info", track) : undefined,
+            onContext: hostTools ? (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; } : undefined,
+          },
           onStateChange: (state: LiveConcertsState) => {
             if (liveDiscovery?.key === active.key) liveDiscovery = { ...liveDiscovery, state };
           },
@@ -16226,7 +16260,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <p>Enable the server in Connections to browse its library.</p>
       {/if}
     {:else if view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)}
-      <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadLibraryBrowser} label="library" componentProps={{ onBrowseByPlace: artistPlacesLibraryAllowed ? () => void openArtistPlaces({ source: "library" }) : undefined, mobileListActions: phone ? mobileLibraryListActions : undefined, mobileBack: phone ? mobilePartyBack : undefined, onPlayBookmark: (bookmark: TrackBookmark) => void playTrackBookmark(bookmark), onSaveBookmark: savePlayingBookmark, onOpenAlbumArtist: (name: string, savedTracks: readonly Track[]) => void run(() => openSavedAlbumArtist(name, savedTracks)), onOpenComposerArtist: (name: string, target: ComposerArtistTarget, ids: { musicbrainz?: string | null; spotify?: string | null }) => void run(() => openComposerArtist(name, target, ids)), browserState: libraryBrowser, libraryServers, showCatalogProviderFilter: settings.showLibraryCatalogFilter === true, showProviderCounts, call, onNavigate: navigateLibraryBrowser, onStateChange: updateLibraryBrowser, onBrowse: (entry: LibraryEntity, familyProvider?: string | null) => void run(() => browseLibraryEntity(entry, familyProvider)), onPlay: playArtistTrack, onQueue: queueArtistTracks, onDownload: (track: Track) => void openDownloadChooser(track), onFavorite: (track: Track) => void favorite(track), listeningSorts: hostTools, page, onPlaylist: (track: Track) => void addArtistTrack(track), onArtist: (track: Track) => void discoverArtist(track), onAlbum: (track: Track) => void openTrackAlbum(track), onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; }, onAddSelectedToPlaylist: (items: Track[]) => void addTracksToPlaylist(items), onDownloadAlbum: (items: Track[]) => queueAlbumWithOwnership(items), onSearchAlbumYouTube: (entry: LibraryEntity) => void openRegularYouTubeSearch(youtubeSearchText(entry.name, entry.artist)), onSearchAlbumSoulseek: (entry: LibraryEntity) => openSoulseekAlbumSearchByTitle(entry.name, entry.artist), soulseekSearchAvailable: soulseekAlbumSearchAvailable, onAddAlbumToPlaylist: addAlbumToPlaylist, ...(hostTools ? {} : { onSearchAlbumYouTube: undefined, onSearchAlbumSoulseek: undefined, soulseekSearchAvailable: false, onOpenComposerArtist: undefined }), playingTrack, bufferingTrack: loadingPlaybackTrack, bufferingTrackId: loadingPlaybackTrack?.id ?? "", playbackFailed, paused }} />
+      <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadLibraryBrowser} label="library" componentProps={{ onOpenConcerts: liveDiscoveryAllowed ? openArtistConcerts : undefined, onBrowseByPlace: artistPlacesLibraryAllowed ? () => void openArtistPlaces({ source: "library" }) : undefined, mobileListActions: phone ? mobileLibraryListActions : undefined, mobileBack: phone ? mobilePartyBack : undefined, onPlayBookmark: (bookmark: TrackBookmark) => void playTrackBookmark(bookmark), onSaveBookmark: savePlayingBookmark, onOpenAlbumArtist: (name: string, savedTracks: readonly Track[]) => void run(() => openSavedAlbumArtist(name, savedTracks)), onOpenComposerArtist: (name: string, target: ComposerArtistTarget, ids: { musicbrainz?: string | null; spotify?: string | null }) => void run(() => openComposerArtist(name, target, ids)), browserState: libraryBrowser, libraryServers, showCatalogProviderFilter: settings.showLibraryCatalogFilter === true, showProviderCounts, call, onNavigate: navigateLibraryBrowser, onStateChange: updateLibraryBrowser, onBrowse: (entry: LibraryEntity, familyProvider?: string | null) => void run(() => browseLibraryEntity(entry, familyProvider)), onPlay: playArtistTrack, onQueue: queueArtistTracks, onDownload: (track: Track) => void openDownloadChooser(track), onFavorite: (track: Track) => void favorite(track), listeningSorts: hostTools, page, onPlaylist: (track: Track) => void addArtistTrack(track), onArtist: (track: Track) => void discoverArtist(track), onAlbum: (track: Track) => void openTrackAlbum(track), onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; }, onAddSelectedToPlaylist: (items: Track[]) => void addTracksToPlaylist(items), onDownloadAlbum: (items: Track[]) => queueAlbumWithOwnership(items), onSearchAlbumYouTube: (entry: LibraryEntity) => void openRegularYouTubeSearch(youtubeSearchText(entry.name, entry.artist)), onSearchAlbumSoulseek: (entry: LibraryEntity) => openSoulseekAlbumSearchByTitle(entry.name, entry.artist), soulseekSearchAvailable: soulseekAlbumSearchAvailable, onAddAlbumToPlaylist: addAlbumToPlaylist, ...(hostTools ? {} : { onSearchAlbumYouTube: undefined, onSearchAlbumSoulseek: undefined, soulseekSearchAvailable: false, onOpenComposerArtist: undefined }), playingTrack, bufferingTrack: loadingPlaybackTrack, bufferingTrackId: loadingPlaybackTrack?.id ?? "", playbackFailed, paused }} />
     {:else}
       {#snippet mainTrackActions()}
       {#if (view === "charts" && !activeBrowserImport) || (view === "collections" && (renamingPlaylist || (collectionId === DOWNLOADS_PLAYLIST_ID && downloadsRedownloadConfirmation)))}

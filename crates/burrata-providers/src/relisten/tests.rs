@@ -71,6 +71,91 @@ fn exact_concert_and_recordings_keep_distinct_ids_and_public_urls() {
     );
 }
 
+/// Which of the fixture's two tapes comes first, each given as (songs, songs without audio).
+fn first_tape(shapes: [(usize, usize); 2], listed_backwards: bool) -> usize {
+    let mut row: serde_json::Value = serde_json::from_str(MULTI).unwrap();
+    let sources = row["sources"].as_array_mut().unwrap();
+    let mut ids = Vec::new();
+    for (source, (songs, silent)) in sources.iter_mut().zip(shapes) {
+        ids.push(source["id"].as_str().unwrap().to_owned());
+        let song = source["sets"][1]["tracks"][0].clone();
+        let id = song["id"].as_str().unwrap();
+        let tracks: Vec<_> = (0..songs)
+            .map(|number| {
+                let mut track = song.clone();
+                track["id"] = format!("{}{number:02}", &id[..id.len() - 2]).into();
+                track["playable"] = (number >= silent).into();
+                track
+            })
+            .collect();
+        source["sets"][1]["tracks"] = tracks.into();
+    }
+    if listed_backwards {
+        sources.reverse();
+    }
+    let artist = artist_fixture(GRATEFUL_DEAD, "grateful-dead", "");
+    let details = show_details(serde_json::from_value(row).unwrap(), &artist).unwrap();
+    let json = serde_json::to_string(&details).unwrap().to_lowercase();
+    assert!(!json.contains("rating") && !json.contains("soundboard"));
+    ids.iter()
+        .position(|id| *id == details.sources[0].id)
+        .unwrap()
+}
+
+#[test]
+fn a_complete_tape_comes_first_then_the_one_with_more_songs() {
+    // Every song plays, even though the other tape has more that do.
+    assert_eq!(first_tape([(9, 0), (11, 1)], false), 0);
+    assert_eq!(first_tape([(11, 1), (9, 0)], false), 1);
+    // Both complete: more songs.
+    assert_eq!(first_tape([(9, 0), (10, 0)], false), 1);
+    // A short fragment is not complete.
+    assert_eq!(first_tape([(2, 0), (10, 1)], false), 1);
+    // Alike: the same tape whichever way Relisten lists them.
+    assert_eq!(first_tape([(10, 0), (10, 0)], false), 0);
+    assert_eq!(first_tape([(10, 0), (10, 0)], true), 0);
+}
+
+#[test]
+fn tapes_are_named_in_plain_words() {
+    for (kind, taper, name) in [
+        (
+            Some("SBD"),
+            Some("Miller"),
+            "Mixing desk · recorded by Miller",
+        ),
+        (
+            Some("AUD"),
+            Some("Alison"),
+            "Audience recording · recorded by Alison",
+        ),
+        (Some("Pre-FM"), None, "FM broadcast"),
+        (Some("MTX"), None, "Mixing desk and audience"),
+        (Some("Unknown"), None, ""),
+        (None, None, ""),
+    ] {
+        assert_eq!(tape_name(kind, taper), name, "{kind:?}");
+    }
+    let tape = |name: &str| Source {
+        id: String::new(),
+        name: name.to_owned(),
+        url: String::new(),
+        tracks: vec![],
+        flac_24_bit: false,
+    };
+    let names = |sources: Vec<Source>| {
+        number_tapes(sources)
+            .into_iter()
+            .map(|source| source.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(vec![tape("")]), ["Recording"]);
+    assert_eq!(
+        names(vec![tape("Mixing desk"), tape(""), tape("Mixing desk")]),
+        ["Mixing desk", "Recording 2", "Mixing desk (2)"]
+    );
+}
+
 #[test]
 fn partial_song_hits_count_shows_instead_of_tapes() {
     let artist = artist_fixture(GRATEFUL_DEAD, "grateful-dead", "");

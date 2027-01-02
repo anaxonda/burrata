@@ -18,6 +18,7 @@ const ALLOWED: Record<string, string> = {
   "PlaybackQueuePanel.svelte: Sort upcoming tracks": "labelled wrapper around the shared SortMenu",
   "StationSearch.svelte: Clear filters": "returns the online directory to the world view",
   "ArtistPage.svelte: Clear filters": "empty-result action that resets the shared state",
+  "LiveConcerts.svelte: Reset filters": "empty-result action that resets the shared state",
   "DirectoryBrowser.svelte: Hide filter and sort Filter and sort…": "phone menu row that shows the shared bar",
   "PartyPanel.svelte: Explicit tracks Filter · On Off": "a party setting (filter explicit tracks), not a list view",
   "PlaybackQueuePanel.svelte: Queue actions and filters more": "⋯ button for the queue's phone actions sheet; sorting there is SortMenu",

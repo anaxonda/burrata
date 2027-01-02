@@ -1,10 +1,14 @@
 //! Read-only Relisten catalog metadata. No access to the library or player.
 mod cache;
+mod collections;
 pub mod download;
 pub mod playback;
 #[cfg(test)]
 mod tests;
 mod wire;
+pub use collections::{
+    valid_collection_id, Collection, CollectionFilter, CollectionPage, CollectionShow,
+};
 
 use cache::Cache;
 use chrono::{Datelike, NaiveDate};
@@ -13,7 +17,7 @@ use reqwest::{Client, StatusCode};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::json;
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, OnceLock},
     time::Duration,
 };
@@ -55,6 +59,9 @@ pub struct Artist {
     pub slug: String,
     pub musicbrainz_id: Option<String>,
     pub url: String,
+    /// For an artist or event found only inside a collection: how many recordings it has there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recordings: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -168,6 +175,9 @@ pub struct Relisten {
     year_shows: Cache<(String, u16), Vec<Show>>,
     shows: Cache<(String, String), ShowDetails>,
     songs: Cache<String, Vec<Song>>,
+    collections: Cache<(), Vec<Collection>>,
+    collection_artists: Cache<String, Vec<Artist>>,
+    collection_shows: Cache<String, Vec<CollectionShow>>,
     performances: Cache<(String, String), Performances>,
     #[cfg(any(test, feature = "test-support"))]
     test_hop: std::sync::Mutex<Option<playback::Hop>>,
@@ -212,6 +222,9 @@ impl Relisten {
             year_shows: Cache::new(16, 900),
             shows: Cache::new(12, 900),
             songs: Cache::new(12, 900),
+            collections: Cache::new(1, 86400),
+            collection_artists: Cache::new(8, 86400),
+            collection_shows: Cache::new(3, 86400),
             performances: Cache::new(24, 900),
             #[cfg(any(test, feature = "test-support"))]
             test_hop: Default::default(),
@@ -219,6 +232,14 @@ impl Relisten {
     }
 
     async fn fetch<T: DeserializeOwned>(&self, request: reqwest::RequestBuilder) -> Result<T> {
+        self.fetch_capped(request, MAX_BODY).await
+    }
+
+    async fn fetch_capped<T: DeserializeOwned>(
+        &self,
+        request: reqwest::RequestBuilder,
+        cap: usize,
+    ) -> Result<T> {
         let _permit = self.requests.try_acquire().map_err(|_| LiveError::Busy)?;
         let mut response = request
             .header(reqwest::header::ACCEPT, "application/json")
@@ -245,13 +266,13 @@ impl Relisten {
         }
         if response
             .content_length()
-            .is_some_and(|size| size > MAX_BODY as u64)
+            .is_some_and(|size| size > cap as u64)
         {
             return Err(LiveError::TooLarge);
         }
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
-            if chunk.len() > MAX_BODY - bytes.len() {
+            if chunk.len() > cap - bytes.len() {
                 return Err(LiveError::TooLarge);
             }
             bytes.extend_from_slice(&chunk);
@@ -292,6 +313,24 @@ impl Relisten {
                 Some((rank, name, artist))
             })
             .collect();
+        let listed: HashSet<&str> = directory.iter().map(|row| row.id.as_str()).collect();
+        // Two letters would match most of a collection.
+        let only = if query.chars().count() >= 3 {
+            self.collection_only_artists(&query, &listed).await
+        } else {
+            Vec::new()
+        };
+        matches.extend(only.iter().map(|artist| {
+            let name = match_key(&artist.name);
+            let rank = if name == query {
+                0
+            } else if name.starts_with(&query) {
+                1
+            } else {
+                2
+            };
+            (rank, name, artist)
+        }));
         matches.sort_unstable_by(|a, b| (&a.0, &a.1, &a.2.id).cmp(&(&b.0, &b.1, &b.2.id)));
         Ok(page(matches.iter().map(|(_, _, row)| *row), offset, limit))
     }
@@ -950,6 +989,7 @@ fn artist(row: wire::Artist) -> Option<Artist> {
         url: format!("https://relisten.net/{slug}"),
         slug,
         musicbrainz_id,
+        recordings: None,
     })
 }
 
@@ -1013,7 +1053,7 @@ fn show(row: wire::Show, artist: &Artist) -> Option<Show> {
 
 fn show_details(row: wire::ShowDetails, artist: &Artist) -> Option<ShowDetails> {
     let show = show(row.show, artist)?;
-    let mut sources = Vec::new();
+    let mut sources: Vec<(bool, usize, Source)> = Vec::new();
     let raw_sources = row.sources.unwrap_or_default();
     let mut truncated = raw_sources.len() > MAX_SOURCES;
     let mut seen_sources = HashSet::new();
@@ -1026,11 +1066,8 @@ fn show_details(row: wire::ShowDetails, artist: &Artist) -> Option<ShowDetails> 
         {
             continue;
         }
-        let label = text(source.recording_type, 60).unwrap_or_else(|| "Recording".to_owned());
-        let name = match text(source.taper, 120) {
-            Some(taper) => format!("{label} · {taper}"),
-            None => label,
-        };
+        let kind = text(source.recording_type, 60);
+        let taper = text(source.taper, 120);
         let source_key = source.id.strip_prefix("source_")?;
         let url = format!("{}?source={source_key}", show.url);
         let mut sets = source.sets.take().unwrap_or_default();
@@ -1071,20 +1108,89 @@ fn show_details(row: wire::ShowDetails, artist: &Artist) -> Option<ShowDetails> 
                 });
             }
         }
-        sources.push(Source {
-            flac_24_bit: source.flac_type.as_deref() == Some("Flac24Bit"),
-            id: source.id,
-            name,
-            url,
-            tracks,
-        });
+        let playable = tracks.iter().filter(|track| track.playable).count();
+        let every_song_plays = playable > 0 && playable == tracks.len();
+        sources.push((
+            every_song_plays,
+            playable,
+            Source {
+                flac_24_bit: source.flac_type.as_deref() == Some("Flac24Bit"),
+                id: source.id,
+                name: tape_name(kind.as_deref(), taper.as_deref()),
+                url,
+                tracks,
+            },
+        ));
     }
+    // The page opens with the first: complete recordings (every song plays, and not a
+    // fragment under three quarters of the fullest one), then more songs, then the id.
+    let fullest = sources
+        .iter()
+        .map(|tape| tape.2.tracks.len())
+        .max()
+        .unwrap_or(0);
+    let complete = |tape: &(bool, usize, Source)| tape.0 && tape.2.tracks.len() * 4 >= fullest * 3;
+    sources.sort_by(|a, b| {
+        (complete(b), b.1)
+            .cmp(&(complete(a), a.1))
+            .then_with(|| a.2.id.cmp(&b.2.id))
+    });
+    let sources = number_tapes(sources.into_iter().map(|(_, _, source)| source).collect());
     Some(ShowDetails {
         show,
         sources,
         truncated,
         artist: artist.clone(),
     })
+}
+
+/// A tape in plain words: how it was recorded and by whom. Empty when Relisten does not say how.
+fn tape_name(kind: Option<&str>, taper: Option<&str>) -> String {
+    let kind = kind.unwrap_or_default().to_ascii_lowercase();
+    let words = kind
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .collect::<Vec<_>>();
+    let has = |names: &[&str]| words.iter().any(|word| names.contains(word));
+    let how = if has(&["mtx", "matrix"]) || (has(&["sbd"]) && has(&["aud"])) {
+        "Mixing desk and audience"
+    } else if has(&["fm"]) {
+        "FM broadcast"
+    } else if has(&["sbd", "soundboard"]) {
+        "Mixing desk"
+    } else if has(&["aud", "audience", "fob"]) {
+        "Audience recording"
+    } else if has(&["webcast"]) {
+        "Webcast"
+    } else {
+        ""
+    };
+    match taper {
+        Some(taper) if !how.is_empty() => format!("{how} · recorded by {taper}"),
+        Some(taper) => format!(" · recorded by {taper}"),
+        None => how.to_owned(),
+    }
+}
+
+/// Number the tapes that have no kind of their own, and those that would read the same.
+fn number_tapes(mut sources: Vec<Source>) -> Vec<Source> {
+    let many = sources.len() > 1;
+    let mut seen = HashMap::<String, u32>::new();
+    for (index, source) in sources.iter_mut().enumerate() {
+        if source.name.is_empty() || source.name.starts_with(" ·") {
+            let number = if many {
+                format!(" {}", index + 1)
+            } else {
+                String::new()
+            };
+            source.name = format!("Recording{number}{}", source.name);
+        }
+        let count = seen.entry(source.name.clone()).or_default();
+        *count += 1;
+        if *count > 1 {
+            source.name = format!("{} ({count})", source.name);
+        }
+    }
+    sources
 }
 
 fn song(row: wire::Song, artist_id: &str) -> Option<Song> {

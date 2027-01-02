@@ -125,9 +125,12 @@ describe("ArtistPage", () => {
         const target = render({ initialArtistRef: subject.artist, onOpenConcerts, getArtistProfile: async () => profile(subject) });
         await settle();
         expect([...target.querySelectorAll('[aria-label="Artist sections"] button')].map(button => button.textContent)).toEqual(tabs);
-        target.querySelector<HTMLButtonElement>('[data-testid="artist-tab-concerts"]')?.click();
+        const tab = target.querySelector<HTMLButtonElement>('[data-testid="artist-tab-concerts"]');
+        tab?.click();
+        // The list is the Concerts page's own, shown here.
+        if (tab) await vi.waitFor(() => expect(target.querySelector(".concert-view.embedded")).not.toBeNull(), { timeout: 10_000 });
       }
-      expect(onOpenConcerts).toHaveBeenCalledTimes(2);
+      expect(onOpenConcerts).not.toHaveBeenCalled();
       expect(asked).toEqual([listed, other.artist.id]);
     } finally { read.mockImplementation(original); }
   });
@@ -3340,4 +3343,23 @@ it("shows a failed save outside the menu that closed, on a small phone", async (
     menu.querySelector<HTMLButtonElement>(".save-artist")!.click(); await settle();
     expect(target.querySelector('[role="alert"]')).toBeNull();
   } finally { vi.mocked(call).mockImplementation(async () => undefined as never); vi.restoreAllMocks(); }
+});
+
+it("shows a catalog artist's concerts on a phone with one row and the pages in a drop-down", async () => {
+  const mbid = "7a1c9d52-2222-4bbb-8bbb-000000000001";
+  const ref = artist(mbid, "Listed Artist");
+  vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+  const concerts = await import("./lib/live-concerts");
+  vi.spyOn(concerts, "liveConcertCall").mockImplementation((async () => ({ provider: "relisten", shows: [], years: [], venues: [], songs: [], coverage: "catalog", truncated: false, nextCursor: null, nextOffset: null })) as never);
+  const read = vi.mocked(call);
+  const original = read.getMockImplementation()!;
+  read.mockImplementation((async (command: string, args?: never) => command === "search_live_artists"
+    ? { artists: [{ id: "a", name: "Listed Artist", slug: "a", musicbrainzId: mbid, url: "" }] } : original(command as never, args)) as never);
+  try {
+    const target = render({ initialArtistRef: ref.artist, onOpenConcerts: vi.fn(), getArtistProfile: async () => profile(ref) });
+    await settle();
+    target.querySelector<HTMLButtonElement>('[data-testid="artist-tab-concerts"]')!.click();
+    await vi.waitFor(() => expect(target.querySelector(".concert-view.embedded .embedded-page")).not.toBeNull(), { timeout: 10_000 });
+    expect(target.querySelector('.concert-view.embedded [role="tablist"]')).toBeNull();
+  } finally { read.mockImplementation(original); vi.restoreAllMocks(); }
 });

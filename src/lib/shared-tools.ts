@@ -115,6 +115,8 @@ export const SHARED_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "list_directory_children",
   "list_directory_roots",
   "list_download_operations",
+  "list_live_collection_shows",
+  "list_live_collections",
   "list_live_shows",
   "list_live_venues",
   "list_paired_devices",

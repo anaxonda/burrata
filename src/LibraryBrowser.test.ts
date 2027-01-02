@@ -908,3 +908,31 @@ describe('library card permissions', () => {
     } finally { webDevice.active = null; webDevice.me = null; }
   });
 });
+
+it("gives a saved MusicBrainz artist a Concerts tab, one row on a phone, and returns to it from a concert", async () => {
+  const mbid = '7a1c9d52-2222-4bbb-8bbb-000000000002';
+  const saved: LibraryEntity = { ...artist, id: `artist:ref:musicbrainz:${mbid}`, provider: 'musicbrainz', providerId: mbid };
+  const concerts = await import('./lib/live-concerts');
+  const show = { id: 's', date: '1977-05-08', venue: null, sourceCount: 1, url: 'https://relisten.net/a/1977/05/08' };
+  vi.spyOn(concerts, 'liveConcertCall').mockImplementation((async () => ({ provider: 'relisten', shows: [show], years: [], songs: [], venues: [], coverage: 'catalog', truncated: false, nextCursor: null, nextOffset: null })) as never);
+  const call = vi.fn(async (command: string) => command === 'search_live_artists'
+    ? { artists: [{ id: 'a', name: 'Artist', slug: 'a', musicbrainzId: mbid, url: 'https://relisten.net/a' }] }
+    : { items: [], tracks: [], total: 0 });
+  const onOpenConcerts = vi.fn();
+  viewport.phone = true;
+  const open = () => render({ browserState: { ...initialLibraryBrowserState(), tab: 'artists', entity: saved }, call, onOpenConcerts }).target;
+  try {
+    let target = open();
+    const tab = () => [...target.querySelectorAll<HTMLButtonElement>('[aria-label="Library artist sections"] button')].find(button => button.textContent?.trim() === 'Concerts');
+    await vi.waitFor(() => expect(tab()).toBeDefined());
+    tab()!.click();
+    await vi.waitFor(() => expect(target.querySelector('.concert-view.embedded .concert-row')).not.toBeNull(), { timeout: 10_000 });
+    expect(target.querySelector('.concert-view [role="tablist"]')).toBeNull();
+    expect(target.querySelector('.concert-view [data-testid="list-header"] .embedded-page')).not.toBeNull();
+    target.querySelector<HTMLButtonElement>('.concert-row button.phone-row-main')!.click();
+    expect(onOpenConcerts).toHaveBeenCalledWith(expect.objectContaining({ show: expect.objectContaining({ date: '1977-05-08' }) }));
+    clearRendered();
+    target = open();
+    await vi.waitFor(() => expect(target.querySelector('.concert-view.embedded .concert-row')).not.toBeNull(), { timeout: 10_000 });
+  } finally { vi.restoreAllMocks(); }
+});

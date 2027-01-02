@@ -1,6 +1,8 @@
 <script module lang="ts">
-  /** Whether Relisten lists a MusicBrainz artist, asked once per run. */
-  const relistenArtists = new Map<string, Promise<boolean>>();
+  import { relistenHas } from "./lib/live-concert-artist";
+  import type { LiveArtist, LiveConcertsState, LiveShow } from "./lib/live-concerts";
+  /** The concert list a concert was opened from, so Back finds the tab and its filters again. */
+  let leftForConcert: { mbid: string; state?: LiveConcertsState } | null = null;
 </script>
 
 <script lang="ts">
@@ -47,8 +49,7 @@ import { compareTrackText } from "./lib/track-sort";
   import { IncompleteAlbumTracklistError } from "./lib/catalog-tracklist";
   import { artistPlaceLinks } from "./lib/place-links";
   import type { ArtistPlacesEntry } from "./lib/artist-places";
-  import { verifiedLiveArtist, type LiveArtist } from "./lib/live-concerts";
-  import { territoryLabel } from "./lib/territory-label";
+    import { territoryLabel } from "./lib/territory-label";
   let topDownloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   let releaseDownloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   import { allTrackSortFieldsAvailable, trackSortAvailability, trackSortAvailabilityForSources, trackSortOptionLabel, trackSortOptionLabelForSources } from "./lib/track-sort-availability";
@@ -380,7 +381,7 @@ import { compareTrackText } from "./lib/track-sort";
     });
   });
   const relationshipChips = $derived(providerStatusChips(collaborations?.sourceCoverage ?? []));
-  let section = $state<"overview" | "releases" | "tracks" | "collaborations" | "local" | "history">("overview");
+  let section = $state<"overview" | "releases" | "tracks" | "collaborations" | "local" | "history" | "concerts">("overview");
   let busy = $state(false);
   let error = $state("");
   let review = $state<MetadataReview | null>(null);
@@ -777,27 +778,24 @@ import { compareTrackText } from "./lib/track-sort";
   // "Concerts" is a tab only where Relisten lists this artist by MusicBrainz id: never by a name that looks alike.
   const concertsMbid = $derived(onOpenConcerts && !bandcampLabel ? worksArtistMbid : undefined);
   /** A tab that arrives after the tabs were used goes last, so nothing under a finger moves. */
-  let concertsTab = $state<{ mbid: string; last: boolean } | null>(null);
+  let concertsTab = $state.raw<{ mbid: string; last: boolean; artist: LiveArtist } | null>(null);
+  let concertsState: LiveConcertsState | undefined;
+  const loadConcertList = () => import("./LiveConcerts.svelte");
   let tabsUsedFor: string | undefined;
   $effect(() => {
     const mbid = concertsMbid;
     if (!mbid) return;
     let current = true;
-    void relistenHas(mbid).then(found => {
-      if (current && found) concertsTab = { mbid, last: tabsUsedFor === mbid };
+    void relistenHas(mbid, call).then(artist => {
+      if (!current || !artist) return;
+      concertsTab = { mbid, last: tabsUsedFor === mbid, artist };
+      if (leftForConcert?.mbid !== mbid) return;
+      concertsState = leftForConcert.state;
+      leftForConcert = null;
+      section = "concerts";
     }).catch(() => {});
     return () => { current = false; };
   });
-  function relistenHas(mbid: string): Promise<boolean> {
-    let found = relistenArtists.get(mbid);
-    if (!found) {
-      found = Promise.resolve(call<{ artists?: LiveArtist[] } | undefined>("search_live_artists", { query: mbid, limit: 5 }))
-        .then(result => Boolean(verifiedLiveArtist(result?.artists ?? [], mbid)));
-      relistenArtists.set(mbid, found);
-      found.catch(() => relistenArtists.delete(mbid));
-    }
-    return found;
-  }
   const sectionTabs = $derived.by(() => {
     const tabs: [string, string][] = [["overview", "Overview"], ["releases", "Discography"], ["tracks", "Tracks"]];
     if (onLoadLocalAssetsPage && !bandcampLabel) tabs.push(["local", "In library"]);
@@ -925,7 +923,7 @@ import { compareTrackText } from "./lib/track-sort";
     if(saved.needsRefetch){
       if(saved.selectedArtist){
         if(!await guarded(()=>openArtist({ ...saved.selectedArtist!, artist: requestedArtistRef ?? saved.selectedArtist!.artist }, saved.controls.catalogTrackQuery ?? "")))return;applyControls();
-        if(!await guarded(()=>loadSection(saved.controls.section)))return;
+        if(saved.controls.section!=="concerts"&&!await guarded(()=>loadSection(saved.controls.section as Exclude<typeof section,"concerts">)))return;
         const deadline=Date.now()+15_000;
         while(isCurrent()&&Date.now()<deadline&&releases?.nextCursor&&(releases.items.length<saved.loadedReleases)){const before=releases.items.length;if(!await guarded(moreReleases))return;if(!isCurrent()||releases.items.length<=before)break;}
         while(isCurrent()&&Date.now()<deadline&&tracks?.nextCursor&&(tracks.items.length<saved.loadedTracks)){const before=tracks.items.length;if(!await guarded(moreTracks))return;if(!isCurrent()||tracks.items.length<=before)break;}
@@ -2299,7 +2297,7 @@ import { compareTrackText } from "./lib/track-sort";
     releaseEditionPages = {}; loadingReleaseEditions = {}; releaseEditionErrors = {};
   }
 
-  async function loadSection(requested: typeof section) {
+  async function loadSection(requested: Exclude<typeof section, "concerts">) {
     // The old Collaborations tab is the Overview "Relationships" section now.
     const next = requested === "collaborations" ? "overview" : requested;
     onSectionChange?.(next);
@@ -2677,7 +2675,7 @@ import { compareTrackText } from "./lib/track-sort";
     <nav class="tabs section-switcher" aria-label="Artist sections">
       {#each sectionTabs as item (item[0])}
         {#if !bandcampLabel || item[0] === "releases"}
-          <button data-testid={`artist-tab-${item[0]}`} class:active={section === item[0]} aria-pressed={section === item[0]} onclick={() => { tabsUsedFor = concertsMbid ?? undefined; if (item[0] === "concerts") onOpenConcerts?.(); else void loadSection(item[0] as typeof section); }}>{item[1]}</button>
+          <button data-testid={`artist-tab-${item[0]}`} class:active={section === item[0]} aria-pressed={section === item[0]} onclick={() => { tabsUsedFor = concertsMbid ?? undefined; if (item[0] === "concerts") section = "concerts"; else void loadSection(item[0] as Exclude<typeof section, "concerts">); }}>{item[1]}</button>
         {/if}
       {/each}
     </nav>
@@ -2816,6 +2814,17 @@ import { compareTrackText } from "./lib/track-sort";
         {#if externalLinks.length}<div class="links">{#each externalLinks as link}<a href={link.url} target="_blank" rel="noreferrer">{link.label} ↗︎</a>{/each}</div>{/if}
         </details>
       {:else}<p class="muted">Loading artist profile…</p>{/if}
+    {:else if section === "concerts"}
+      {#if concertsTab && concertsTab.mbid === concertsMbid}
+        {@const shown = concertsTab}
+        {#await loadConcertList() then list}
+          {#key shown.mbid}
+            <list.default embedded={shown.artist} allowed initialState={concertsState}
+              onStateChange={(state: LiveConcertsState) => concertsState = state}
+              onOpenShow={(artist: LiveArtist, show: LiveShow) => { leftForConcert = { mbid: shown.mbid, state: concertsState }; onOpenConcerts?.({ artist, show }); }} />
+          {/key}
+        {/await}
+      {/if}
     {:else if section === "releases"}
       {#snippet releaseSourceStatus()}
         {#if releaseCoverage.length || primaryReleaseRetry || linkedReleaseRetries.length || retryingReleases}

@@ -93,7 +93,7 @@
 <!-- In a section with no choices of its own, an extra is headed like a section: it never sits under another heading. -->
 {#snippet extras(section: ExtraFilter["section"], own: boolean)}
   {#each extrasIn(section) as extra (extra.id)}
-    <div class="fp-extra" class:fp-inline={extra.inline} role="group" aria-label={extra.ariaLabel ?? extra.label}>
+    <div class="fp-extra" class:fp-inline={extra.inline} class:fp-half={extra.half} role="group" aria-label={extra.ariaLabel ?? extra.label}>
       <svelte:element this={own ? "h3" : "span"} class="fp-sub" class:fp-own={own} class:sr-only={extra.unlabelled}>{extra.label}</svelte:element>
       {#if extra.multi}
         {@const chosen = chosenValues(filter, extra.id)}
@@ -308,6 +308,11 @@
   h3.fp-own { margin: 0; }
   .fp-inline { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; }
   .fp-extra select { max-width: 100%; }
+  section:has(> .fp-half) { display: flex; flex-wrap: wrap; align-items: center; column-gap: 12px; }
+  section:has(> .fp-half) > :global(*) { flex: 1 0 100%; }
+  section:has(> .fp-half) > .fp-half { display: flex; flex: 0 1 auto; align-items: center; gap: 6px; }
+  /* The phone sheet gives its selects no least width, which cut a year off. */
+  .fp-half select { min-width: 6.5em !important; }
   .fp-short { width: 7rem; }
   .fp-add { display: flex; gap: 6px; }
   .fp-add .fp-input { flex: 1; }

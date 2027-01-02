@@ -3,11 +3,22 @@ import { validChapterRange } from "./chapters";
 import { ProviderReadCancellation } from "./provider-read-cancellation";
 import { boundedDescription, validYoutubeDescriptionId } from "./youtube-description";
 
-export type ConcertYoutubeContext = { artist: string; date: string; song: string };
+export type ConcertYoutubeContext = {
+  artist: string; date: string; song: string;
+  venue?: string; city?: string;
+  /** The concert's songs in order. */
+  setlist?: string[];
+  /** How many concerts the artist has listed on this date. */
+  sameDay?: number;
+  /** For a date whose day and month could be swapped: whether the artist also has a concert on the swapped date. Unknown when absent. */
+  swappedListed?: boolean;
+};
 export type ConcertYoutubeLink = {
   id: string;
   title: string;
   url: string;
+  /** Artist, date and venue or city all match: the same concert. */
+  certain: boolean;
   marks: { seconds: number; kind: "chapter" | "description" }[];
 };
 /** Only bounded public links and user-entered text belong in navigation history. */
@@ -22,6 +33,8 @@ export type ConcertYoutubeRead = (args: SearchArgs, signal: AbortSignal) => Prom
 export const CONCERT_YOUTUBE_LIMIT = 6;
 const MAX_CHAPTERS = 200;
 const MAX_MARKS = 4;
+/** Song times are trusted only when this many of the video's titles follow the setlist. */
+const MIN_ORDERED = 3;
 const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 export function concertYoutubeReader(): ConcertYoutubeRead {
@@ -68,12 +81,68 @@ function words(value: string): string {
   return ` ${label(value).replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `;
 }
 
-function showsDate(value: string, date: string): boolean {
-  // Keep the year-first delimiter and do not interpret locale-dependent numeric dates.
-  const numeric = value.replace(/(\d{4})[/.](\d{2})[/.](\d{2})/g, "$1-$2-$3");
-  return showDates(date).some((form, index) => index === 0
-    ? new RegExp(`(^|[^\\d])${form}($|[^\\d])`).test(numeric)
-    : words(value).includes(words(form)));
+/** The date with day and month the other way round, when a short numeric date could mean it. */
+export function swappedDate(date: string): string | null {
+  const [year, month, day] = date.split("-").map(Number);
+  if (!year || !month || !day || day > 12 || day === month) return null;
+  return `${year}-${String(day).padStart(2, "0")}-${String(month).padStart(2, "0")}`;
+}
+
+/**
+ * Whether the text names this date. A numeric date counts only when it can mean nothing else: year first, or only one
+ * order possible, or both orders the same. When both orders are real dates it needs the venue or city as well, and
+ * the other date must be known to be no concert of this artist.
+ */
+function showsDate(value: string, context: ConcertYoutubeContext, atPlace: boolean): boolean {
+  const forms = showDates(context.date);
+  if (!forms.length) return false;
+  if (forms.slice(1).some(form => words(value).includes(words(form)))) return true;
+  const [year, month, day] = context.date.split("-").map(Number) as [number, number, number];
+  for (const match of value.matchAll(/(?:^|\D)(\d{4})([-./ ])(\d{1,2})\2(\d{1,2})(?!\d)/g)) {
+    if (Number(match[1]) === year && Number(match[3]) === month && Number(match[4]) === day) return true;
+  }
+  for (const match of value.matchAll(/(?:^|[^\d./-])(\d{1,2})([-./])(\d{1,2})\2(\d{4}|\d{2})(?![\d./-]*\d)/g)) {
+    const [a, b, written] = [Number(match[1]), Number(match[3]), Number(match[4])];
+    if (written !== (match[4]!.length === 4 ? year : year % 100)) continue;
+    if (!(a === month && b === day) && !(a === day && b === month)) continue;
+    if (a === b || a > 12 || b > 12 || (atPlace && context.swappedListed === false)) return true;
+  }
+  return false;
+}
+
+/** Same date and place can still be another concert: an early and a late show, or a festival's days. */
+function twoPossible(context: ConcertYoutubeContext, title: string): boolean {
+  return (context.sameDay ?? 1) > 1 ||
+    /\b(early|late|matinee|evening|afternoon) (show|set|performance)\b|\bfest(ival)?\b/i.test(`${title} ${context.venue ?? ""}`);
+}
+
+function namesPlace(context: ConcertYoutubeContext, text: string): boolean {
+  const said = words(text);
+  return [context.venue, context.city?.split(",")[0]].map(place => words(place ?? ""))
+    .some(place => place.trim().length >= 3 && said.includes(place));
+}
+
+function sameConcert(context: ConcertYoutubeContext, title: string, description: string): boolean {
+  const text = `${title}\n${description}`;
+  const atPlace = namesPlace(context, text);
+  return atPlace && showsDate(text, context, atPlace) && !twoPossible(context, title);
+}
+
+/** The longest run of the video's titles that appear in the setlist in the setlist's order. */
+function followsSetlist(timeline: NamedMark[], context: ConcertYoutubeContext): boolean {
+  const artist = label(context.artist);
+  const order = (context.setlist ?? []).map(label);
+  const best: number[] = [];
+  for (const entry of timeline) {
+    let title = label(entry.title);
+    if (title.startsWith(`${artist} - `)) title = title.slice(artist.length + 3);
+    else if (title.endsWith(` - ${artist}`)) title = title.slice(0, -artist.length - 3);
+    const at = order.indexOf(title);
+    if (at < 0) continue;
+    const slot = best.findIndex(last => last >= at);
+    if (slot < 0) best.push(at); else best[slot] = at;
+  }
+  return best.length >= MIN_ORDERED;
 }
 
 type Mark = ConcertYoutubeLink["marks"][number];
@@ -135,20 +204,19 @@ export function concertYoutubeLinks(response: unknown, context: ConcertYoutubeCo
     const { title, durationSeconds } = candidate;
     const titleWords = words(title);
     const artistWords = words(context.artist);
-    const exactDate = showsDate(title, context.date);
+    const exactDate = showsDate(title, context, namesPlace(context, `${title}\n${boundedDescription(provenance?.youtubeDescription) ?? ""}`));
     if (!artistWords.trim() || !titleWords.includes(artistWords) ||
         (!exactDate && !/\b(live|concert|show|set)\b/i.test(title)) ||
         /\b(tribute|karaoke|reaction|remix)\b/i.test(title)) continue;
 
     const marks: Mark[] = [];
-    if (exactDate && typeof durationSeconds === "number" && Number.isFinite(durationSeconds) && durationSeconds > 0) {
+    const description = boundedDescription(provenance?.youtubeDescription);
+    const certain = sameConcert(context, title, description ?? "");
+    if (certain && typeof durationSeconds === "number" && Number.isFinite(durationSeconds) && durationSeconds > 0) {
       const chapters = chapterMarks(candidate.chapters, durationSeconds);
-      const description = boundedDescription(provenance?.youtubeDescription);
       const kind = chapters.length ? "chapter" : "description";
       const timeline = chapters.length ? chapters : description ? descriptionMarks(description, durationSeconds) : [];
-      const fullShowLabel = /\b(full|complete) (concert|show|performance|set)\b/i.test(title);
-      const multiSongTimeline = new Set(timeline.map(entry => label(entry.title))).size >= 3;
-      if (fullShowLabel || multiSongTimeline) {
+      if (followsSetlist(timeline, context)) {
         for (const entry of timeline) {
           const seconds = Math.floor(entry.start);
           if (!Number.isSafeInteger(seconds) || !markedSong(context, entry.title) ||
@@ -160,7 +228,7 @@ export function concertYoutubeLinks(response: unknown, context: ConcertYoutubeCo
       }
       marks.sort((a, b) => a.seconds - b.seconds);
     }
-    links.set(id, { id, title, url: youtubeUrl(id), marks });
+    links.set(id, { id, title, url: youtubeUrl(id), certain, marks });
   }
-  return [...links.values()].sort((a, b) => Number(!!b.marks.length) - Number(!!a.marks.length));
+  return [...links.values()].sort((a, b) => Number(!!b.marks.length) - Number(!!a.marks.length) || Number(b.certain) - Number(a.certain));
 }
