@@ -1,4 +1,5 @@
 use super::*;
+use crate::playback::OWNER_STATION;
 use crate::playback_history::PlaybackHistory;
 use burrata_store::storage::{GuestSearchScope, Store, GUEST_CALLER};
 use std::sync::Arc;
@@ -363,4 +364,90 @@ async fn undo_and_snapshots_leave_it_out() {
         player.snapshot_queue().unwrap_err(),
         "A temporary station is not saved in snapshots."
     );
+}
+
+#[test]
+fn removal_keeps_the_next_row_or_else_the_one_before() {
+    let gone = |rows: &'static [usize]| move |i: usize| rows.contains(&i);
+    assert_eq!(surviving_selection(3, 0, &gone(&[0])), Some(1));
+    assert_eq!(surviving_selection(3, 1, &gone(&[1])), Some(2));
+    assert_eq!(surviving_selection(3, 2, &gone(&[2])), Some(1));
+    assert_eq!(surviving_selection(3, 1, &gone(&[0])), Some(1));
+    assert_eq!(surviving_selection(3, 1, &gone(&[1, 2])), Some(0));
+    assert_eq!(surviving_selection(1, 0, &gone(&[0])), None);
+}
+
+/// Removing the current row starts whatever takes over: nobody but the owner may make that the
+/// station, wherever in the queue the two rows are.
+#[tokio::test]
+async fn removing_the_current_row_never_hands_the_station_to_someone_else() {
+    let data = tempfile::tempdir().unwrap();
+    let (_, player) = service(data.path());
+    let station = display_track(&public());
+    // (where the station is, which song is current and removed, does the station take over)
+    for (at, current, takes_over) in [
+        (0, 1, false), // a later song takes over
+        (1, 0, true),
+        (2, 1, true),
+        (1, 2, true), // the last row: the one before takes over
+        (0, 2, false),
+    ] {
+        for (caller, action) in [
+            ("control", "remove"),
+            ("guest", "remove"),
+            ("party", "remove"),
+            ("control", "remove_many"),
+        ] {
+            let mut state = tuned_state();
+            // Without a grant a start fails before it reaches any address.
+            state.directory_tune = None;
+            state.queue.remove(1);
+            state.queue.insert(at, station.clone());
+            state.entries = (0..3).map(|i| format!("row{i}")).collect();
+            state.index = current;
+            state.status = "idle".into();
+            *player.inner.state.lock().unwrap() = state;
+            let mut command = if action == "remove" {
+                json!({"action":action,"index":current})
+            } else {
+                json!({"action":action,"indices":[current],"expectedEntryId":format!("row{current}")})
+            };
+            if caller == "party" {
+                command["skipTemporary"] = true.into();
+            }
+            let run = player.execute(command);
+            let result = match caller {
+                "control" => burrata_store::storage::NOT_OWNER.scope((), run).await,
+                "guest" => GUEST_CALLER.scope(GuestSearchScope::default(), run).await,
+                _ => run.await,
+            };
+            let state = player.inner.state.lock().unwrap();
+            let case = format!("{caller} {action}: station {at}, current {current}");
+            if takes_over {
+                assert_eq!(result.err().as_deref(), Some(OWNER_STATION), "{case}");
+                assert_eq!((state.queue.len(), state.index), (3, current), "{case}");
+                assert_eq!(state.status, "idle", "nothing started: {case}");
+            } else {
+                assert!(result.is_ok(), "{case}: {result:?}");
+                assert_eq!(state.queue.len(), 2, "{case}");
+                assert!(!temporary(&state.queue[state.index]), "{case}");
+            }
+        }
+    }
+}
+
+/// The queue can advance by itself after the command was allowed.
+#[tokio::test]
+async fn a_late_skip_does_not_move_someone_else_onto_the_station() {
+    let data = tempfile::tempdir().unwrap();
+    let (_, player) = service(data.path());
+    let mut state = tuned_state();
+    state.directory_tune = None;
+    state.index = 0;
+    *player.inner.state.lock().unwrap() = state;
+    burrata_store::storage::NOT_OWNER
+        .scope((), async { player.advance(1, false) })
+        .await;
+    let state = player.inner.state.lock().unwrap();
+    assert_eq!((state.index, state.status.as_str()), (0, "idle"));
 }

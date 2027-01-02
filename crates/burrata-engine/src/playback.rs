@@ -2354,16 +2354,21 @@ fn reorder_queue_state(
     Ok(())
 }
 
+const OWNER_STATION: &str = "Only the owner can play this station.";
+
 /// Remove validated, sorted positions including the idle selection, keeping
 /// its successor selected when possible.
 fn remove_idle_occurrences(state: &mut State, indices: &[usize]) {
     // An idle queue has no active audio to preserve.
-    let removed_before = indices.partition_point(|&index| index < state.index);
+    let kept = directory_radio::surviving_selection(state.queue.len(), state.index, &|i| {
+        indices.binary_search(&i).is_ok()
+    })
+    .map(|kept| kept - indices.partition_point(|&index| index < kept));
     for index in indices.iter().copied().rev() {
         state.queue.remove(index);
         state.entries.remove(index);
     }
-    state.index = (state.index - removed_before).min(state.queue.len().saturating_sub(1));
+    state.index = kept.unwrap_or(0);
     mark_queue_changed(state);
 }
 
@@ -6247,7 +6252,7 @@ impl PlaybackService {
             if non_owner && state.starts_temporary(action, &command)
                 || party && state.touches_temporary(action, &command)
             {
-                return Err("Only the owner can play this station.".into());
+                return Err(OWNER_STATION.into());
             }
         }
         if action == "pause_after" {
@@ -7015,28 +7020,35 @@ impl PlaybackService {
             }
             "remove" => {
                 let at = command["index"].as_u64().ok_or("Queue position missing")? as usize;
+                // One lock: playback may advance by itself between two, and the row that
+                // takes over must be the one that was allowed.
                 let current = {
-                    let s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut s = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
                     if at >= s.queue.len() {
                         return Err("Queue position is out of range".into());
                     }
-                    at == s.index
-                };
-                if current {
-                    self.cancel();
-                }
-                self.change(|s| {
-                    s.queue.remove(at);
-                    s.entries.remove(at);
-                    mark_queue_changed(s);
-                    if at < s.index {
-                        s.index -= 1;
+                    if non_owner && s.starts_temporary(action, &command) {
+                        return Err(OWNER_STATION.into());
                     }
-                    s.index = s.index.min(s.queue.len().saturating_sub(1));
+                    let current = at == s.index;
+                    // The selection is the row that stays, or the one that takes over.
+                    let kept = if current {
+                        s.selection_after(action, &command)
+                    } else {
+                        Some(s.index)
+                    };
                     if current {
+                        self.cancel_locked(&mut s);
                         s.status = "idle".into();
                     }
-                });
+                    s.queue.remove(at);
+                    s.entries.remove(at);
+                    mark_queue_changed(&mut s);
+                    s.index = kept.map_or(0, |kept| kept - usize::from(at < kept));
+                    s.revision += 1;
+                    current
+                };
+                self.publish();
                 if current && !self.inner.state.lock().unwrap().queue.is_empty() {
                     self.start(None, 0., false);
                 }
@@ -10256,13 +10268,6 @@ impl PlaybackService {
                 return;
             }
         }
-        let (next, natural_queue_end) = {
-            let s = self.inner.state.lock().unwrap();
-            (
-                queue_next(s.queue.len(), s.index, &s.repeat, direction, ended),
-                is_natural_queue_end(s.queue.len(), s.index, &s.repeat, ended),
-            )
-        };
         if ended {
             self.change(|s| {
                 begin_operation(
@@ -10277,8 +10282,31 @@ impl PlaybackService {
             });
         }
         self.cancel();
+        // Chosen and taken under one lock, so the row checked is the row selected.
+        let mut state = self.inner.state.lock().unwrap();
+        let next = queue_next(
+            state.queue.len(),
+            state.index,
+            &state.repeat,
+            direction,
+            ended,
+        );
+        let natural_queue_end =
+            is_natural_queue_end(state.queue.len(), state.index, &state.repeat, ended);
         if let Some(index) = next {
-            let mut state = self.inner.state.lock().unwrap();
+            if burrata_store::storage::is_non_owner_call()
+                && state
+                    .queue
+                    .get(index)
+                    .is_some_and(directory_radio::temporary)
+            {
+                // The queue moved on its own since the command was checked.
+                state.status = "idle".into();
+                state.revision += 1;
+                drop(state);
+                self.publish();
+                return;
+            }
             if let Err(error) = hydrate_view_positions(&mut state, &self.inner.store, &[index]) {
                 let generation = state.generation;
                 drop(state);
@@ -10293,6 +10321,7 @@ impl PlaybackService {
             self.publish();
             self.start(None, 0., false);
         } else {
+            drop(state);
             self.change(|s| finish_queue(s, natural_queue_end));
         }
     }

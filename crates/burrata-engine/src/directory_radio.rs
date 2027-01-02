@@ -131,6 +131,18 @@ impl PlaybackService {
     }
 }
 
+/// The row left selected when `gone` rows are removed: the current one if it stays, else the
+/// next one that does, else the one before. Positions are those before the removal.
+pub(super) fn surviving_selection(
+    len: usize,
+    index: usize,
+    gone: &dyn Fn(usize) -> bool,
+) -> Option<usize> {
+    (index..len)
+        .find(|&i| !gone(i))
+        .or_else(|| (0..index.min(len)).rev().find(|&i| !gone(i)))
+}
+
 pub(super) fn temporary(track: &Track) -> bool {
     burrata_store::storage::is_temporary_station(&track.provenance)
 }
@@ -182,26 +194,36 @@ impl State {
         })
     }
 
-    /// Whether a playback action would start, or go on with, the owner's temporary tune.
-    pub(super) fn starts_temporary(&self, action: &str, command: &Value) -> bool {
-        let at = |i: Option<usize>| i.and_then(|i| self.queue.get(i)).is_some_and(temporary);
+    /// The queue position, counted before the change, that a playback action starts, goes on
+    /// with or, removing the current row, moves the selection to. The permission check and the
+    /// action both ask here, so they cannot answer differently.
+    pub(super) fn selection_after(&self, action: &str, command: &Value) -> Option<usize> {
         let number = |value: &Value| value.as_u64().map(|i| i as usize);
-        let step = |direction| {
-            super::queue_next(self.queue.len(), self.index, &self.repeat, direction, false)
+        let (len, index) = (self.queue.len(), self.index);
+        let step = |direction| super::queue_next(len, index, &self.repeat, direction, false);
+        let replaced = |gone: &dyn Fn(usize) -> bool| {
+            gone(index)
+                .then(|| surviving_selection(len, index, gone))
+                .flatten()
         };
         match action {
-            "resume" | "seek" => at(Some(self.index)),
-            "select" => at(number(&command["index"])),
-            "next" => at(step(1)),
-            "previous" => at(step(-1)),
-            // Removing the current row starts whatever takes its place.
-            "remove" => number(&command["index"]) == Some(self.index) && at(Some(self.index + 1)),
-            "remove_many" => command["indices"].as_array().is_some_and(|rows| {
-                let gone = |i: usize| rows.iter().any(|row| number(row) == Some(i));
-                gone(self.index) && (0..self.queue.len()).any(|i| !gone(i) && at(Some(i)))
-            }),
-            _ => false,
+            "resume" | "seek" => Some(index),
+            "select" => number(&command["index"]),
+            "next" => step(1),
+            "previous" => step(-1),
+            "remove" => replaced(&|i| number(&command["index"]) == Some(i)),
+            "remove_many" => command["indices"]
+                .as_array()
+                .and_then(|rows| replaced(&|i| rows.iter().any(|row| number(row) == Some(i)))),
+            _ => None,
         }
+    }
+
+    /// Whether a playback action would start, or go on with, the owner's temporary tune.
+    pub(super) fn starts_temporary(&self, action: &str, command: &Value) -> bool {
+        self.selection_after(action, command)
+            .and_then(|i| self.queue.get(i))
+            .is_some_and(temporary)
     }
 
     /// For a party: whether the action would start, pause, skip or remove a temporary tune.
