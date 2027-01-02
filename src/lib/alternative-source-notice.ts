@@ -12,5 +12,9 @@ export function alternativeSourceNotice(value: unknown, requestedTitle?: string 
   const title = clean(resolved.title) ?? "Alternative recording";
   const performer = clean(resolved.verifiedPerformer);
   const requested = [clean(requestedTitle),clean(requestedArtist)].filter(Boolean).join(" · ") || "the selected recording";
-  return {label:labels[kind] ?? "Alternative recording", performer, requested, playing:[title,performer].filter(Boolean).join(" · ")};
+  // Only what the source itself states: a release year is not a recording year.
+  const other = match.otherVersion as {live?:unknown; releasedYear?:unknown} | undefined;
+  const differs = other ? [other.live === true ? "live" : null, typeof other.releasedYear === "string" ? `released ${other.releasedYear}` : null].filter(Boolean).join(", ") : "";
+  const label = other ? `Playing another version${differs ? `: ${differs}` : ""}` : labels[kind] ?? "Alternative recording";
+  return {label, performer: other ? null : performer, requested, playing:[title,performer].filter(Boolean).join(" · ")};
 }

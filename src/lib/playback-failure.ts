@@ -8,6 +8,9 @@ export const FIXED_RESOLVER_FAILURES = {
   missingDurationIdentityUnverified: "Audio results were found, but the saved recording has no duration and no source provided enough verified identity evidence. Open the catalog source or choose another source.",
   soulseekDownloadRequired: "Download this Soulseek file before playing it.",
   youtubePremierePending: "This YouTube premiere has not started yet.",
+  monochromeUnavailable: "Monochrome isn't available right now.",
+  unsureMonochromeUnavailable: "No certain match found. Monochrome isn't available right now.",
+  noneMonochromeUnavailable: "No match found. Monochrome isn't available right now.",
 } as const;
 
 export type FailureCategory = "cancelled" | "timeout" | "network" | "rate_limited" | "source_access" | "source_unavailable" | "source_private" | "source_deleted" | "no_match" | "recording_identity_mismatch" | "unsupported_audio" | "output" | "storage" | "parser" | "unknown";
@@ -47,6 +50,9 @@ export function classifyPlaybackFailure(reason: string): PlaybackFailure {
   if (message === "audio stream access check failed") return failure("network", "transport", "global", true);
   if (/^audio stream (head|tail) request was malformed$/.test(message)) return failure("parser", "transport", "source", false);
   if (reason === FIXED_RESOLVER_FAILURES.onlyPreview || (reason.startsWith("YouTube recording unconfirmed") && !has("drm protected"))) return failure("recording_identity_mismatch", "resolver", "recording", false);
+  if (reason === FIXED_RESOLVER_FAILURES.monochromeUnavailable) return failure("source_unavailable", "transport", "source", true, null);
+  if (reason === FIXED_RESOLVER_FAILURES.unsureMonochromeUnavailable) return failure("recording_identity_mismatch", "resolver", "recording", false, null);
+  if (reason === FIXED_RESOLVER_FAILURES.noneMonochromeUnavailable) return failure("no_match", "resolver", "recording", false, null);
   if (reason === FIXED_RESOLVER_FAILURES.monochromeNoMatch || reason === FIXED_RESOLVER_FAILURES.noAudioResults || /^no playable audio match was found(?: for |[.:]|$)/.test(message)) return failure("no_match", "resolver", "recording", false, null);
   if (reason === FIXED_RESOLVER_FAILURES.recordingIdentityUnverified || reason === FIXED_RESOLVER_FAILURES.missingDurationIdentityUnverified || reason === "Verified source identity mismatch" || ["the resolved audio source identity does not match this recording", "source identity changed during audio resolution; select it again", "source identity changed during inspection; select it again"].includes(message)) return failure("recording_identity_mismatch", "resolver", "recording", false, null);
   if (message === "this source has no supported audio stream" || reason === FIXED_RESOLVER_FAILURES.soulseekDownloadRequired) return failure("unsupported_audio", "resolver", "recording", false, null);
@@ -105,8 +111,8 @@ export const MAX_RECENT_TRACK_FAILURES = 64;
 /** Only fixed resolver outcomes carry a category; metadata and generic errors never imply one. */
 export function trackFailureCategory(reason: string): PlaybackTrackFailure["category"] {
   const message = reason.toLowerCase();
-  if (reason === FIXED_RESOLVER_FAILURES.monochromeNoMatch || reason === FIXED_RESOLVER_FAILURES.noAudioResults) return "no_audio_results";
-  if (reason === FIXED_RESOLVER_FAILURES.recordingIdentityUnverified || reason === FIXED_RESOLVER_FAILURES.missingDurationIdentityUnverified) return "recording_identity_unverified";
+  if (reason === FIXED_RESOLVER_FAILURES.monochromeNoMatch || reason === FIXED_RESOLVER_FAILURES.noAudioResults || reason === FIXED_RESOLVER_FAILURES.noneMonochromeUnavailable) return "no_audio_results";
+  if (reason === FIXED_RESOLVER_FAILURES.recordingIdentityUnverified || reason === FIXED_RESOLVER_FAILURES.missingDurationIdentityUnverified || reason === FIXED_RESOLVER_FAILURES.unsureMonochromeUnavailable) return "recording_identity_unverified";
   if (/^no playable audio match was found(?: for\b|[.:]|$)/.test(message)) return "no_playable_match";
   if (["the resolved audio source identity does not match this recording", "source identity changed during audio resolution; select it again", "source identity changed during inspection; select it again"].includes(message)) return "source_identity_mismatch";
   if (message === "this source has no supported audio stream" || reason === FIXED_RESOLVER_FAILURES.soulseekDownloadRequired) return "unsupported_audio_stream";

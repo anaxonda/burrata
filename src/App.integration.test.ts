@@ -2784,7 +2784,7 @@ describe("directory browser navigation and playback", () => {
     const history=document.querySelector<HTMLInputElement>('[aria-label="Search playback history"]')!;
     history.value="new-history-filter";history.dispatchEvent(new Event("input",{bubbles:true}));await settle();
     finish({tracks:[],total:0,offset:0,limit:200});await settle();await settle();
-    expect(document.querySelector("main h1")?.textContent).toBe("Listening history");
+    expect(document.querySelector("main h1")?.textContent).toBe("History");
     expect(document.querySelector<HTMLInputElement>('[aria-label="Search playback history"]')?.value).toBe("new-history-filter");
     expect(document.querySelector('[aria-label="Filter tracks"]')).toBeNull();
   });
