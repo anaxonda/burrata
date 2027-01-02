@@ -237,3 +237,30 @@ fn a_whole_pass_over_many_files_keys_every_one() {
     local_matches::ensure_asset_keys(&conn).unwrap();
     assert_eq!((hidden(&conn), waiting(&conn)), (0, 0));
 }
+
+#[test]
+fn a_commit_during_a_list_rebuild_neither_fails_it_nor_is_forgotten() {
+    let (directory, store) = library(20);
+    let path = directory.path().join("library.sqlite");
+    store.refresh_library_entities_if_dirty().unwrap();
+    let title = move |title: &str| {
+        let other = Connection::open(&path).unwrap();
+        other
+            .execute(
+                "UPDATE recordings SET manual_metadata=json_object('title',?1)
+                 WHERE id=(SELECT recording_id FROM local_assets WHERE id='asset-00000')",
+                [title],
+            )
+            .unwrap();
+    };
+    title("Before");
+    let during = title.clone();
+    super::library::between_read_and_write(move || during("During"));
+    store.refresh_library_entities_if_dirty().unwrap();
+    assert!(
+        store.library_entities_dirty().unwrap(),
+        "the later commit is still to be shown"
+    );
+    store.refresh_library_entities_if_dirty().unwrap();
+    assert!(!store.library_entities_dirty().unwrap());
+}
