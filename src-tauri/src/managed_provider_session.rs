@@ -3294,39 +3294,13 @@ fn verify_persisted_provider_credential<E>(
 }
 
 pub(crate) fn reset_profile_credentials(old_profile: &Path) -> Option<String> {
-    let root = old_profile.join("managed-provider-session");
-    let session = root.join("session.json");
-    let metadata = match fs::symlink_metadata(&session) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(_) => return Some("Old managed provider credentials could not be identified. The new profile requires reconnecting.".into()),
-    };
-    if !metadata.is_file() || metadata.len() > 64 * 1024 {
-        return Some("Old managed provider credentials could not be identified. The new profile requires reconnecting.".into());
-    }
-    let Some(session) = read_persisted_session(old_profile) else {
-        return Some("Old managed provider credentials could not be identified. The new profile requires reconnecting.".into());
-    };
-    let spotify_account = session
-        .accounts
-        .get("spotify")
-        .map(|a| a.account_id.clone());
-    let mut names: Vec<String> = ["spotify", "youtube"]
-        .into_iter()
-        .map(|provider| format!("{provider}:{}", session.session_id))
-        .collect();
-    names.extend(spotify_account.map(|account| format!("spotify:{account}")));
-    let failed = names
-        .into_iter()
-        .filter(|name| {
-            !matches!(
-                crate::subsonic::os_keyring_entry(NATIVE_KEYRING_SERVICE, name)
-                    .and_then(|entry| entry.delete_credential()),
-                Ok(()) | Err(keyring::Error::NoEntry)
-            )
-        })
-        .count();
-    (failed > 0).then(|| "The system keyring could not remove an old managed provider credential. The new profile cannot use it. Unlock the keyring and remove Burrata's provider-session entries if needed.".into())
+    burrata_provider_session::reset::reset_profile_credentials(old_profile, &|service, name| {
+        matches!(
+            crate::subsonic::os_keyring_entry(service, name)
+                .and_then(|entry| entry.delete_credential()),
+            Ok(()) | Err(keyring::Error::NoEntry)
+        )
+    })
 }
 
 fn read_persisted_session(data_dir: &Path) -> Option<PersistedSession> {

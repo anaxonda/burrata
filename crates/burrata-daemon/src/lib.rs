@@ -37,6 +37,7 @@ pub mod provider_session_stores;
 mod quit;
 pub mod remote;
 pub mod remote_http;
+mod restored_host;
 mod save_window;
 pub mod secrets;
 pub mod service;
@@ -633,14 +634,22 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let app_version = version::server_info().app_version;
     // A host that is the library's app (Android) owns it.
     let claimed = config.server_library_claimed || config.own_device_label.is_some();
-    let examine = || profile_lock::examine(&data_dir, &app_version, claimed);
+    // On the app's library a player with the app's keyring can finish what the app staged.
+    let duties = profile_lock::Duties {
+        finishes: config.credentials.is_some() || config.secrets_file.is_none(),
+        own_window: config.window_access,
+    };
+    let examine = || profile_lock::examine_as(&data_dir, &app_version, claimed, duties);
     examine()?;
     let lock = profile_lock::acquire(&data_dir, profile_lock::Owner::Server)
         .map_err(|error| error.to_string())?;
     let desktop = examine()? == profile_lock::Library::Desktop;
     burrata_store::sqlite_tmp::init(&data_dir);
-    // A server finishes its own factory reset; the app's library was refused above.
-    let reset = (!desktop)
+    // A server finishes its own factory reset and restore, and the app's when it can do it
+    // completely (otherwise a pending one was refused above). Only the holder of the lock gets
+    // here, and the journals make each happen once.
+    let finishes = !desktop || duties.finishes;
+    let reset = finishes
         .then(|| {
             burrata_engine::factory_reset::prepare_startup(
                 &data_dir,
@@ -656,12 +665,11 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     backup_staging
         .cleanup_abandoned()
         .map_err(|error| format!("cannot clean up the backup staging area: {error}"))?;
-    if !desktop {
-        burrata_engine::backup_manager::apply_pending_restore_with_staging(
+    let restored = finishes
+        && burrata_engine::backup_manager::apply_pending_restore_with_staging(
             &data_dir,
             &backup_staging,
         )?;
-    }
 
     let bus = EventBus::new(None);
     let events: Arc<dyn EventSink> = bus.clone();
@@ -678,8 +686,40 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     );
     // The lock outlives every worker that can still write.
     store.hold(lock.clone());
+    let reset_applied = matches!(
+        reset,
+        Some(burrata_engine::factory_reset::Startup::ApplyCredentials { .. })
+    );
     if !desktop {
         profile_lock::record_server(&store)?;
+    } else {
+        // A reset leaves an empty library: it is still the app's, and there is no old queue.
+        if reset_applied {
+            store
+                .save_playback_checkpoint_and_engine(None, None, Some(&serde_json::json!("native")))
+                .map_err(|error| format!("cannot initialise playback: {error}"))?;
+        }
+        if reset_applied || config.window_access {
+            profile_lock::record_app(&store, &app_version)?;
+        }
+    }
+    // As the app after a restore: automatic work waits until the user has looked.
+    if desktop && restored {
+        use burrata_engine::restore_work_policy::{self as policy, AutomaticWorkKind as Kind};
+        let unpaused = [
+            Kind::MetadataRetagAnalysis,
+            Kind::AssetAutotag,
+            Kind::BackgroundSourcePreparation,
+        ]
+        .into_iter()
+        .any(|kind| !policy::is_paused(&store, kind));
+        if unpaused {
+            policy::pause_all_after_restore(
+                &store,
+                "startup-recovered-restore",
+                &policy::no_enrichment_progress,
+            )?;
+        }
     }
     store.spawn_background_maintenance(std::time::Duration::from_secs(60));
     let history = Arc::new(PlaybackHistory::open_with_barrier(
@@ -690,7 +730,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     history.hold(lock.clone());
     store.set_play_stats_source(history.clone());
     history.spawn_stats_backfill();
-    if !desktop {
+    if finishes {
         if let Err(error) = burrata_engine::backup_manager::finalize_pending_restore(&data_dir) {
             eprintln!("burrata-daemon: restore cleanup needs review: {error}");
         }
@@ -778,7 +818,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let playback = if local_output {
         // The daemon has no webview session to migrate: it owns the queue
         // natively from the start (an existing queue in this store is kept).
-        if burrata_engine::native_session_migration::needs_legacy_session(&store)? {
+        // Never on the app's library: an unmoved queue is still in the window's browser
+        // storage, and marking it moved would lose it (`migrate_native_playback`).
+        if !desktop && burrata_engine::native_session_migration::needs_legacy_session(&store)? {
             store
                 .save_playback_checkpoint_and_engine(None, None, Some(&serde_json::json!("native")))
                 .map_err(|error| format!("cannot initialise playback: {error}"))?;
@@ -908,7 +950,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             playback.clone(),
             backup_staging,
         )
-        .with_hooks(backups::hooks()),
+        .with_hooks(backups::hooks(desktop && config.window_access)),
     );
     // Not on the app's library: a backup made here lacks the window's preferences, and
     // keeping only the newest few would delete the complete ones.
@@ -934,8 +976,26 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         ))
     };
     if let Some(burrata_engine::factory_reset::Startup::ApplyCredentials { quarantine }) = reset {
-        let mut warnings =
-            burrata_providers::connections::reset_credentials_in(&store, credentials.as_ref())?;
+        // As the app: keyring entries are removed only for its default profile; a copied
+        // profile shares their names, so there they are only switched off.
+        let default_profile = desktop
+            && profile_lock::default_desktop_dir().and_then(|dir| std::fs::canonicalize(dir).ok())
+                == std::fs::canonicalize(&data_dir).ok();
+        let mut warnings = if app_keyring {
+            burrata_providers::connections::reset_profile_credentials(&store, default_profile)?
+        } else {
+            burrata_providers::connections::reset_credentials_in(&store, credentials.as_ref())?
+        };
+        #[cfg(not(target_os = "android"))]
+        if app_keyring && default_profile {
+            warnings.extend(burrata_provider_session::reset::reset_profile_credentials(
+                &quarantine,
+                &burrata_providers::connections::delete_os_entry,
+            ));
+        }
+        if desktop {
+            burrata_service::media_server::suppress_automatic_login(&store)?;
+        }
         warnings.extend(burrata_service::media_server::reset_profile_credentials(
             &data_dir,
             &quarantine,
@@ -1103,7 +1163,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         directory_browser: Some(directory_browser),
         analysis_jobs: Some(Arc::new(burrata_service::analysis_jobs::AnalysisJobs::new())),
         backups: Some(backup_service),
-        playback,
+        playback: playback.clone(),
         playback_frontend,
         local_guard: None,
         server_library,
@@ -1114,7 +1174,10 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         }),
         device_sync: Some(device_sync.clone()),
         local_files: None,
-        restored: None,
+        restored: Some(Arc::new(restored_host::DaemonRestored {
+            data_dir: data_dir.clone(),
+            autotag: autotagger.clone(),
+        })),
         companion: None,
         window_bridge: None,
     };
