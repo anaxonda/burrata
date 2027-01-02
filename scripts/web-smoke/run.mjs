@@ -138,6 +138,9 @@ async function markCurrent(B) {
   const button = 'button.play-button[aria-label="Pause"][aria-describedby="playback-pause-marker-description"]';
   await B.waitFor(`!!document.querySelector('${button}')`, "playing track with a pause marker control");
   await B.eval(`document.querySelector('${button}').dispatchEvent(new MouseEvent('contextmenu', {button:2, bubbles:true, cancelable:true}))`);
+  const item = `[...document.querySelectorAll('dialog.pause-menu button')].find(b => b.textContent.includes('Pause after this track'))`;
+  await B.waitFor(`!!${item}`, "pause menu with Pause after this track");
+  await B.click(item);
   await B.waitFor(`(() => {
     const s = window.__burrataWebPlayer.snapshot();
     return s.entryId && s.pauseAfterEntryId === s.entryId && !s.paused && !!document.querySelector('.play-pause-marker');
