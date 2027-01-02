@@ -1032,12 +1032,26 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
                 } else {
                     "encrypted-file"
                 });
-        let keeper = Arc::new(burrata_provider_session::keeper::SessionKeeper::new(
-            Arc::new(provider_session_stores::ConnectorBackedCredentials::new(
-                credentials.clone(),
+        // On the app's library, the app's own sign-ins: its keyring entries and state file.
+        use provider_session_stores::{
+            AppSignInEntries, ConnectorBackedCredentials, JsonSessionState,
+        };
+        let (sign_ins, state, storage_kind) = if app_keyring {
+            (
+                ConnectorBackedCredentials::of_app(Arc::new(AppSignInEntries)),
+                JsonSessionState::of_app(&data_dir),
+                "os-keyring",
+            )
+        } else {
+            (
+                ConnectorBackedCredentials::new(credentials.clone(), storage_kind),
+                JsonSessionState::in_dir(&data_dir),
                 storage_kind,
-            )),
-            Arc::new(provider_session_stores::JsonSessionState::in_dir(&data_dir)),
+            )
+        };
+        let keeper = Arc::new(burrata_provider_session::keeper::SessionKeeper::new(
+            Arc::new(sign_ins),
+            Arc::new(state),
             config.login_surface.clone(),
             verifier,
         ));
