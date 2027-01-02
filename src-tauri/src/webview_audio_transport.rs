@@ -308,6 +308,18 @@ impl WebviewAudioTransport {
             loopback_url,
         })))
     }
+    #[cfg(test)]
+    pub(crate) fn base_url(&self) -> Option<String> {
+        self.base_url.lock().ok()?.clone()
+    }
+
+    /// Whether a decoder still holds a native relay address.
+    pub(crate) fn has_native_sessions(&self) -> bool {
+        self.native_sessions
+            .lock()
+            .is_ok_and(|sessions| !sessions.is_empty())
+    }
+
     pub(crate) fn router(self: &Arc<Self>) -> Router {
         Router::new()
             .route("/webview-audio/{id}", get(audio).head(audio))

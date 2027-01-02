@@ -1736,24 +1736,69 @@ fn tauri_sources() -> Vec<(String, String)> {
 }
 
 #[test]
-fn desktop_binds_one_loopback_listener_and_every_route_of_it_is_inventoried() {
+fn every_socket_of_the_desktop_app_and_every_route_on_it_is_inventoried() {
     let sources = tauri_sources();
     assert!(sources.len() > 20);
-    // The only production socket the desktop opens is the browser bridge's, on 127.0.0.1.
-    let mut binds = Vec::new();
+    // Every production socket the app crate opens, by file, with what is served on it. All are
+    // on 127.0.0.1 and refuse requests that did not come straight to them: a Host that is not
+    // this listener, or a header a proxy adds (`local_http::protect`). A connection that takes
+    // more than ten seconds over its headers is closed (`local_http::serve`). `Origin` is each
+    // route's own matter, because the browser extension sends one.
+    let listeners: [(&str, &[&str]); 2] = [
+        // The app's one listener: the window's (or the single program's) bridge.
+        (
+            "browser_bridge.rs",
+            &[
+                // The browser helper: the bridge's bearer token (handlers checked below),
+                // one of them a one-time pairing code instead.
+                "browser_bridge.rs /browser/import",
+                "browser_bridge.rs /browser/target-collections",
+                "browser_bridge.rs /browser/append-track-to-collection",
+                "browser_bridge.rs /browser/open-spotify-link",
+                "browser_bridge.rs /browser/heartbeat",
+                "browser_bridge.rs /browser/poll",
+                "browser_bridge.rs /browser/status",
+                "browser_bridge.rs /browser/provider-result",
+                "browser_bridge.rs /browser/youtube-session-handoff",
+                // The automation API and events: the shared or read-only token, no `Origin`.
+                "automation.rs /automation/tools",
+                "automation.rs /automation/call",
+                "automation.rs /v1/tools",
+                "automation.rs /v1/call",
+                "automation.rs /v1/commands",
+                // Media relays: an unguessable lease id in the path, and a foreign `Origin`
+                // is refused.
+                "local_audio.rs /local-audio/{id}",
+                "webview_audio_transport.rs /webview-audio/{id}",
+                "webview_audio_transport.rs /webview-audio/{id}/{resource}",
+                "webview_audio_transcode.rs /webview-radio-mp3/{id}",
+            ],
+        ),
+        // The player's own Monochrome relay (new with the separate player, which has no app
+        // server): the lease routes above and nothing else, open only while a track is being
+        // prepared or decoded.
+        (
+            "monochrome_relay.rs",
+            &[
+                "webview_audio_transport.rs /webview-audio/{id}",
+                "webview_audio_transport.rs /webview-audio/{id}/{resource}",
+            ],
+        ),
+    ];
+    let mut binds = BTreeSet::new();
     for (file, text) in &sources {
         for (at, _) in text.match_indices("TcpListener::bind(") {
             let argument: String = text[at..].chars().take(70).collect();
-            binds.push(format!("{file}: {argument}"));
+            assert!(argument.contains("\"127.0.0.1:0\""), "{file}: {argument}");
+            assert!(binds.insert(file.clone()), "a second socket in {file}");
+            assert!(
+                text.contains("local_http::protect(") && text.contains("local_http::serve("),
+                "{file} serves without the Host, proxy-header and header-time checks"
+            );
         }
     }
-    assert_eq!(binds.len(), 1, "desktop sockets: {binds:?}");
-    assert!(
-        binds[0].starts_with("browser_bridge.rs:") && binds[0].contains("\"127.0.0.1:0\""),
-        "{binds:?}"
-    );
-    // Its routes: the browser-helper API (bearer token, checked below), the automation API and events
-    // (the shared token / read-only token), and capability-URL media relays (unguessable lease ids).
+    let listed: BTreeSet<String> = listeners.iter().map(|(file, _)| (*file).into()).collect();
+    assert_eq!(binds, listed, "a socket was added or removed: classify it");
     let mut routes = BTreeSet::new();
     for (file, text) in &sources {
         let mut rest = text.as_str();
@@ -1766,29 +1811,10 @@ fn desktop_binds_one_loopback_listener_and_every_route_of_it_is_inventoried() {
             }
         }
     }
-    let expected: BTreeSet<String> = [
-        "browser_bridge.rs /browser/import",
-        "browser_bridge.rs /browser/target-collections",
-        "browser_bridge.rs /browser/append-track-to-collection",
-        "browser_bridge.rs /browser/open-spotify-link",
-        "browser_bridge.rs /browser/heartbeat",
-        "browser_bridge.rs /browser/poll",
-        "browser_bridge.rs /browser/status",
-        "browser_bridge.rs /browser/provider-result",
-        "browser_bridge.rs /browser/youtube-session-handoff",
-        "automation.rs /automation/tools",
-        "automation.rs /automation/call",
-        "automation.rs /v1/tools",
-        "automation.rs /v1/call",
-        "automation.rs /v1/commands",
-        "local_audio.rs /local-audio/{id}",
-        "webview_audio_transport.rs /webview-audio/{id}",
-        "webview_audio_transport.rs /webview-audio/{id}/{resource}",
-        "webview_audio_transcode.rs /webview-radio-mp3/{id}",
-    ]
-    .iter()
-    .map(|s| (*s).to_owned())
-    .collect();
+    let expected: BTreeSet<String> = listeners
+        .iter()
+        .flat_map(|(_, routes)| routes.iter().map(|route| (*route).to_owned()))
+        .collect();
     assert_eq!(
         routes, expected,
         "a desktop route was added or removed: classify it"
