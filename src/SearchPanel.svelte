@@ -1907,6 +1907,21 @@
     return resultSections(displayedSources.map(source => ({ ...source, rows: rowsBySource[source.id] ?? [] })),
       { shown: matchesLoadedResult, field: effectiveSort, direction: effectiveDirection, bySource: groupedBySource, arrange: rows => keepPlaces(rows, places, hold, identity) });
   });
+  // Names that more than one shown artist row carries: a phone row then says which is which.
+  const namesakes = $derived.by(() => {
+    const seen = new Set<string>(), twice = new Set<string>();
+    if (phone) for (const row of sections.flatMap(section => section.rows)) {
+      if (row.kind !== "artist") continue;
+      const name = foldedArtistName(row.title);
+      (seen.has(name) ? twice : seen).add(name);
+    }
+    return twice;
+  });
+  function namesakeLine(row: SearchRow, alternatives: readonly SearchRow[]) {
+    if (row.kind !== "artist" || !namesakes.has(foldedArtistName(row.title))) return row.subtitle ?? "";
+    const names = [...new Set((alternatives.length ? alternatives : [row]).map(item => sourceName(item.sourceId)))].join(", ");
+    return [row.subtitle, names].filter(Boolean).join(" · ");
+  }
   function holdRows() {
     if (!holdPlaces && sections.length) holdPlaces = true;
     interacting = true;
@@ -2958,7 +2973,7 @@
                 {#if leadsArtistGroup(shown, _index)}<p class="possible-artist-label">Possibly the same artist</p>{/if}
                 {#if phoneRowKind}{@const release = row.kind === "album" ? rowAlbum(row) : null}
                   <ListRow title={row.title} round={["artist", "profile", "channel"].includes(row.kind)} offline={release ? albumOwnership.label(release.sourceUrl) ?? "" : ""} device={(row as { device?: string | null }).device ?? ""}
-                    subtitle={(release?.credits.length ? release.credits.map(credit => credit.name).join(", ") : row.subtitle) ?? ""}
+                    subtitle={release?.credits.length ? release.credits.map(credit => credit.name).join(", ") : namesakeLine(row, alternatives)}
                     label={nonTrackAction(row) ? `${nonTrackAction(row)}: ${row.title}` : row.title} onclick={() => openNonTrackResult(row)} oncontextmenu={event => { if (hasSourceMenu(row)) openAlbumSourceMenu(row, event as MouseEvent & { currentTarget: HTMLElement }); }}>
                     {#snippet art()}{#if artwork.length}<ArtworkImage urls={artwork} />{:else}{row.kind === "artist" ? "♪" : "▤"}{/if}{/snippet}
                     {#snippet trailing()}{#if hasSourceMenu(row)}<button type="button" class="phone-row-menu" aria-label={`More actions for ${row.title}`} onclick={(event) => openAlbumSourceMenu(row, event)}><MenuIcon name="more" /></button>{/if}{/snippet}
