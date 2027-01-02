@@ -25,7 +25,7 @@ export function faceInstalled(family: string): boolean {
 }
 
 /** The choices that change something here: Condensed is left out where no narrow face exists, unless it is the saved one. */
-export function interfaceFontChoices(current: InterfaceFont, installed = faceInstalled) {
+export function interfaceFontChoices(current: InterfaceFont, installed = faceInstalled): { value: InterfaceFont; label: string }[] {
   if (CONDENSED_FACES.some(installed)) return [...INTERFACE_FONTS];
   return INTERFACE_FONTS.flatMap(option => option.value !== "condensed" ? [option]
     : current === "condensed" ? [{ value: option.value, label: "Condensed (not on this device)" }] : []);
