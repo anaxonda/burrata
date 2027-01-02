@@ -179,7 +179,7 @@
    the pane is wide enough; duration bounds open over the list on demand. */
 .header-library-tools { position:relative;flex:none; }
 .header-library-tools > summary { box-sizing:border-box;display:flex;align-items:center;justify-content:center;width:34px;height:34px;padding:0;border:1px solid var(--line);border-radius:var(--preset-corner, 7px);font-size:0;list-style:none; }
-.header-library-tools > summary::after { content:"⋯";font-size:20px;line-height:1; }
+.header-library-tools > summary::after { content:"";display:inline-block;width:1em;height:1em;background:currentColor;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12h.01M12 12h.01M19 12h.01'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12h.01M12 12h.01M19 12h.01'/%3E%3C/svg%3E") center/contain no-repeat;font-size:20px; }
 .header-library-tools > summary::-webkit-details-marker { display:none; }
 .header-library-tools > div { position:absolute;z-index:40;right:0;top:calc(100% + 6px);width:240px;max-width:calc(100vw - 90px);box-sizing:border-box;flex-direction:column;align-items:stretch;padding:8px;border:1px solid var(--line);border-radius:var(--preset-corner, 9px);background:var(--surface);box-shadow:0 10px 28px #0006; }
 .table-tools.compact-tools { position:relative;flex-wrap:nowrap;align-items:center;gap:6px;padding:6px 10px;min-height:46px; }

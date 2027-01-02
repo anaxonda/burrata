@@ -19071,7 +19071,7 @@ describe("narrow phone navigation", () => {
     await mountPhone();
     await openHome("Playlists");
     await settle();
-    expect([...document.querySelectorAll(".phone-page-list .phone-playlist-art .fallback")].map(node => node.textContent)).toContain("♥︎");
+    expect([...document.querySelectorAll(".phone-page-list .phone-playlist-art .fallback [data-icon]")].map(node => node.getAttribute("data-icon"))).toContain("heart-fill");
     const rows = [...document.querySelectorAll(".phone-page-list .phone-playlist-row")];
     expect(rows.length).toBeGreaterThan(1);
     // Every saved playlist with tracks shows its collage, not a bare text row.

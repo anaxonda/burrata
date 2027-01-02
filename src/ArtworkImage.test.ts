@@ -17,7 +17,7 @@ it("tries the alternate cover then replaces failed images with a placeholder", a
   expect(document.querySelector("img")?.src).toContain("/release-group/group/");
   document.querySelector("img")!.dispatchEvent(new Event("error")); await tick();
   expect(document.querySelector("img")).toBeNull();
-  expect(document.querySelector(".placeholder")?.textContent).toBe("♫");
+  expect(document.querySelector(".placeholder")?.getAttribute("data-icon")).toBe("music");
 });
 
 it("shows a placeholder when no image exists", async () => {
