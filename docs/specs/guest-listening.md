@@ -209,6 +209,15 @@ Selected playlists are filtered before pagination and in the sidebar list. Guest
 playlist and stream tracks belonging to one. The Spotify and YouTube playlist switches also expose the
 corresponding account playlist sections in the guest sidebar.
 
+## What a guest can tell about the host's library
+
+A guest's answer depends only on what was shared with them, what guests looked up, and the public internet. Songs guests
+name by a public id are read from guest listings, never from the host's catalog: public fields only, renewed on use,
+at most 20,000 (about 15 MB), the longest unused dropped first, kept when a guest is revoked. An unknown YouTube,
+Deezer or iTunes song is looked up by id; for other sources the guest page repeats the search once and accepts only the
+same song. Known limit: provider page caches (search, artist and album pages) are shared with the host, so a page the
+host opened earlier can answer faster.
+
 ## Party roles
 
 See [Party roles](party-roles.md) for the authority table and handoff protocol.
