@@ -3046,16 +3046,27 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
   font-weight: 850;
   letter-spacing: -.015em;
 }
-/* Bottom tabs and sidebar: a black bar lettered in the page's paper, both ways round. */
-.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.phone-tabs, .mobile-nav, .sidebar, .library-sidebar.library-sidebar) {
+/* Rave Dark's bottom tabs and sidebar: a black bar lettered in the accent paper. */
+.app-shell[data-theme="rave-dark"] :is(.phone-tabs, .mobile-nav, .sidebar, .library-sidebar.library-sidebar) {
   --base: #000000; --surface: #000000; --panel: #000000; --surface-2: color-mix(in srgb, var(--rave-paper) 14%, #000000);
   --raised: var(--surface-2); --line: color-mix(in srgb, var(--rave-paper) 34%, #000000); --edge: var(--rave-paper);
   --text: var(--rave-paper); --muted: color-mix(in srgb, var(--rave-paper) 74%, #000000); --accent: var(--rave-paper); --accent-ink: #000000; --heart: var(--rave-paper);
   --button-fill: #000000; --button-edge: transparent; --button-hover: var(--surface-2); --border: var(--line); --list-bar-bg: #000000;
   color: var(--text); background: #000000; border-color: var(--rave-paper); box-shadow: none;
 }
-.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) .library-sidebar .library-scroll { background: #000000; }
-.app-shell:is([data-theme="rave"], [data-theme="rave-dark"])[data-theme="rave-dark"] :is(.phone-tabs, .mobile-nav) { border-top: 1px solid var(--rave-paper); }
+.app-shell[data-theme="rave-dark"] .library-sidebar .library-scroll { background: #000000; }
+.app-shell[data-theme="rave-dark"] :is(.phone-tabs, .mobile-nav) { border-top: 1px solid var(--rave-paper); }
+/* Rave: the same bars on the page's paper like the playbar, set off by a black line; the chosen entry is black. */
+.app-shell[data-theme="rave"] :is(.phone-tabs, .mobile-nav, .sidebar, .library-sidebar.library-sidebar) {
+  --list-bar-bg: var(--base); --button-edge: transparent;
+  color: var(--text); background: var(--base); border-color: var(--ink); box-shadow: none;
+}
+.app-shell[data-theme="rave"] .library-sidebar .library-scroll,
+.app-shell[data-theme="rave"] .library-sidebar.library-sidebar.drawer-open .library-scroll { background: var(--base); border-right-color: var(--ink); box-shadow: none; }
+.app-shell[data-theme="rave"] :is(.phone-tabs, .mobile-nav) { border-top: 1px solid var(--ink); }
+.app-shell[data-theme="rave"] .library-sidebar :is(.header-settings.active, .library-primary button.active, .playlist-card.active) {
+  --text: var(--rave-paper); --muted: var(--rave-paper); color: var(--accent-ink); background: var(--accent);
+}
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) .phone-tabs .phone-tab.active { color: var(--accent-ink); background: var(--accent); }
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) > footer.player:not(.phone-np),
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) > main > header {
