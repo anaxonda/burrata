@@ -114,10 +114,18 @@ fn named_in<'a>(creators: &[&'a str], segment: &str) -> Vec<&'a str> {
 }
 
 fn joined(names: &[&str]) -> Option<String> {
+    let mut seen = Vec::new();
     let names = names
         .iter()
         .filter_map(|name| stated(name))
         .map(|name| normal_case(&name, true))
+        // Uploaders sometimes list one name twice, once in capitals.
+        .filter(|name| {
+            let key = name.to_lowercase();
+            let first = !seen.contains(&key);
+            seen.push(key);
+            first
+        })
         .collect::<Vec<_>>();
     (!names.is_empty()).then(|| names.join(", "))
 }

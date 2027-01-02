@@ -82,6 +82,19 @@ fn what_the_record_does_not_state_stays_empty() {
 }
 
 #[test]
+fn a_name_listed_twice_is_credited_once() {
+    let side = side_of(
+        "78_a_b_gbia0000001a",
+        "Night Drive",
+        &["ADA FEN", "Ada Fen"],
+        "Performer: ADA FEN; Ada Fen. Digitized at 78 revolutions per minute.",
+        "Lantern",
+        None,
+    );
+    assert_eq!(side.performer.as_deref(), Some("Ada Fen"));
+}
+
+#[test]
 fn without_a_performer_line_the_first_creator_performs() {
     let side = side_of(
         "78_a_b_gbia8000598w",
