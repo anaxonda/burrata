@@ -3714,6 +3714,7 @@ mod tests {
                 0,
                 ArtistGrouping::Credited,
                 Some("spotify"),
+                None,
             )
             .unwrap();
         assert_eq!(combinations.total, 1);
@@ -4409,6 +4410,7 @@ mod tests {
                     0,
                     ArtistGrouping::Individual,
                     Some("__metadata__"),
+                    None
                 )
                 .unwrap()
                 .total,
@@ -4775,6 +4777,7 @@ mod tests {
                     0,
                     ArtistGrouping::Individual,
                     None,
+                    None
                 )
                 .unwrap()
                 .total,
@@ -4794,6 +4797,7 @@ mod tests {
                     0,
                     ArtistGrouping::Individual,
                     Some("spotify"),
+                    None
                 )
                 .unwrap()
                 .total,
