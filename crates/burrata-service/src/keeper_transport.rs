@@ -40,10 +40,19 @@ impl KeeperTransport {
                 "UNSUPPORTED: {operation} is not available on this host yet"
             ));
         }
+        let revision = self.keeper.revision();
         self.ops
             .run_operation(which, operation, &args, &credential)
             .await
-            .map_err(|e| format!("{}: {}", e.code, e.message))
+            .map_err(|e| {
+                let refused = e.code == "SIGN_IN_REQUIRED" || e.code == "ACCOUNT_CHANGED";
+                if which == Provider::Youtube && refused {
+                    if let Err(error) = self.keeper.require_youtube_reconnect(revision) {
+                        eprintln!("Could not note that YouTube needs a new sign-in: {error}");
+                    }
+                }
+                format!("{}: {}", e.code, e.message)
+            })
     }
 }
 

@@ -724,7 +724,8 @@ describe the code before the player was built; this list is what holds now.
 | Monochrome (lossless playback and its check) needs an open window; without one the next source is taken silently | Agreed |
 | The browser extension needs an open window; without one its host answers "Open Burrata" | Agreed |
 | Windows and macOS media keys are gone once "keep playing" has closed the window process (Linux keeps them: they are in the player) | **Open**: a hidden window or a macOS run loop in the player is not built |
-| Remote playlist operations that only the app's own sign-in session could do: the player uses its own clients and asks the extension through the window | **Unverified**: not compared operation by operation |
+| Remote playlist operations: compared one by one, every operation the shared code sends to the app's sign-in session is answered by the player's own clients (pinned in `provider_ops` tests); the app session's YouTube catalogue reads are never asked for | Nothing lost |
+| "Keep both / Replace" question of a full playlist file sync (`sync_playlists` without `onlyChanges`): the player is not given the answer | **Open** |
 | AppImage in extract-and-run mode may remove the shared extraction under a player that stays | **Unverified** |
 
 Not verified by running anything: comparison cases against the single-program app, and measurements.

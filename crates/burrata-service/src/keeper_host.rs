@@ -93,7 +93,7 @@ impl ProviderSessionHost for KeeperProviderSession {
             "transport": "rust-http",
             "credentialStorage": self.credential_storage,
             "youtubeLoginPage": Value::Null,
-            "youtubeReconnectRequired": false,
+            "youtubeReconnectRequired": self.keeper.youtube_reconnect_required(),
         })
     }
 

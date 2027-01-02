@@ -275,6 +275,31 @@ impl SessionKeeper {
 
     /// Changes whenever any provider session is kept again or signed out: work started under an
     /// older value must not be applied after it.
+    /// Whether YouTube refused the kept session, until the next sign-in.
+    pub fn youtube_reconnect_required(&self) -> bool {
+        self.state
+            .load()
+            .ok()
+            .flatten()
+            .is_some_and(|state| state.youtube_reconnect_required)
+    }
+
+    /// Note that YouTube refused the session of `revision`. A request that was made before a
+    /// newer sign-in says nothing about that one.
+    pub fn require_youtube_reconnect(&self, revision: u64) -> Result<(), KeeperError> {
+        let _guard = self.write.lock().map_err(|_| StoreError::Corrupt)?;
+        if self.revision() != revision {
+            return Ok(());
+        }
+        if let Some(mut state) = self.state.load()? {
+            if state.accounts.contains_key("youtube") && !state.youtube_reconnect_required {
+                state.youtube_reconnect_required = true;
+                self.state.save(&state)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn revision(&self) -> u64 {
         self.state.load().ok().flatten().map_or(0, |state| {
             state.accounts.values().map(|a| a.revision).sum::<u64>()
@@ -587,6 +612,26 @@ mod tests {
         assert_eq!(saved.accounts["spotify"].account_id, "31abc");
         assert_eq!(saved.accounts["spotify"].revision, 1);
         assert!(!serde_json::to_string(&saved).unwrap().contains("sp_dc"));
+    }
+
+    #[test]
+    fn a_refused_youtube_session_asks_for_a_new_sign_in_until_there_is_one() {
+        let (keeper, _, state, _) = rig("31abc", Ok(()), None);
+        block(keeper.verify_and_keep(Provider::Spotify, SecretString(SPOTIFY_COOKIE.into())))
+            .unwrap();
+        // Without a YouTube account there is nothing to reconnect.
+        keeper.require_youtube_reconnect(keeper.revision()).unwrap();
+        assert!(!keeper.youtube_reconnect_required());
+        let mut saved = state.load().unwrap().unwrap();
+        let account = saved.accounts["spotify"].clone();
+        saved.accounts.insert("youtube".into(), account);
+        state.save(&saved).unwrap();
+        keeper
+            .require_youtube_reconnect(keeper.revision() + 1)
+            .unwrap();
+        assert!(!keeper.youtube_reconnect_required(), "a stale request");
+        keeper.require_youtube_reconnect(keeper.revision()).unwrap();
+        assert!(keeper.youtube_reconnect_required());
     }
 
     #[test]

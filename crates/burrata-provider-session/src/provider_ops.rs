@@ -291,4 +291,47 @@ mod tests {
             }
         }
     }
+
+    /// Every operation the shared remote-playlist code sends, with its arguments. The app's own
+    /// sign-in session answered these; a player without the app must answer each itself.
+    /// `status` and `connect` are answered before this table.
+    #[test]
+    fn what_the_shared_playlist_code_asks_for_is_answered_here() {
+        use Provider::{Spotify, Youtube};
+        let page = ["limit", "cursor"];
+        let asked: &[(Provider, &str, &[&str])] = &[
+            (Spotify, "listPlaylists", &["ownerId", "limit", "cursor"]),
+            (Spotify, "getPlaylist", &["playlistId", "limit", "cursor"]),
+            (Spotify, "search", &["query", "kind", "limit", "cursor"]),
+            (Spotify, "getTrack", &["trackId"]),
+            (Spotify, "getTrackCredits", &["trackId"]),
+            (Spotify, "getArtist", &["artistId"]),
+            (Spotify, "getArtistAlbums", &["artistId", page[0], page[1]]),
+            (Spotify, "getArtistTracks", &["artistId", page[0], page[1]]),
+            (Spotify, "getAlbum", &["albumId"]),
+            (Spotify, "getAlbumTracks", &["albumId", page[0], page[1]]),
+            (Spotify, "addTracks", &["playlistId", "trackUris"]),
+            (Spotify, "removeTracks", &["playlistId", "entryIds"]),
+            (
+                Spotify,
+                "moveTracks",
+                &["playlistId", "entryIds", "beforeEntryId"],
+            ),
+            (Spotify, "applySyncPreview", &["previewApproved"]),
+            (Youtube, "listPlaylists", &["ownerId", "cursor"]),
+            (Youtube, "getPlaylist", &["playlistId", "limit", "cursor"]),
+            (Youtube, "search", &["query", "kind", "limit", "cursor"]),
+            (Youtube, "applyPlaylistEdits", &["previewApproved"]),
+        ];
+        for (provider, operation, names) in asked {
+            let args = names
+                .iter()
+                .map(|name| ((*name).to_owned(), Value::Null))
+                .collect();
+            assert!(
+                ProviderOps::supports(*provider, operation, &Value::Object(args)),
+                "{operation}"
+            );
+        }
+    }
 }
