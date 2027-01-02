@@ -2695,7 +2695,8 @@
           {#if submitted && displayedSources.length}
             <details class="catalog-coverage" open={inPhoneOptions ? phoneSourceCoverageOpen : !sections.length && displayedSources.some(({ id }) => Boolean(errors[id]))}
               ontoggle={inPhoneOptions ? event => { phoneSourceCoverageOpen = event.currentTarget.open; } : undefined}
-              class:calm={!displayedSources.some(({ id }) => errors[id] || statuses[id]?.endsWith("…"))}>
+              class:calm={!displayedSources.some(({ id }) => errors[id] || statuses[id]?.endsWith("…"))}
+              class:no-failure={!displayedSources.some(({ id }) => errors[id] || warnings[id]?.length)}>
               <summary>Source status{Object.values(statuses).some(status => status.includes("Searching") || status === "Loading more…") ? " · searching" : ""}{displayedSources.some(provider => Boolean(errors[provider.id])) ? " · some sources unavailable" : ""}</summary>
               <ul>
                 {#each displayedSources as provider (provider.id)}
@@ -3042,6 +3043,8 @@
   :global(.app-shell.phone) .landing-recent-searches { padding-inline: 12px; }
 
   .search-control-label { color: var(--muted); font-size: .78rem; white-space: nowrap; }
+  /* Wide layouts take no row for sources that answered; "Load more results" below the list pages them. */
+  :global(.app-shell:not(.phone)) .catalog-coverage.no-failure { display: none; }
   /* Wide layouts: sources and types share one row where there is room; the controls name themselves. */
   :global(.app-shell:not(.phone)) .primary-controls-toolbar .search-control-label { display: none; }
   .search-type-group { display: flex; align-items: center; gap: .4rem; min-width: 0; }
