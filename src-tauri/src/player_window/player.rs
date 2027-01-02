@@ -12,6 +12,11 @@ use std::{
 };
 
 const DISCOVERY_FILE: &str = "automation.json";
+// What the failure screen says; the technical cause goes to the log.
+const NOT_STARTED: &str = "The part of Burrata that plays music did not start.";
+const KEEPS_STOPPING: &str = "The part of Burrata that plays music keeps stopping.";
+const NEWER: &str = "A newer version of Burrata is already playing your music.";
+const OLDER: &str = "An older version of Burrata is still playing your music and did not stop.";
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 /// A player that keeps dying is not started again and again.
 const RESTART_EVERY: Duration = Duration::from_secs(60);
@@ -183,11 +188,7 @@ impl Player {
         if let Some(link) = self.answering().await {
             match compare(&link.server, &burrata_daemon::version::server_json()) {
                 Build::Same => return Ok(link),
-                Build::Newer => {
-                    return Err("A newer Burrata is already playing this library. \
-                                Quit it, or open that version."
-                        .into())
-                }
+                Build::Newer => return Err(NEWER.into()),
                 Build::Replace => self.replace(&link).await?,
             }
         }
@@ -197,11 +198,14 @@ impl Player {
                 .started
                 .is_some_and(|last| last.elapsed() < RESTART_EVERY)
             {
-                return Err("The background player keeps stopping.".into());
+                return Err(KEEPS_STOPPING.into());
             }
             health.started = Some(Instant::now());
         }
-        let failed = |error: std::io::Error| format!("Could not start the player: {error}");
+        let failed = |error: std::io::Error| {
+            log::warn!("Could not start the player: {error}");
+            NOT_STARTED.to_owned()
+        };
         // Beside the library, not in it: a player that refuses must leave it unchanged.
         let log = burrata_core::safe_file::open_log(&self.profile.with_extension("player.log"))
             .map_err(failed)?;
@@ -221,13 +225,13 @@ impl Player {
                 return Ok(link);
             }
             if let Ok(Some(status)) = child.try_wait() {
-                return Err(format!(
-                    "The background player stopped while starting ({status})."
-                ));
+                log::warn!("The player stopped while starting ({status})");
+                return Err(NOT_STARTED.into());
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        Err("The background player did not answer in time.".into())
+        log::warn!("The player did not answer in time");
+        Err(NOT_STARTED.into())
     }
 
     /// End a player of an older build. It saves its queue and position as it goes.
@@ -245,7 +249,7 @@ impl Player {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        Err("An older background player is still running and could not be stopped.".into())
+        Err(OLDER.into())
     }
 
     async fn ask_to_quit(&self, base: &str) {
