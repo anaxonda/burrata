@@ -3661,6 +3661,12 @@ impl Store {
             .map_err(err)?;
         Ok(())
     }
+    /// Whether the track is a public directory station the owner has not saved. Such a row is
+    /// played, never kept in a session, offer or list.
+    pub fn is_unsaved_station(&self, track_id: &str) -> Result<bool> {
+        let conn = self.lock_connection()?;
+        unsaved_station(&conn, track_id)
+    }
     pub fn save_track(&self, track: &Track) -> Result<Track> {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;

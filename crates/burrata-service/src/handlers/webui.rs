@@ -142,7 +142,10 @@ async fn session_save(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError
     if session.to_string().len() > MAX_SESSION_BYTES {
         return Err(CommandError::invalid_argument("session is too large"));
     }
-    let named = session.get("queueRef").is_some_and(Value::is_string);
+    let named = session.get("queueRef").is_some_and(Value::is_string)
+        && !session["queue"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| temporary_row(ctx, row)));
     let mut saved = put_session(ctx, &device_id, &device_name, session).await?;
     if named && saved["stale"] != true {
         saved["positionUpdates"] = json!(true);
@@ -150,25 +153,39 @@ async fn session_save(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError
     Ok(saved)
 }
 
-/// A temporary station is never stored, whatever the client sent. The index and position follow
-/// the rows that stay.
-fn drop_temporary_stations(session: &mut Value) {
+/// Whether a client's queue row is a station that may not be kept: a directory station the owner
+/// has not saved, whatever the row says about itself, or one marked as only being played.
+fn temporary_row(ctx: &ServiceCtx, track: &Value) -> bool {
+    if burrata_store::storage::is_temporary_station(&track["provenance"]) {
+        return true;
+    }
+    let id = track["id"].as_str().unwrap_or_default();
+    let listing = format!(
+        "{}:{}",
+        track["provider"].as_str().unwrap_or_default(),
+        track["providerId"].as_str().unwrap_or_default()
+    );
+    // A list that cannot be read keeps nothing.
+    [id, &listing]
+        .iter()
+        .any(|id| ctx.store.is_unsaved_station(id).unwrap_or(true))
+}
+
+/// A temporary station is never stored, whatever the client sent, and rows stored before this
+/// are not handed out. The index and position follow the rows that stay.
+fn drop_temporary_stations(session: &mut Value, temporary: impl Fn(&Value) -> bool) {
     let index = session["index"].as_u64().unwrap_or(0) as usize;
     let Some(queue) = session["queue"].as_array_mut() else {
         return;
     };
-    let temporary =
-        |track: &Value| burrata_store::storage::is_temporary_station(&track["provenance"]);
-    if !queue.iter().any(temporary) {
+    let drop: Vec<bool> = queue.iter().map(temporary).collect();
+    if !drop.contains(&true) {
         return;
     }
-    let current = queue.get(index).is_some_and(temporary);
-    let before = queue
-        .iter()
-        .take(index)
-        .filter(|track| !temporary(track))
-        .count();
-    queue.retain(|track| !temporary(track));
+    let current = drop.get(index) == Some(&true);
+    let before = drop.iter().take(index).filter(|drop| !**drop).count();
+    let mut dropped = drop.iter();
+    queue.retain(|_| dropped.next() != Some(&true));
     let index = before.min(queue.len().saturating_sub(1));
     session["index"] = index.into();
     if current {
@@ -237,7 +254,14 @@ pub(super) async fn put_session(
     device_name: &str,
     mut session: Value,
 ) -> Result<Value, CommandError> {
-    drop_temporary_stations(&mut session);
+    let sent = session["queue"].as_array().map(Vec::len);
+    drop_temporary_stations(&mut session, |track| temporary_row(ctx, track));
+    // The client's positions count rows that are not stored: it sends the whole queue next time.
+    if session["queue"].as_array().map(Vec::len) != sent {
+        if let Some(object) = session.as_object_mut() {
+            object.remove("queueRef");
+        }
+    }
     let _guard = ctx.mutations.lock().await;
     let mut sessions = load_index(ctx)?;
     if let Some(stored) = newer_revision(&sessions, device_id, &mut session) {
@@ -333,6 +357,7 @@ pub(super) fn find_session(
                     .entry("queue")
                     .or_insert_with(|| queue.unwrap_or_else(|| json!([])));
             }
+            drop_temporary_stations(&mut entry["session"], |track| temporary_row(ctx, track));
             entry
         }))
 }
@@ -1693,7 +1718,9 @@ mod temporary_station_tests {
             (vec![station.clone()], 0, vec![], 0, 0),
         ] {
             let mut session = json!({"queue": queue, "index": index, "position": 30});
-            drop_temporary_stations(&mut session);
+            drop_temporary_stations(&mut session, |track| {
+                burrata_store::storage::is_temporary_station(&track["provenance"])
+            });
             let ids: Vec<&str> = session["queue"]
                 .as_array()
                 .unwrap()

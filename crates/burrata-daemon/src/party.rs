@@ -4633,6 +4633,78 @@ mod tests {
         host.shutdown().await;
     }
 
+    /// A browser's saved queue and an offer to another device keep a directory station only once
+    /// it is saved, also when the row carries no mark, and also for rows stored earlier.
+    #[tokio::test]
+    async fn a_browser_session_keeps_only_saved_stations() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let ctx = &host.service.ctx;
+        let call = |name: &'static str, args: Value| async move {
+            burrata_service::handlers::call(ctx, name, args)
+                .await
+                .unwrap()
+        };
+        let id = "rb:960e57c5-0601-11e8-ae97-52543be04c81";
+        let station = json!({"id":format!("radio:{id}"),"provider":"radio","providerId":id,
+            "title":"Harbour Jazz","artist":"Internet radio"});
+        let mut marked = station.clone();
+        marked["provenance"] = json!({"temporaryRadio":true});
+        let song = serde_json::to_value(test_track()).unwrap();
+        let queued = |result: &Value| -> Vec<String> {
+            result["session"]["queue"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let save = |rows: Vec<Value>| {
+            call(
+                "session_save",
+                json!({"deviceId":"tab","session":{"queue":rows,"index":1,"position":30,"queueRef":"a"}}),
+            )
+        };
+        let read = || call("session_get", json!({"deviceId":"tab"}));
+        for row in [&station, &marked] {
+            let saved = save(vec![row.clone(), song.clone()]).await;
+            assert!(saved["positionUpdates"] != true, "{saved}");
+            let stored = read().await;
+            assert_eq!(queued(&stored), ["local:fixture"]);
+            assert_eq!(stored["session"]["index"], 0);
+            // Positions counted the dropped row, so the queue has to come again.
+            let update = call(
+                "session_save",
+                json!({"deviceId":"tab","session":{"index":1,"position":31,"queueRef":"a"}}),
+            )
+            .await;
+            assert_eq!(update["needQueue"], true);
+        }
+        // A row an earlier version stored is not handed out.
+        ctx.store
+            .change_json_preferences(
+                &[(
+                    "clientSessionQueue.v2.tab".into(),
+                    json!([station.clone(), song.clone()]),
+                )],
+                &[],
+            )
+            .unwrap();
+        assert_eq!(queued(&read().await), ["local:fixture"]);
+        // Saved, it is the owner's like any other row; unsaved again, it goes.
+        let radio: burrata_core::radio_types::RadioStation = serde_json::from_value(json!({
+            "id":id,"name":"Harbour Jazz","streamUrl":"https://stream.example.invalid/live",
+            "sourceUrl":"","provider":"radio_browser","isCustom":false
+        }))
+        .unwrap();
+        burrata_providers::radio::add_radio_station(radio, &ctx.store).unwrap();
+        save(vec![station.clone(), song.clone()]).await;
+        assert_eq!(queued(&read().await).len(), 2);
+        burrata_providers::radio::remove_radio_station(id.into(), &ctx.store).unwrap();
+        assert_eq!(queued(&read().await), ["local:fixture"]);
+        host.shutdown().await;
+    }
+
     #[test]
     fn vote_threshold_is_majority_with_a_minimum_of_two() {
         let s = PartySettings {
