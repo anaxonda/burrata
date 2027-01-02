@@ -142,7 +142,8 @@ describe("every list uses the shared header", () => {
 
 describe("no list renders its own filter or sort controls", () => {
   // ArtistHistory shows a fixed recent-plays list; RemotePlaylists is a catalog search form, not a list filter.
-  const exempt = new Set(["ArtistHistory", "RemotePlaylists", "ListHeader"]);
+  // RegionalSongChart's ListHeader is in the page that shows it (ArtistPlaces).
+  const exempt = new Set(["ArtistHistory", "RemotePlaylists", "ListHeader", "RegionalSongChart"]);
   const withTracks = Object.entries(sources).filter(([file, text]) => text.includes("<TrackList") && !exempt.has(file.replace(/^\.\/|\.svelte$/g, "")));
   it("every file that renders a TrackList uses ListHeader", () => {
     expect(withTracks.length).toBeGreaterThan(8);

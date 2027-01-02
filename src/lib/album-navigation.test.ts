@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { Track } from "./types";
-import { albumLookupArtist, directCatalogAlbumTarget, freshSpotifyAlbumContext, youtubeMusicArtist } from "./album-navigation";
+import { albumLookupArtist, directCatalogAlbumTarget, freshSpotifyAlbumContext, trackAlbumTarget, youtubeMusicArtist } from "./album-navigation";
 const track: Track = {id:"youtube:u_TSn1iO-hg",provider:"youtube",providerId:"u_TSn1iO-hg",sourceUrl:"https://music.youtube.com/watch?v=u_TSn1iO-hg",title:"Song",artist:"Main Act, Guest",album:"Album",favorite:false,provenance:{artistCredits:[{name:"Main Act"},{name:"Guest"}]}};
 
 it("restores only a validated album locator from the exact unchanged Spotify recording",()=>{
@@ -78,4 +78,10 @@ it("a YouTube Music search row opens the album it names instead of looking one u
   expect(directCatalogAlbumTarget(withProvenance({ albumBrowseId: "../x" }))).toBeNull();
   expect(directCatalogAlbumTarget(withProvenance({ manualFields: { album: true } }))).toBeNull();
   expect(directCatalogAlbumTarget(withProvenance({ artistCredits: [{ name: "Uploader", providerId: channel("a") }] }))).toBeNull();
+});
+
+it("opens a 78 rpm side as its own record", () => {
+  const target = trackAlbumTarget({ id: "archive78:78_a_gbia1a", provider: "archive78", providerId: "78_a_gbia1a",
+    title: "Night Drive", artist: "The Harbour Band", album: "Lantern 12-A", releaseDate: "1931" } as never);
+  expect(target).toMatchObject({ kind: "catalog", release: { release: { provider: "archive78", id: "78_a_gbia1a" }, title: "Lantern 12-A", year: 1931 } });
 });

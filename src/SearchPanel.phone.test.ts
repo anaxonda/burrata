@@ -17,6 +17,8 @@ const storage = new Map<string, string>();
 Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => storage.set(k, v), removeItem: (k: string) => storage.delete(k), clear: () => storage.clear() } });
 const realMatchMedia = window.matchMedia;
 beforeEach(() => {
+  // "Play the rest of the results" has its own tests in SearchPanel.test.ts.
+  localStorage.setItem("burrata.discovery.play-rest.v1", "false");
   layout.phone = true;
   globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   window.matchMedia = ((query: string) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, onchange: null, dispatchEvent: () => false })) as never;
@@ -204,7 +206,7 @@ describe("SearchPanel on a phone", () => {
     expect(toolbar.querySelector('[aria-label="Filter results"]')).not.toBeNull();
     expect(toolbar.querySelector('[data-sort="title"]')).not.toBeNull();
     expect(toolbar.querySelector(".catalog-coverage")).not.toBeNull();
-    expect(toolbar.textContent).toContain("Queue the rest of the results");
+    expect(toolbar.textContent).toContain("Play the rest of the results");
     expect(target.querySelector(".results-text-filter")).toBeNull();
     expect(toolbar.querySelector(".sources-toggle")).not.toBeNull();
     toolbar.querySelector<HTMLButtonElement>('[aria-label="Merged catalogs"]')!.click();
@@ -518,7 +520,7 @@ it("queues the results from the menu, not from a button in the bar", async () =>
   target.querySelector<HTMLButtonElement>(".phone-filters-open")!.click();
   await settle();
   // Phones load more from the end of the list, not from the menu.
-  expect(document.body.textContent).toContain("Automatically queue newly loaded results");
+  expect(document.body.textContent).toContain("Play the rest of the results");
   expect(document.body.textContent).not.toContain("Collect more tracks");
   [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.includes("Queue results"))!.click();
   expect(onQueueTracks).toHaveBeenCalledExactlyOnceWith([track], "append");

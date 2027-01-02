@@ -303,7 +303,7 @@ async fn locate(
     })
 }
 
-pub(super) fn default_hop() -> Hop {
+pub(crate) fn default_hop() -> Hop {
     Arc::new(|url| Box::pin(https_hop(url)))
 }
 

@@ -384,7 +384,11 @@ impl Store {
                 )
                 .map_err(err)?,
         };
-        Ok(library::LibraryEntityPage { items, total })
+        Ok(library::LibraryEntityPage {
+            items,
+            total,
+            countries: Vec::new(),
+        })
     }
 }
 

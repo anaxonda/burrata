@@ -623,6 +623,7 @@ struct EntitiesArgs {
     source: Option<String>,
     added_from: Option<String>,
     year: Option<String>,
+    countries: Option<Vec<String>>,
     sort: Option<String>,
     descending: Option<bool>,
     limit: usize,
@@ -1128,6 +1129,7 @@ pub(super) fn call<'a>(
                                 None => Default::default(),
                             },
                             args.added_from.as_deref(),
+                            args.countries.as_deref(),
                         )
                         .map_err(failed)?,
                 )
@@ -1302,7 +1304,10 @@ pub(super) fn call<'a>(
                     )
                     .await
                     .map_err(failed)?;
-                Ok(json!({"imageUrl": image}))
+                let source = image
+                    .as_ref()
+                    .and_then(|_| ctx.artists.artist_artwork_source(&artist, origin.as_ref()));
+                Ok(json!({"imageUrl": image, "source": source}))
             }
             "search_albums" => {
                 let query = crate::args::str_arg(&a, "query", 300)?;

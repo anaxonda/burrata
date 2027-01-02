@@ -359,13 +359,19 @@ import { playingSourceNote } from "./lib/playing-source";
     return range ? observations.filter(item => item.detectedAtSeconds >= range.startTime && item.detectedAtSeconds < range.endTime) : observations;
   });
 
+  // An old record by what a collector calls it: label, number and side.
+  const recordSide = $derived.by(() => {
+    if (track.provider !== "archive78" || !track.album) return "";
+    const side = (track.provenance as { record?: { side?: unknown } } | null)?.record?.side;
+    return typeof side === "string" ? `${track.album}, side ${side}` : track.album;
+  });
   const catalogProvider = $derived.by(() => {
     if (track.provider !== "catalog") return track.provider;
     const provenance = (track.provenance ?? {}) as Record<string, unknown>;
     return typeof provenance.catalogProvider === "string" ? provenance.catalogProvider : "";
   });
   function providerLabel(provider: string): string {
-    return ({ musicbrainz: "MusicBrainz", discogs: "Discogs", deezer: "Deezer", itunes: "iTunes Search", spotify: "Spotify", youtube: "YouTube", soundcloud: "SoundCloud", bandcamp: "Bandcamp", beatport: "Beatport", traxsource: "Traxsource", lastfm: "Last.fm", monochrome: "Monochrome", soulseek: "Soulseek", slskd: "Soulseek" } as Record<string, string>)[provider] || provider;
+    return ({ musicbrainz: "MusicBrainz", discogs: "Discogs", deezer: "Deezer", itunes: "iTunes Search", spotify: "Spotify", youtube: "YouTube", soundcloud: "SoundCloud", bandcamp: "Bandcamp", beatport: "Beatport", traxsource: "Traxsource", lastfm: "Last.fm", monochrome: "Monochrome", soulseek: "Soulseek", slskd: "Soulseek", archive78: "78 rpm records" } as Record<string, string>)[provider] || provider;
   }
   let resizing = $state(false);
   function resizePanel(event: PointerEvent) {
@@ -699,7 +705,8 @@ import { playingSourceNote } from "./lib/playing-source";
       {/if}
       {#if views !== null}<div><dt>Views</dt><dd>{formatCount(views)}</dd></div>{/if}
       {#if plays !== null}<div><dt>Source plays</dt><dd>{formatCount(plays)}</dd></div>{/if}
-      {#if catalogProvider && catalogProvider !== "catalog"}
+      <!-- A song known only by name has no catalog to name as its origin. -->
+      {#if catalogProvider && catalogProvider !== "catalog" && catalogProvider !== "radio_song"}
         <div><dt>Metadata source</dt><dd>
           {#if metadataPage}
             <a href={metadataPage.url} target="_blank" rel="noopener noreferrer" onclick={event => void openSource(event, metadataPage!.url, true)}>{providerLabel(catalogProvider)} ↗︎</a>
@@ -717,6 +724,7 @@ import { playingSourceNote } from "./lib/playing-source";
       {#if currentLiveBpm || acceptedLastLiveBpm}<div class="live-bpm" title={currentLiveBpm ? `Approximate tempo estimated from ${currentLiveBpm.windowSeconds.toFixed(1)} seconds of current playback${tempoHint ? `. ${tempoHint}` : ""}` : undefined}><dt>{currentLiveBpm ? "Live BPM" : "Last BPM"}</dt><dd>{#if currentLiveBpm}{@render tempo(liveBpmLabel(currentLiveBpm), livePair)}{:else if acceptedLastLiveBpm}{bpmNumber(acceptedLastLiveBpm.value, true)} BPM<small class="last-measurement">{lastMeasurementText(acceptedLastLiveBpm.measuredAt, acceptedLastLiveBpm.positionSeconds)}</small>{/if}</dd></div>{:else if currentLiveStatus && (playbackSettings || currentLiveStatus !== "disabled")}<div class="live-bpm" title={liveBpmStatusReason ?? undefined}><dt>Live BPM</dt><dd>{liveBpmStatusReason ? liveBpmStatusReason.slice(0, 160) : {disabled:"Disabled · enable in Settings → Playback",unsupported:"This source has no supported Web Audio PCM route",paused:"Paused",warming:"Listening for audio…",estimating:"Estimating BPM…",insufficient:"No live BPM reading yet",waiting:"Waiting for the current playback buffer…",unavailable:"Estimate temporarily unavailable"}[currentLiveStatus]}</dd></div>{/if}
       {#if !wholeSongKey && (currentLiveKey || acceptedLastLiveKey)}<div class="live-bpm" title={currentLiveKey ? `Provisional key profile from ${currentLiveKey.windowSeconds.toFixed(1)} seconds of current playback. This does not change saved track metadata.` : undefined}><dt>{currentLiveKey ? "Live key" : "Last key"}</dt><dd>{currentLiveKey ? `${currentLiveKey.key} · recent window` : acceptedLastLiveKey!.value}{#if acceptedLastLiveKey}<small class="last-measurement">{lastMeasurementText(acceptedLastLiveKey.measuredAt, acceptedLastLiveKey.positionSeconds)}</small>{/if}</dd></div>{:else if !wholeSongKey && liveKeyStatusText()}<div class="live-bpm live-key-status"><dt>Live key</dt><dd>{liveKeyStatusText()}</dd></div>{/if}
       {#if track.key}<div><dt>Key</dt><dd>{track.key}{estimateNote(track, "key")}</dd></div>{:else if wholeSongKey}<div><dt>Key</dt><dd>{wholeSongKey} · estimated from audio</dd></div>{:else if !currentLiveKey && !acceptedLastLiveKey}<div><dt>Key</dt><dd>{analysisStatus ? analysisStatusText() : "Not analyzed"}</dd></div>{/if}
+      {#if recordSide}<div><dt>Record</dt><dd>{recordSide}</dd></div>{/if}
       {#if track.label}<div><dt>Label</dt><dd>{track.label}</dd></div>{/if}
       {#if track.releaseDate}<div><dt>Released</dt><dd>{track.releaseDate}</dd></div>{/if}
       {#if track.durationSeconds}<div><dt>Duration</dt><dd>{Math.floor(track.durationSeconds / 60)}:{String(Math.floor(track.durationSeconds % 60)).padStart(2, "0")}</dd></div>{/if}

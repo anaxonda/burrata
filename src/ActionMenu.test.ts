@@ -24,6 +24,18 @@ afterEach(() => {
 const content = () => createRawSnippet(() => ({ render: () => '<button class="primary-action">Run action</button>' }));
 
 describe("shared action menu frame", () => {
+  it("opens at the pressed button when a keyboard activation gave no point", async () => {
+    const trigger = document.body.appendChild(document.createElement("button"));
+    trigger.getBoundingClientRect = () => ({ left: 360, right: 396, top: 200, bottom: 236, width: 36, height: 36, x: 360, y: 200, toJSON: () => ({}) });
+    trigger.focus();
+    const instance = mount(ActionMenu, { target: document.body, props: { label: "Row actions", anchor: { x: 0, y: 0 }, onClose: vi.fn(), children: content() } });
+    dispose = () => unmount(instance); await tick();
+    const dialog = document.querySelector<HTMLDialogElement>(".action-menu")!;
+    // Right edges aligned, just below the button.
+    expect(Number.parseFloat(dialog.style.left)).toBe(396 - 320);
+    expect(Number.parseFloat(dialog.style.top)).toBe(244);
+  });
+
   it("clamps a point-anchored menu to the viewport and the supplied expanded player height", async () => {
     const instance = mount(ActionMenu, { target: document.body, props: { label: "Shared actions", title: "A title", anchor: { x: 410, y: 690 }, playerHeight: 140, onClose: vi.fn(), children: content() } });
     dispose = () => unmount(instance); await tick();

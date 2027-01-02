@@ -2502,7 +2502,7 @@ async fn artist_catalog_credentials(
 ) -> Result<artists::ArtistCredentials> {
     if matches!(
         provider,
-        youtube_music::catalog::PROVIDER | bandcamp_artist_catalog::PROVIDER
+        youtube_music::catalog::PROVIDER | bandcamp_artist_catalog::PROVIDER | "archive78"
     ) {
         return Ok(artists::ArtistCredentials::default());
     }
@@ -2947,12 +2947,13 @@ async fn list_library_entities(
     source: Option<String>,
     added_from: Option<String>,
     year: Option<String>,
+    countries: Option<Vec<String>>,
     sort: Option<String>,
     descending: Option<bool>,
     limit: usize,
     offset: usize,
 ) -> Result<serde_json::Value> {
-    service_tool(&state, "ui_list_library_entities", serde_json::json!({"kind": kind, "artistId": artist_id, "artistGrouping": artist_grouping, "query": query, "source": source, "addedFrom": added_from, "year": year, "sort": sort, "descending": descending, "limit": limit, "offset": offset})).await
+    service_tool(&state, "ui_list_library_entities", serde_json::json!({"kind": kind, "artistId": artist_id, "artistGrouping": artist_grouping, "query": query, "source": source, "addedFrom": added_from, "year": year, "countries": countries, "sort": sort, "descending": descending, "limit": limit, "offset": offset})).await
 }
 
 #[tauri::command]

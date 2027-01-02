@@ -859,6 +859,8 @@ pub(crate) fn refuse_private_page_arguments(name: &str, args: &Value) -> Result<
             // Says how to group artists; the guest's lists group by the track's own artist.
             "artistGrouping" if entities => true,
             "source" if entities => public_source(value),
+            // Public place data about the artists.
+            "countries" if name == "ui_list_library_entities" => true,
             "sort" if name == "ui_list_library_entities" => {
                 one_of(value, &["name", "artist", "year", "tracks", "source"])
             }

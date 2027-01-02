@@ -5,13 +5,12 @@
   import MenuIcon from "./MenuIcon.svelte";
   import { isPhone } from "./lib/phone.svelte";
   import type { ActionGroup } from "./lib/track-actions";
-  let { groups, disabled = false, queueRest, onQueueRest, autoQueue, onAutoQueue }: {
+  let { groups, disabled = false, queueRest, onQueueRest }: {
     groups: readonly ActionGroup[];
     /** Nothing to do for this result type: the button keeps its place. */
     disabled?: boolean;
     /** Absent = the switch is not offered. */
     queueRest?: boolean; onQueueRest: (enabled: boolean) => void;
-    autoQueue?: boolean; onAutoQueue: (enabled: boolean) => void;
   } = $props();
   const phone = $derived(isPhone());
   let anchorRect = $state<{ left: number; top: number; right: number; bottom: number } | null>(null);
@@ -27,8 +26,7 @@
 
 {#snippet switches()}
   <div class="search-more-switches" class:separated={groups.length > 0}>
-    {#if queueRest !== undefined}<label class={phone ? "sheet-row" : "search-more-row"} title="When you play a result, the remaining loaded results play after it"><span>Queue the rest of the results</span><input type="checkbox" aria-label="Play remaining loaded search results" checked={queueRest} onchange={event => onQueueRest(event.currentTarget.checked)} /></label>{/if}
-    {#if autoQueue !== undefined}<label class={phone ? "sheet-row" : "search-more-row"}><span>Automatically queue newly loaded results</span><input type="checkbox" aria-label="Automatically queue newly loaded search results" checked={autoQueue} onchange={event => onAutoQueue(event.currentTarget.checked)} /></label>{/if}
+    {#if queueRest !== undefined}<label class={phone ? "sheet-row" : "search-more-row"} title="When you play a result, the remaining loaded results play after it"><span>Play the rest of the results</span><input type="checkbox" aria-label="Play the rest of the results" checked={queueRest} onchange={event => onQueueRest(event.currentTarget.checked)} /></label>{/if}
   </div>
 {/snippet}
 

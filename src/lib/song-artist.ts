@@ -49,6 +49,18 @@ type Reads = {
   releases: (artist: ArtistRef) => Promise<ArtistReleasePage>;
 };
 
+/** The MusicBrainz artist that the song's own recording proves, never one that only shares the
+ * name: old record labels credit many performers whose names others carry too. */
+export async function provenArtist(track: Track, reads: Pick<Reads, "search" | "recording">, budget = 2900): Promise<ArtistRef | null> {
+  const name = track.artist.trim();
+  const proof = reads.search(name).then(async page => {
+    const candidates = exactRows(page, name).map(row => row.artist);
+    const found = candidates.length ? await reads.recording(candidates) : null;
+    return found?.provider === "musicbrainz" ? found : null;
+  });
+  return withDeadline(proof, budget, "").catch(() => null);
+}
+
 // A failed or truncated discography is unknown, never proof that a namesake has no releases.
 export async function resolveSongArtist(track: Track, reads: Reads, signal: AbortSignal, budget = 2900): Promise<Outcome> {
   if (signal.aborted) return null;
