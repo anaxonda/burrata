@@ -264,3 +264,31 @@ fn a_commit_during_a_list_rebuild_neither_fails_it_nor_is_forgotten() {
     store.refresh_library_entities_if_dirty().unwrap();
     assert!(!store.library_entities_dirty().unwrap());
 }
+
+#[test]
+fn enrichment_marks_the_lists_apart_from_the_users_own_changes() {
+    let (_directory, store) = library(3);
+    store.refresh_library_entities_if_dirty().unwrap();
+    assert_eq!(store.library_entities_change().unwrap(), 0);
+    let found = burrata_core::playlist_enrichment::EnrichmentFields {
+        album: Some("Found album".into()),
+        ..Default::default()
+    };
+    let source = serde_json::json!({"source": "test"});
+    let filled = store
+        .apply_playlist_enrichment("manual:song-00000", &found, &source)
+        .unwrap();
+    assert!(!filled.is_empty());
+    assert_eq!(store.library_entities_change().unwrap(), 2);
+
+    // A change of the user's counts as one, and enrichment after it keeps it so.
+    store
+        .lock_connection()
+        .unwrap()
+        .execute("UPDATE library_entity_state SET dirty=1", [])
+        .unwrap();
+    store
+        .apply_playlist_enrichment("manual:song-00001", &found, &source)
+        .unwrap();
+    assert_eq!(store.library_entities_change().unwrap(), 1);
+}

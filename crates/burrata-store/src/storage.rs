@@ -4463,6 +4463,12 @@ impl Store {
             .map_err(err);
         ids
     }
+    /// 0 current, 1 changed, 2 changed only by background enrichment.
+    pub fn library_entities_change(&self) -> Result<i64> {
+        let conn = self.lock_connection()?;
+        library::entities_change(&conn)
+    }
+
     pub fn library_entities_dirty(&self) -> Result<bool> {
         let conn = self.lock_connection()?;
         library::entities_dirty(&conn)
@@ -6953,7 +6959,13 @@ impl Store {
         let Some((raw, manual_raw)) = row else {
             return Ok(Vec::new());
         };
+        let before = library::entities_change(&tx)?;
         let filled = enrich_listing(&tx, track_id, raw, manual_raw, found, provenance)?;
+        // A change of the user's that the lists still wait for stays one.
+        if before != 1 {
+            tx.execute("UPDATE library_entity_state SET dirty=2 WHERE dirty=1", [])
+                .map_err(err)?;
+        }
         tx.commit().map_err(err)?;
         Ok(filled)
     }

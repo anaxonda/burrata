@@ -10688,15 +10688,17 @@ pub fn run() {
                             status == "resolving"
                                 || (status == "buffering" && snapshot["diagnostics"]["firstAudioMs"].is_null())
                         };
-                        let dirty = {
+                        let change = {
                             let store = store.clone();
-                            tokio::task::spawn_blocking(move || store.library_entities_dirty())
+                            tokio::task::spawn_blocking(move || store.library_entities_change())
                                 .await
                                 .ok()
                                 .and_then(|result| result.ok())
-                                .unwrap_or(false)
+                                .unwrap_or(0)
                         };
-                        if !schedule.due(std::time::Instant::now(), dirty, starting) {
+                        let now = std::time::Instant::now();
+                        let only_enrichment = change == 2 && playlist_enrichment::pass_active();
+                        if !schedule.due(now, change != 0, starting) || schedule.waits(now, only_enrichment) {
                             continue;
                         }
                         if rebuild_store.is_none() {

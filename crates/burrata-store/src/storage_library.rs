@@ -1942,6 +1942,17 @@ fn tests_between_read_and_write() {
     }
 }
 
+/// 0 when the lists are current, 2 when only background enrichment changed
+/// something since they were built, 1 otherwise.
+pub(super) fn entities_change(conn: &Connection) -> Result<i64> {
+    conn.query_row(
+        "SELECT dirty FROM library_entity_state WHERE id=1",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(err)
+}
+
 impl Store {
     /// Provider-page buttons need explicit save state without rebuilding the
     /// potentially large Library grouping projection during catalog browsing.

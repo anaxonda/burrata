@@ -353,6 +353,12 @@ const KEY_REVISION: i64 = 1;
 pub(super) fn ensure_asset_keys(conn: &Connection) -> Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     history_counts::checked_keys();
+    key_noted_files(conn)
+}
+
+/// [`ensure_asset_keys`] for a caller getting the writes out of the way
+/// before it reads; not counted as one of its lookups.
+pub(super) fn key_noted_files(conn: &Connection) -> Result<()> {
     // A note whose recording is not there yet cannot be settled and does not
     // count: writing on every read for it kept the database locked.
     let (whole, waiting): (bool, bool) = conn
