@@ -58,7 +58,7 @@
  "StationLogo.svelte": "♫",
  "StationSearch.svelte": "⌄⤢",
  "TileIcon.svelte": "▤◉◷♥♫",
- "TrackList.svelte": "▲▶⠿",
+ "TrackList.svelte": "▶⠿",
  "TrackMenu.svelte": "✓",
  "desktop-layout.css": "⌄",
  "lib/artist-biography.ts": "␍",

@@ -304,7 +304,10 @@ describe("kinds and states are not told by colour alone", () => {
   it("marks a missing file as an amber warning with its own symbol", () => {
     const styles = strip(svelte["./TrackList.svelte"]!);
     expect(styles).toContain(".local-asset-status.local-asset-missing{color:var(--warning);");
-    expect(styles).toContain('.local-asset-status.local-asset-missing::before{content:"▲ "}');
+    // The check mark belongs to saved files: the missing chip draws its own warning icon instead.
+    expect(styles).toContain(".local-asset-status:not(.streamable):not(.local-asset-missing)::before{");
+    expect(styles.match(/\.local-asset-status[^{}]*::before/g)).toHaveLength(1);
+    expect(svelte["./TrackList.svelte"]).toContain('<MenuIcon name="warning" />');
     expect(styles).not.toMatch(/\.local-asset-missing\{[^}]*--danger/);
   });
 });
