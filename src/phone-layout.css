@@ -1267,6 +1267,16 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .linked-provider-icons > :is(a, button) { box-sizing: border-box; flex: none; width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0; border: 0; border-radius: 50%; }
 .app-shell.phone .artist-heading .artist-provider-menu > summary { width: 44px; height: 44px; padding: 0; border-radius: 50%; background: var(--button-fill, var(--raised)); border-color: var(--button-edge, var(--line)); }
 
+/* Back sits in the header's top corner, so the cover keeps clear of it without making the header taller:
+   a short header gives Back its own column (paid for by a smaller cover), the tall album header puts the cover below it. */
+@media (orientation: portrait) {
+  .app-shell.phone .artist-banner:not(.album-hero):not(.one-row):has(> .hero-back) { padding-left: 44px; gap: 8px; }
+  .app-shell.phone .artist-banner:not(.album-hero):not(.one-row):has(> .hero-back) > .portrait { width: 72px; }
+  .app-shell.phone .artist-banner.album-hero:not(.one-row):has(> .hero-back) > .portrait { margin-top: 36px; }
+  .app-shell.phone .phone-playlist-intro .playlist-scroll-header:not(.one-row):has(> .hero-back) { padding-left: 44px; gap: 8px; }
+  .app-shell.phone .phone-playlist-intro .playlist-scroll-header:not(.one-row):has(> .hero-back) .playlist-hero-cover { flex-basis: 64px; width: 64px; height: 64px; }
+}
+
 /* ---- Short landscape Now Playing (cover state): browser toolbars leave ~400px, so nothing may rely on spare room. ----
    Rows start under the collapse button and stack downward with height-scaled gaps (never space-evenly, which centres an
    overflowing column and pushes the title up under the chevron). Title: up to 2 lines; artist and album: 1 line each. */
