@@ -8,6 +8,10 @@ pub fn state(store: &Store) -> Result<RestoreWorkPolicyState, String> {
     burrata_engine::restore_work_policy::state(store, &crate::playlist_enrichment::progress)
 }
 
+pub fn panel(store: &Store) -> Result<RestoreWorkPolicyState, String> {
+    burrata_engine::restore_work_policy::panel(store, &crate::playlist_enrichment::progress)
+}
+
 pub fn review(
     store: &Store,
     resume: ResumeAutomaticWork,

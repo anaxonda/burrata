@@ -3,12 +3,15 @@ use std::time::{Duration, Instant};
 
 pub(super) const POLL: Duration = Duration::from_secs(2);
 const BULK_INTERVAL: Duration = Duration::from_secs(20);
+/// A database that stays busy is tried ever less often, down to this.
+const LONGEST_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Default)]
 pub(super) struct RefreshSchedule {
     dirty_polls: u8,
     next_allowed: Option<Instant>,
     previous_failure: bool,
+    failures: u32,
 }
 
 impl RefreshSchedule {
@@ -28,7 +31,14 @@ impl RefreshSchedule {
         // Continued failures and successful bulk updates keep the usual limit.
         let retry = failed && !self.previous_failure;
         self.dirty_polls = 0;
-        self.next_allowed = (!retry).then_some(now + BULK_INTERVAL);
+        if !failed {
+            self.failures = 0;
+        }
+        let interval = (BULK_INTERVAL * (1 << self.failures.min(4))).min(LONGEST_INTERVAL);
+        if failed && !retry {
+            self.failures = self.failures.saturating_add(1);
+        }
+        self.next_allowed = (!retry).then_some(now + interval);
         self.previous_failure = failed;
     }
 }
@@ -85,5 +95,30 @@ mod tests {
         assert!(!schedule.due(start + POLL * 3, true, false));
         assert!(!schedule.due(start + POLL * 4, true, true));
         assert!(schedule.due(start + POLL * 5, true, false));
+    }
+
+    #[test]
+    fn a_busy_database_is_tried_ever_less_often_until_it_settles() {
+        let mut schedule = RefreshSchedule::default();
+        let mut now = Instant::now();
+        let mut attempts = 0;
+        let end = now + Duration::from_secs(3600);
+        while now < end {
+            now += POLL;
+            if schedule.due(now, true, false) {
+                attempts += 1;
+                schedule.finished(now, true);
+            }
+        }
+        assert!(attempts <= 20, "{attempts} rebuild attempts in an hour");
+        // One rebuild that works puts the usual pace back.
+        for _ in 0..40 {
+            now += POLL;
+            schedule.due(now, false, false);
+        }
+        schedule.due(now + POLL, true, false);
+        schedule.finished(now + POLL * 2, false);
+        assert!(!schedule.due(now + POLL * 2 + BULK_INTERVAL - POLL, true, false));
+        assert!(schedule.due(now + POLL * 2 + BULK_INTERVAL, true, false));
     }
 }
