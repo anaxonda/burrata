@@ -618,7 +618,13 @@ async fn a_factory_reset_removes_the_players_own_sign_ins() {
     assert!(running.shutdown().await);
 
     let next = burrata_daemon::start(config()).await.unwrap();
-    assert_eq!(keyring.get(ENTRY).unwrap(), None);
+    // Says why, should an entry stay: a reset that was refused leaves its reason here.
+    let marker = std::fs::read_to_string(data.join(".burrata-factory-reset.json"));
+    assert_eq!(
+        keyring.get(ENTRY).unwrap(),
+        None,
+        "reset marker: {marker:?}"
+    );
     assert!(!data.join("provider-session.json").exists());
     assert!(next.shutdown().await);
 }
