@@ -138,7 +138,7 @@
     meta?: (track: Track, index: number) => string | null | undefined;
     /** The end of the row text (a duration) that stays whole when a narrow row shortens `meta`. */
     metaTail?: (track: Track, index: number) => string | null | undefined;
-    timestamp?: (track: Track, index: number) => { label: string; full?: string } | null | undefined;
+    timestamp?: (track: Track, index: number) => { label: string; full?: string; /** For the second line of a narrow list. */ short?: string } | null | undefined;
     playingTrack?: Track | null;
     bufferingTrack?: Track | null;
     /** Parent-supplied current-row predicate for lists whose ids differ from the playing track's (e.g. another edition). */
@@ -877,7 +877,7 @@
           {#if albumName}<span class="album">{" · "}{#if onAlbum && !phoneRows}<button class="album-link" aria-label={`Open album ${albumName}`} aria-busy={albumLookupPending?.(track.id) ?? false} onclick={(event) => { if (albumLookupPending?.(track.id)) return; event.currentTarget.focus({ preventScroll: true }); onAlbum?.(track); }}>{#if albumLookupPending?.(track.id)}Finding album…{:else}<bdi>{albumName}</bdi>{/if}</button>{:else}<bdi>{albumName}</bdi>{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.album}<NoteMark kind="album" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}</span>{/if}
             {#if availabilityLabel}<span class="local-asset-status" class:streamable={availabilityLabel === "File missing · streams"} class:local-asset-missing={availabilityLabel === "File missing"}>{availabilityLabel}</span>{/if}
             {#if rowHead}<span class="row-meta">{" · "}{rowHead}</span>{/if}{#if rowTail}<span class="row-meta-tail" class:in-column={tailInColumn}>{" · "}{rowTail}</span>{/if}
-            {#if presentation === "playlist" && timestamp?.(track, index)}<span class="row-meta-time">{" · "}{timestamp(track, index)?.label}</span>{/if}
+            {#if presentation === "playlist" && timestamp?.(track, index)}<span class="row-meta-time">{" · "}{timestamp(track, index)?.short ?? timestamp(track, index)?.label}</span>{/if}
             {#if !queueOnly}<SetTracks {track} />{/if}
           </div>
         {:else}
@@ -892,7 +892,7 @@
           {#if albumName}<span class="album">{artistName || classical?.credits.length ? " · " : ""}{#if onAlbum && !phoneRows}<button class="album-link" aria-label={`Open album ${albumName}`} aria-busy={albumLookupPending?.(track.id) ?? false} onclick={(event) => { if (albumLookupPending?.(track.id)) return; event.currentTarget.focus({ preventScroll: true }); onAlbum?.(track); }}>{#if albumLookupPending?.(track.id)}Finding album…{:else}<bdi>{albumName}</bdi>{/if}</button>{:else}<bdi>{albumName}</bdi>{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.album}<NoteMark kind="album" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}</span>{/if}
           {#if availabilityLabel}<span class="local-asset-status" class:streamable={availabilityLabel === "File missing · streams"} class:local-asset-missing={availabilityLabel === "File missing"}>{availabilityLabel}</span>{/if}
           {#if rowHead}<span class="row-meta">{artistName || albumName ? " · " : ""}{rowHead}</span>{/if}{#if rowTail}<span class="row-meta-tail" class:in-column={tailInColumn}>{rowHead || artistName || albumName ? " · " : ""}{rowTail}</span>{/if}
-          {#if presentation === "playlist" && timestamp?.(track, index)}<span class="row-meta-time">{" · "}{timestamp(track, index)?.label}</span>{/if}
+          {#if presentation === "playlist" && timestamp?.(track, index)}<span class="row-meta-time">{" · "}{timestamp(track, index)?.short ?? timestamp(track, index)?.label}</span>{/if}
           {#if upcomingYoutube}<span>{artistName || albumName || rowMeta ? " · " : ""}Upcoming on YouTube</span>{/if}
           {#if phoneLayout && showPlayCounts}{@const phonePlays = trackPlayCount(track)}{#if phonePlays !== null}<span class="plays-inline" title={`${phonePlays.toLocaleString("en-US")} plays`}>{artistName || albumName || rowMeta ? " · " : ""}{formatPlayCount(phonePlays)}</span>{/if}{/if}
           {#if !queueOnly}<SetTracks {track} />{/if}
