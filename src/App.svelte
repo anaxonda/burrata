@@ -8409,8 +8409,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const updated = await call<Collection[]>("list_collections");
     if (isCurrent()) collections = updated;
   }
-  /** A guest's Liked Songs is not a playlist on the host: play it from the browser's list. */
-  async function playGuestLikes(shuffle: boolean) {
+  /** Liked Songs without a playlist behind it (a guest, or none chosen): play the liked tracks themselves. */
+  async function playLikes(shuffle: boolean) {
     const revision = guestPermissionRevision;
     const options = hasReleaseRange ? localPageOptions() : null;
     const list = await call<Track[]>("list_tracks", options ?? { view: "favorites" });
@@ -16295,9 +16295,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             onPlay={() => void playCurrentPlaylist("play")} onShuffle={playlistOneRow ? undefined : () => void playCurrentPlaylist("shuffle")}>
             <button type="button" class="collection-more more-trigger" aria-label={`More playlist actions for ${pageHeading}`} aria-haspopup="dialog" aria-expanded={Boolean(playlistActions)} onclick={openCurrentPlaylistMenu}><MenuIcon name="more" /></button>
           </CollectionActions>
-        {:else if !hostTools && view === "favorites"}
+        {:else if view === "favorites"}
+          <!-- Only reached without a Liked Songs playlist: a guest, or no playlist chosen. -->
           <CollectionActions name={pageHeading} disabled={!favoriteTrackIds.length || (hasReleaseRange && localPageTotal === 0)} playTitle={hasReleaseRange ? "Play matching Liked Songs" : "Play Liked Songs"}
-            onPlay={() => void playGuestLikes(false)} onShuffle={() => void playGuestLikes(true)} />
+            onPlay={() => void playLikes(false)} onShuffle={() => void playLikes(true)} />
         {:else if playlistOneRow}
           <div class="collection-actions"><button type="button" class="collection-more more-trigger" aria-label={`More playlist actions for ${pageHeading}`} aria-haspopup="dialog" onclick={openCurrentPlaylistMenu}><MenuIcon name="more" /></button></div>
         {/if}
