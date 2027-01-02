@@ -25,6 +25,7 @@
   import { ProviderReadCancellation } from "./lib/provider-read-cancellation";
   import { filterTracks, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
   import type { Track } from "./lib/types";
+  import { queueRest, type QueueFollow } from "./lib/queue-rest";
   import { normalizeSpotifyUserProfileUrl } from "./lib/spotify-profile-url";
   import { parseSpotifyLink } from "./lib/spotify-link";
   import { providerAccountScope, providerNavigationSnapshots } from "./lib/provider-navigation-snapshots";
@@ -45,7 +46,7 @@
 
   let {
     provider, playlistUrl, call, mobileListActions, mobileBack, showBack = true, onBack = () => {}, onImported = () => {}, onBrowseOwner,
-    onPlay, onQueue, onNext, onDownload, onFavorite, onPlaylist, onAddSelectedToPlaylist, onArtist, onAlbum, onInfo, onContext,
+    onPlay, followQueue, onContinueQueue, onQueue, onNext, onDownload, onFavorite, onPlaylist, onAddSelectedToPlaylist, onArtist, onAlbum, onInfo, onContext,
     onQueueTracks, onTitle, playingTrack, bufferingTrack, playingTrackId = "", bufferingTrackId = "", paused = false, knownTitle,
   }: {
     provider: Provider; playlistUrl: string;
@@ -56,6 +57,7 @@
     onBack?: () => void; onImported?: () => void;
     onBrowseOwner?: (provider: Provider, ownerUrl: string) => void;
     onPlay?: (track: Track, tracks: Track[], index: number) => void | Promise<void>;
+    followQueue?: () => QueueFollow; onContinueQueue?: (tracks: Track[]) => unknown;
     onQueue?: (track: Track) => void | Promise<void>; onNext?: (track: Track) => void | Promise<void>;
     onDownload?: (track: Track) => void | Promise<void>; onFavorite?: (track: Track) => void | Promise<void>;
     onPlaylist?: (track: Track) => void | Promise<void>; onAddSelectedToPlaylist?: (tracks: Track[]) => void | Promise<void>; onArtist?: (track: Track) => void | Promise<void>; onAlbum?: (track: Track) => void | Promise<void>;
@@ -136,6 +138,8 @@
   const actionScope = $derived(hasActiveTrackFilter
     ? (hasMoreRemoteTracks ? "matching loaded tracks" : "matching tracks")
     : (hasMoreRemoteTracks ? "loaded tracks" : "all tracks"));
+  // Play and Shuffle reach the pages still to load; queueing takes what is loaded.
+  const playScope = $derived(cursor && followQueue && onContinueQueue ? (hasActiveTrackFilter ? "matching tracks" : "all tracks") : actionScope);
   const loadedScopeLabel = $derived(listCountLabel(tracks.length, "track", page?.total != null && page.total > tracks.length ? page.total : undefined));
   const summaryLine = $derived(tracks.length || page?.complete === true ? `${loadedScopeLabel}${page?.visibility ? ` · ${page.visibility}` : ""}${page?.complete === false ? " · Snapshot incomplete" : page && page.complete !== true ? " · Completeness unknown" : ""}` : "");
   // A small phone: the header is one row; Shuffle, Save to Library, the creator and the track count are in its menu.
@@ -352,11 +356,26 @@
   }
   function shuffleAll() {
     if (!visibleTracks.length) return;
-    const order = [...visibleTracks];
-    for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j]!, order[i]!]; }
-    void onPlay?.(order[0]!, order, 0);
+    const order = shuffled(visibleTracks);
+    void playRows(order[0]!, order, 0, shuffled);
   }
-  function playAll() { if (visibleTracks.length) void onPlay?.(visibleTracks[0]!, visibleTracks, 0); }
+  function shuffled(rows: Track[]) {
+    const order = [...rows];
+    for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j]!, order[i]!]; }
+    return order;
+  }
+  function playAll() { if (visibleTracks.length) void playRows(visibleTracks[0]!, visibleTracks, 0); }
+  /** Playing a row plays the whole list: pages not loaded yet join the end of the queue. */
+  async function playRows(track: Track, list: Track[], index: number, reorder?: (page: Track[]) => Track[]) {
+    const from = cursor, loaded = tracks, source = { provider, playlistId: playlistUrl };
+    const view = { availability: downloadAvailability, query: filter, ...durationRange(minDuration, maxDuration), ...releaseArguments({ releaseFrom, releaseTo }) };
+    const field = sort, direction = sortDirection;
+    await onPlay?.(track, list, index);
+    if (!from || !followQueue || !onContinueQueue) return;
+    await queueRest({ queued: list, loaded, cursor: from, follow: followQueue(), append: onContinueQueue,
+      nextPage: next => call<Page>("browse_remote_playlist", { ...source, cursor: next }),
+      arrange: reorder ?? (page => sortTracks(filterTracks(page, view), field, direction)) });
+  }
   function trackMeta(track: Track, index: number) {
     const provenance = track.provenance && typeof track.provenance === "object" ? track.provenance as Record<string, unknown> : {};
     const availability = typeof provenance.availability === "string" ? provenance.availability : track.localAvailability;
@@ -393,7 +412,7 @@
         {#if !oneRow && summaryLine}<p class="playlist-summary">{summaryLine}</p>{/if}
       </div>
     </div>
-    <CollectionActions class="remote-detail-actions header-actions" name={page?.title || "playlist"} disabled={!canPlayPlaylist || !visibleTracks.length} playTitle={`Play ${actionScope}`} onPlay={playAll} onShuffle={oneRow ? undefined : shuffleAll}
+    <CollectionActions class="remote-detail-actions header-actions" name={page?.title || "playlist"} disabled={!canPlayPlaylist || !visibleTracks.length} playTitle={`Play ${playScope}`} onPlay={playAll} onShuffle={oneRow ? undefined : shuffleAll}
       save={oneRow || webDevice.active?.guest ? undefined : { saved: false, label: "Save to Library", disabled: adding || !page, onToggle: () => void addToLibrary() }}
       onMore={canPlayPlaylist && (tracks.length || oneRow && page) ? button => { button.focus(); queueAnchor = button.getBoundingClientRect(); } : undefined} moreLabel="More playlist actions" />
     {#if playlistBackdrop}<img class="playlist-ambient" src={playlistBackdrop} alt="" aria-hidden="true" />{/if}
@@ -401,7 +420,7 @@
   {#if queueAnchor}
     <ActionMenu label="Playlist actions" title={oneRow ? page?.title || knownTitle || "Remote playlist" : undefined} subtitle={oneRow ? [summaryLine, page?.ownerName ? `By ${page.ownerName}` : ""].filter(Boolean).join(" · ") : undefined} anchorRect={queueAnchor} onClose={() => queueAnchor = null}>
       {#if oneRow}
-        <button disabled={!visibleTracks.length} onclick={() => { queueAnchor = null; shuffleAll(); }}><MenuIcon name="shuffle" /><span>Shuffle {actionScope}</span></button>
+        <button disabled={!visibleTracks.length} onclick={() => { queueAnchor = null; shuffleAll(); }}><MenuIcon name="shuffle" /><span>Shuffle {playScope}</span></button>
         {#if !webDevice.active?.guest}<button disabled={adding || !page} onclick={() => { queueAnchor = null; void addToLibrary(); }}><MenuIcon name="plus" /><span>Save to Library</span></button>{/if}
         {#if ownerUrl()}<button onclick={() => { queueAnchor = null; openOwner(); }}><MenuIcon name="user" /><span>{provider === "spotify" && onBrowseOwner ? `Browse ${page?.ownerName || "creator"} playlists` : `Open ${page?.ownerName || "creator"} profile in browser`}</span></button>{/if}
       {/if}
@@ -423,7 +442,7 @@
   {#if (error || page?.publicPagingUnavailable) && spotifyExternalUrl}<p class="remote-detail-status"><a href={spotifyExternalUrl} target="_blank" rel="noreferrer">Open in Spotify</a></p>{/if}
   {#if notice}<p class="remote-detail-notice" role="status">{notice}</p>{/if}
   {#if adding && importProgress}<div class="remote-detail-progress" role="status"><span>Adding playlist · {progressCount()} of {importProgress.total ?? 1}</span><progress max={importProgress.total || 1} value={progressCount()}></progress><button onclick={() => void cancelImport()} disabled={cancelRequested}>{cancelRequested ? "Canceling…" : "Cancel import"}</button></div>{/if}
-  {#if tracks.length}<TrackList presentation="playlist" scrollContainer={scrollElement} tracks={visibleTracks} selectionContext={`playlist:${provider}:${playlistUrl}`} selectionKeys={visibleOccurrences.map(row => String(row.sourceIndex))} selectionTracks={tracks} selectionTrackKeys={tracks.map((_, index) => String(index))} listLabel={`${page?.title || "Remote playlist"} tracks`} meta={trackMeta} onPlay={canPlayPlaylist ? onPlay : undefined} onQueue={canPlayPlaylist ? onQueue : undefined} onQueueSelected={canPlayPlaylist && onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onNext={canPlayPlaylist ? onNext : undefined} onDownload={canPlayPlaylist ? onDownload : undefined} onFavorite={onFavorite} onPlaylist={onPlaylist} {onAddSelectedToPlaylist} onArtist={onArtist} onAlbum={onAlbum} onInfo={onInfo} onContext={onContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />{:else if !loading && !error && page}<p class="remote-detail-status">{emptyStateMessage}</p>{/if}
+  {#if tracks.length}<TrackList presentation="playlist" scrollContainer={scrollElement} tracks={visibleTracks} selectionContext={`playlist:${provider}:${playlistUrl}`} selectionKeys={visibleOccurrences.map(row => String(row.sourceIndex))} selectionTracks={tracks} selectionTrackKeys={tracks.map((_, index) => String(index))} listLabel={`${page?.title || "Remote playlist"} tracks`} meta={trackMeta} onPlay={canPlayPlaylist && onPlay ? playRows : undefined} onQueue={canPlayPlaylist ? onQueue : undefined} onQueueSelected={canPlayPlaylist && onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onNext={canPlayPlaylist ? onNext : undefined} onDownload={canPlayPlaylist ? onDownload : undefined} onFavorite={onFavorite} onPlaylist={onPlaylist} {onAddSelectedToPlaylist} onArtist={onArtist} onAlbum={onAlbum} onInfo={onInfo} onContext={onContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />{:else if !loading && !error && page}<p class="remote-detail-status">{emptyStateMessage}</p>{/if}
   {#if cursor}<button class="remote-detail-more" use:autoPage={{key:`${cursor}:${tracks.length}`,enabled:!loadingMore&&!loading,onMore:() => browse(false)}} disabled={loadingMore} onclick={() => void browse(false)}>{loadingMore ? "Loading more…" : "Load more tracks"}</button>{/if}
   {#if page?.complete !== true && !page?.publicPagingUnavailable && !cursor}<button class="remote-detail-retry primary" disabled={loading || loadingMore} onclick={retryPlaylistBrowse}>{loading ? "Retrying playlist…" : "Retry loading playlist"}</button>{/if}
 </section>

@@ -265,6 +265,7 @@
   import { canonicalArtist, dropDuplicateArtistRoute, sameArtistPage } from "./lib/canonical-artist";
   import { heroRow } from "./lib/hero-row";
   import { canBrowseArtistCredit as canBrowseArtistCreditForSources, performerNameTrack, trackCreditArtistRef, completeSpotifyTrackCredits, composerArtistNameMatches, exactSpotifyArtistCandidates, isSpotifyTrackId, resolveSpotifyTrackCredits, savedAlbumArtistRef, type SpotifyTrackArtistRef } from "./lib/artist-navigation";
+  import type { QueueFollow } from "./lib/queue-rest";
   import { playbackOperationTrace, type PlaybackOperationTrace, type PlayFromView } from "./lib/native-playback";
 import { isCurrentLiveBpmEstimate, isCurrentLiveKeyEstimate, bpmNumber, tempoPair, pairLabel, type TempoPair } from "./lib/live-bpm";
 import { readLiveMeasurementCache, saveLiveMeasurements, type LiveMeasurementCacheRecord, type LiveMeasurementCacheApi, type LiveMeasurementResource } from "./lib/live-measurement-cache";
@@ -4883,6 +4884,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const withCatalogRadioSongs = createRadioSongResolver(track => call<{ status: string; track?: Track }>("resolve_radio_song", { track }));
   /** Whose turn it is: a Play still looking up its radio song is dropped by any later transport command. */
   let playbackIntent = 0, waitingPlay: AbortController | null = null;
+  /** Counts new queues, so a list still loading knows its queue is gone. */
+  let queueRun = 0;
+  function followQueue(): QueueFollow {
+    const run = queueRun;
+    return ids => run !== queueRun ? "replaced" : paused || !playingTrack || !ids.has(playingTrack.id) ? "wait" : "playing";
+  }
   function claimPlayback() {
     waitingPlay?.abort(); waitingPlay = null;
     // The Play before no longer counts, whether or not its answer ever comes.
@@ -4909,6 +4916,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       || restoresReplacement
       || (command.action === "queue" && command.mode === "replace");
     if (claims || command.action === "seek") cancelPendingArtistPlayback();
+    if (command.action === "play" || command.action === "play_directory_radio" || restoresReplacement || command.action === "queue" && command.mode === "replace") queueRun++;
     const intent = claims ? claimPlayback() : playbackIntent;
     if (command.action === "play" || command.action === "play_directory_radio") {
       // What queue radio prepared belongs to the song before this Play.
@@ -14267,6 +14275,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     playingTrackId: playingTrack?.id ?? "", bufferingTrackId: loadingPlaybackTrack?.id ?? "", paused,
     onTitle: (url: string, title: string) => { remotePlaylistTitle = { url, title }; },
     onPlay: async (track: Track, list: Track[], index: number) => { const playing = startPreview(track, false, false, list, index); rememberFromRemotePlaylist(list); await playing; },
+    followQueue: remoteParty ? undefined : followQueue,
+    onContinueQueue: remoteParty ? undefined : (tracks: Track[]) => { rememberFromRemotePlaylist(tracks); continueSearchQueue(tracks); },
     onQueue: (track: Track) => { rememberFromRemotePlaylist([track]); return queueArtistTracks([track], "append"); }, onNext: (track: Track) => { rememberFromRemotePlaylist([track]); return queueArtistTracks([track], "next"); }, onQueueTracks: (items: Track[], mode: "append" | "next") => { rememberFromRemotePlaylist(items); return queueArtistTracks(items, mode); },
     onDownload: openDownloadChooser, onFavorite: favorite, onPlaylist: addArtistTrack, onArtist: discoverArtist,
     onAlbum: (track: Track) => void openTrackAlbum(track), onInfo: (track: Track) => void openPlayerPanel("info", track),

@@ -948,3 +948,26 @@ it("opens a public YouTube playlist with no YouTube sign-in, for a guest or the 
   expect(target.textContent).toContain("Listed song");
   expect(target.querySelector(".remote-detail-error")).toBeNull();
 });
+
+describe("playing a playlist that is still loading", () => {
+  const song = (id: string) => ({ id, title: `Song ${id}`, artist: "A", provider: "youtube", providerId: id, sourceUrl: `https://www.youtube.com/watch?v=${id}`, favorite: false, provenance: { remoteEntryId: id } });
+  const page = (ids: string[], nextCursor: string | null) => ({ provider: "youtube", playlistId: "long", title: "Long", tracks: ids.map(song), nextCursor, total: 4, complete: !nextCursor });
+
+  it("plays the whole list: the loaded rows at once, later pages at the end", async () => {
+    const order: string[] = [];
+    const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      if (command !== "browse_remote_playlist") return null;
+      order.push(args?.cursor ? "page" : "first");
+      return args?.cursor ? page(["c", "d"], null) : page(["a", "b"], "next");
+    });
+    const onPlay = vi.fn(async () => { order.push("play"); });
+    const onContinueQueue = vi.fn();
+    const target = render(call, { provider: "youtube", playlistUrl: "long", onPlay, onContinueQueue, followQueue: () => () => "playing" });
+    await settle(); await settle();
+    [...target.querySelectorAll<HTMLButtonElement>("button")].find(button => button.getAttribute("aria-label") === "Play Song b")!.click();
+    await settle(); await settle();
+    expect(onPlay).toHaveBeenCalledWith(expect.objectContaining({ id: "b" }), [expect.objectContaining({ id: "a" }), expect.objectContaining({ id: "b" })], 1);
+    expect(onContinueQueue.mock.calls.map(([rows]) => rows.map((row: { id: string }) => row.id))).toEqual([["c", "d"]]);
+    expect(order.indexOf("play")).toBeLessThan(order.lastIndexOf("page"));
+  });
+});
