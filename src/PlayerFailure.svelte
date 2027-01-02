@@ -23,7 +23,7 @@
 </script>
 
 {#if failure}
-  <Dialog title="The background player is not running" size="sm" closeDisabled onClose={() => {}}>
+  <Dialog title="Burrata can’t play" size="sm" closeDisabled onClose={() => {}}>
     <p>{failure}</p>
     {#snippet footer()}
       <button type="button" onclick={() => choose("quit")}>Quit</button>
