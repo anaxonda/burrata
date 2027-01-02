@@ -72,6 +72,32 @@ fn exact_concert_and_recordings_keep_distinct_ids_and_public_urls() {
 }
 
 #[test]
+fn the_best_rated_tape_comes_first_then_the_most_complete_one() {
+    let artist = artist_fixture(GRATEFUL_DEAD, "grateful-dead", "");
+    let rows = || serde_json::from_str::<wire::ShowDetails>(MULTI).unwrap();
+    let mut row = rows();
+    let tapes = row.sources.as_mut().unwrap();
+    tapes[0].avg_rating_weighted = Some(6.0);
+    tapes[1].avg_rating_weighted = Some(7.5);
+    let (worse, better) = (tapes[0].id.clone(), tapes[1].id.clone());
+    let details = show_details(row, &artist).unwrap();
+    assert_eq!(details.sources[0].id, better);
+    assert_eq!(details.sources[1].id, worse);
+
+    // Rated alike: the tape with more songs to play.
+    let mut row = rows();
+    let tapes = row.sources.as_mut().unwrap();
+    for set in tapes[0].sets.as_mut().unwrap() {
+        set.tracks.as_mut().unwrap().clear();
+    }
+    let fuller = tapes[1].id.clone();
+    let details = show_details(row, &artist).unwrap();
+    assert_eq!(details.sources[0].id, fuller);
+    let json = serde_json::to_string(&details).unwrap().to_lowercase();
+    assert!(!json.contains("rating") && !json.contains("soundboard"));
+}
+
+#[test]
 fn partial_song_hits_count_shows_instead_of_tapes() {
     let artist = artist_fixture(GRATEFUL_DEAD, "grateful-dead", "");
     let details = Arc::new(show_details(serde_json::from_str(MULTI).unwrap(), &artist).unwrap());

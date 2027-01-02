@@ -1013,7 +1013,7 @@ fn show(row: wire::Show, artist: &Artist) -> Option<Show> {
 
 fn show_details(row: wire::ShowDetails, artist: &Artist) -> Option<ShowDetails> {
     let show = show(row.show, artist)?;
-    let mut sources = Vec::new();
+    let mut sources: Vec<(f64, usize, Source)> = Vec::new();
     let raw_sources = row.sources.unwrap_or_default();
     let mut truncated = raw_sources.len() > MAX_SOURCES;
     let mut seen_sources = HashSet::new();
@@ -1071,14 +1071,26 @@ fn show_details(row: wire::ShowDetails, artist: &Artist) -> Option<ShowDetails> 
                 });
             }
         }
-        sources.push(Source {
-            flac_24_bit: source.flac_type.as_deref() == Some("Flac24Bit"),
-            id: source.id,
-            name,
-            url,
-            tracks,
-        });
+        let rating = source
+            .avg_rating_weighted
+            .filter(|rating| rating.is_finite())
+            .unwrap_or(0.0);
+        let playable = tracks.iter().filter(|track| track.playable).count();
+        sources.push((
+            rating,
+            playable,
+            Source {
+                flac_24_bit: source.flac_type.as_deref() == Some("Flac24Bit"),
+                id: source.id,
+                name,
+                url,
+                tracks,
+            },
+        ));
     }
+    // The best tape first, the one the page opens with: best rated, then the most complete.
+    sources.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
+    let sources = sources.into_iter().map(|(_, _, source)| source).collect();
     Some(ShowDetails {
         show,
         sources,

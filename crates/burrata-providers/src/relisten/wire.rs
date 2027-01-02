@@ -83,6 +83,8 @@ pub(super) struct Source {
     pub recording_type: Option<String>,
     pub taper: Option<String>,
     pub flac_type: Option<String>,
+    /// Listeners' average, weighted so that a few reviews count less. Only orders tapes.
+    pub avg_rating_weighted: Option<f64>,
     pub sets: Option<Vec<Set>>,
 }
 
