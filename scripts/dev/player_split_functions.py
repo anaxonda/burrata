@@ -49,9 +49,7 @@ submit_backup_checkpoint sync_playlists translate_current_track_lyrics undo_relo
 update_track_bookmark verify_spotify_album_membership
 """.split()
 # Rows the window does not answer yet. Each is named with what will settle it.
-PENDING = {
-    "set_network_share": "network sharing",
-}
+PENDING = {}
 ANY_ROW = re.compile(r"^\| `(\w+)` \| (SAME|ADAPTED|MISSING|UI ONLY|UNUSED)[^|]*\|([^|]*)\|", re.M)
 SAME_ROW = re.compile(r"^\| `(\w+)` \| SAME[^|]*\|([^|]*)\|", re.M)
 TOOL_CALL = re.compile(

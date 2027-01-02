@@ -7,6 +7,10 @@ use tauri::Emitter as _;
 /// The commands answered here.
 pub(super) const ADAPTED: &[&str] = &[
     "add_directory_browser_root",
+    "locate_missing_track_file",
+    "remove_missing_track_file_record",
+    "set_network_share",
+    "set_preferred_track_file",
     "apply_selected_asset_analysis",
     "apply_selected_stream_analysis",
     "automation_identify_complete",
@@ -118,7 +122,7 @@ fn plan(
             ("resolve_portable_playback_candidate", Field("candidate"))
         }
         "find_candidates" => {
-            a.remove("requestGeneration");
+            a.retain(|_, value| !value.is_null());
             ("search_audio_sources", Field("items"))
         }
         "find_download_candidates" => ("find_download_candidates", Candidates),
@@ -217,6 +221,7 @@ fn plan(
             Announced("youtube-support-state"),
         ),
         "youtube_support_update" => ("update_youtube_support", Announced("youtube-support-state")),
+        "set_network_share" => ("set_network_share", Whole),
         // The page wraps these in `arguments`.
         "party_start" | "party_end" | "get_party" | "set_party_settings" | "party_block_guest" => {
             a = match a.remove("arguments") {
@@ -318,6 +323,26 @@ pub(super) async fn run(
                 .map_err(|_| "closed_window_report needs the page's report".to_owned())?;
             super::lifecycle::page_report(app, player, report).await;
             return Ok(Value::Null);
+        }
+        // The app tells the page about the row it changed.
+        "set_preferred_track_file"
+        | "locate_missing_track_file"
+        | "remove_missing_track_file_record" => {
+            let track = a.get("trackId").cloned().unwrap_or_default();
+            let result = player.call(command, Value::Object(a)).await?;
+            let chosen = command == "set_preferred_track_file";
+            let updated = if chosen {
+                Some(result.clone())
+            } else {
+                // `get_tracks` gives the window the whole row; `get_track` is the agents' view.
+                let rows = player.call("get_tracks", json!({"ids": [track]})).await;
+                rows.ok()
+                    .and_then(|mut rows| rows.get_mut(0).map(Value::take))
+            };
+            if let Some(updated) = updated {
+                let _ = app.emit("library-updated", updated);
+            }
+            return Ok(if chosen { result } else { Value::Null });
         }
         "list_track_bookmarks" => return player.every_page("list_track_bookmarks", a).await,
         "get_autotag_jobs" => return player.every_page("get_autotag_status", a).await,

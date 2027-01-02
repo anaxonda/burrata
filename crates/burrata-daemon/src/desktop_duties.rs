@@ -31,6 +31,9 @@ pub(crate) fn start(ctx: &ServiceCtx, data_dir: PathBuf) -> Vec<JoinHandle<()>> 
             Arc::new(move || library_changed(&told)),
         );
     }
+    let told = ctx.clone();
+    ctx.remote_playlists
+        .set_change_notifier(Arc::new(move || library_changed(&told)));
     // Lists are rebuilt in the background, and until then the previous ones are served.
     storage::library::SERVE_PREVIOUS_ENTITIES.store(true, Ordering::Relaxed);
     vec![

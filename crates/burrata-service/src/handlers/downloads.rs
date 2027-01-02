@@ -216,6 +216,23 @@ pub(super) fn call<'a>(
                         }
                         return Ok(json!({"items":items}));
                     }
+                    // The app's warm-up search: a newer generation supersedes this one.
+                    if let Some(generation) = a["requestGeneration"]
+                        .as_u64()
+                        .filter(|_| ctx.caller.shows_host_paths())
+                    {
+                        let items = ctx
+                            .acquisition
+                            .find_preview_candidates(
+                                &track,
+                                &providers,
+                                &ctx.store.settings().map_err(CommandError::failed)?,
+                                generation,
+                            )
+                            .await
+                            .map_err(CommandError::failed)?;
+                        return Ok(json!({"items":items}));
+                    }
                     // The manager searches Soulseek through the configured slskd connection; the free
                     // function knows only the web providers.
                     let candidates = ctx

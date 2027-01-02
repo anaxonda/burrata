@@ -689,21 +689,7 @@ Companion commands in the player: `preview_browser_snapshot` and
 `CompanionLibrary` (the store itself in single-program mode; the window supplies
 its own).
 
-| Functions lost in split mode | State |
-| --- | --- |
-| Monochrome and the browser companion need an open window | Agreed |
-| Remote playlist operations through the extension | Player asks the window (`companion.providerOperation`, claude-69-split-c-remote); the window must answer it |
-| Library and download server linking, linked downloads | Moved to service code (claude-69-split-c-remote) |
-
-Left for whoever wires the window:
-
-- On `window-app-request` of kind `companion.providerOperation`, call
-  `provider_operation(provider, operation, args)` on the app's
-  `ManagedProviderSession` and answer with `window_reply`.
-- Give the browser bridge a `CompanionLibrary` that calls the four tools.
-- Hand a finished sign-in to `import_provider_session` and keep nothing: the
-  player alone writes the keyring.
-- Without a window the companion's native host answers "Open Burrata".
+The functions lost in split mode are listed once, at the end of this file.
 
 ## The window so far (claude-69-thin-window)
 
@@ -719,7 +705,6 @@ answers:
 | Dialogs, dropped files, file manager, mpv, browser host, remote switch | native.rs |
 | Sign-in windows, browser extension, YouTube handoff | companion.rs, sign_in.rs |
 | The app's own commands that need no library | mod.rs `SHARED` |
-| Not yet: `set_network_share` | script `PENDING` |
 
 Pictures: the page gets the same cache file paths as from the app and reads them through the
 app's asset protocol, which the window opens for the library's `artwork` folder alone. No address
@@ -730,15 +715,19 @@ with `window_companion` whether an extension is connected.
 
 ### Functions lost or different in split mode
 
+Checked against the code on 2027-01-02. The tables and sections above that say MISSING or "No"
+describe the code before the player was built; this list is what holds now.
+
 | Difference | State |
 | --- | --- |
-| Monochrome lossless is not played yet: the player has to ask an open window for the audio, and take the next source silently without one or after a short wait | **To do** after step 4, before the default switches |
-| Sign-in operations that only the app's webview session could do are not asked of the window; it asks the extension | Open: the player's own clients have not been compared operation by operation |
-| Monochrome check and browser extension need an open window | Agreed |
-| `search_artists` ignores `pageSize`; a candidate search cannot be cancelled by generation | Small |
-| Webview playback capture and identification reports are accepted and unused | Native playback only |
-| Closing the window ends the player when idle rules allow; tray, media keys, artwork, network sharing | Steps 2, 4, 5 |
-| Media keys: Linux in the player (with or without a window; Quit there ends both, Raise opens the window). Windows and macOS: in the window, so not there once "keep playing" has closed the window process | To do for keep playing; no tray exists |
+| Monochrome (lossless playback and its check) needs an open window; without one the next source is taken silently | Agreed |
+| The browser extension needs an open window; without one its host answers "Open Burrata" | Agreed |
+| Windows and macOS media keys are gone once "keep playing" has closed the window process (Linux keeps them: they are in the player) | **Open**: a hidden window or a macOS run loop in the player is not built |
+| Remote playlist operations that only the app's own sign-in session could do: the player uses its own clients and asks the extension through the window | **Unverified**: not compared operation by operation |
+| AppImage in extract-and-run mode may remove the shared extraction under a player that stays | **Unverified** |
+
+Not verified by running anything: comparison cases against the single-program app, and measurements.
+There is no tray in Burrata, so none is missing.
 
 ## Before shipped programs drop their symbols
 
