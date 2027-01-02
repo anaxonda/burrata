@@ -825,7 +825,7 @@ async fn undoing_an_addition_never_plays_or_hands_over_the_station() {
                 result.unwrap();
                 assert_eq!(
                     state.entries,
-                    [&before[0], &before[2], &before[3]],
+                    [before[0].clone(), before[2].clone(), before[3].clone()],
                     "{owner}"
                 );
                 assert_eq!(state.index, 1);
