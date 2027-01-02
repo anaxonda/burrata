@@ -3,6 +3,8 @@
   import EmptyState from "./EmptyState.svelte";
   import PageError from "./PageError.svelte";
   import MenuIcon from "./MenuIcon.svelte";
+import { isPhone } from "./lib/phone.svelte";
+const phone = $derived(isPhone());
 import ListStatusLine from "./ListStatusLine.svelte";
   import { loadState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
   import { compareTrackText } from "./lib/track-sort";
@@ -135,7 +137,7 @@ import ListStatusLine from "./ListStatusLine.svelte";
   <div class="controls">
     <ListHeader dock bind:value={() => query, onQuery} ariaLabel="Filter bookmarks" listName="bookmarks" spec={filterSpec} bind:filter={filterState} sourceControls={onEntitySource ? entitySourcePicker : undefined} resultCount={items.length || !(loading || error) ? visible.length : undefined} noun="bookmark" trailing={mobileListActions}
       activeCount={Number(Boolean(onEntitySource && entitySource))} />
-    {#if items.length || !(loading || error)}<small>{visible.length === items.length ? `${items.length} of ${total}` : `${visible.length} shown · ${items.length} of ${total} loaded`} bookmarks</small>{/if}
+    {#if (items.length || !(loading || error)) && (!phone || query || items.length !== total)}<small>{visible.length === items.length ? `${items.length} of ${total}` : `${visible.length} shown · ${items.length} of ${total} loaded`} bookmarks</small>{/if}
   </div>
   <ListStatusLine spec={filterSpec} bind:filter={filterState} shown={visible.length} total={items.length} noun="bookmark" />
   {#if error}<PageError message={error} onRetry={() => void load(query)} />{/if}

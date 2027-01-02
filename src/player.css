@@ -250,6 +250,10 @@ footer.player .stream-analysis-spinner {
   animation: stream-analysis-spin 1s linear infinite;
 }
 
+html.stepped-motion footer.player .stream-analysis-spinner {
+  animation-play-state: paused;
+  animation-delay: calc(0ms - var(--motion-at, 0s));
+}
 @keyframes stream-analysis-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
   footer.player .stream-analysis-spinner { animation: none; }

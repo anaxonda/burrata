@@ -3327,6 +3327,13 @@ impl DeviceSyncService {
             .collect()
     }
 
+    /// Whether an exchange that this device started runs right now.
+    pub fn exchanging(&self) -> bool {
+        self.progress
+            .lock()
+            .is_ok_and(|all| all.values().any(|p| p.active))
+    }
+
     fn is_syncing(&self, peer_id: &str) -> bool {
         self.progress
             .lock()

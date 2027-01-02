@@ -14,6 +14,7 @@
   import HeartIcon from "./HeartIcon.svelte";
   import { dismissDetails } from "./lib/dismiss";
   import { onMount, type Snippet } from "svelte";
+  import { keepAwake } from "./lib/window-idle.svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
   import BeatViews from "./BeatViews.svelte";
   import type { BeatStrength } from "./lib/np-appearance";
@@ -162,6 +163,8 @@
     return () => { current = false; };
   });
   /** The page behind the view (Safari paints it under its own bars) takes the colour the view ends in; closing gives the theme's back. */
+  // Watched from across the room: the window does not rest while this is on screen.
+  $effect(() => keepAwake());
   $effect(() => { if (!embedded) setNowPlayingPage({ ambient: ambientBackground, floor: softCover?.floor ?? null, luma: backdropLuma }); });
   $effect(() => { if (!embedded) return () => setNowPlayingPage(null); });
   /** The backdrop lives beside the app shell content, not inside the (sometimes half-width) view, so it spans the whole screen. */

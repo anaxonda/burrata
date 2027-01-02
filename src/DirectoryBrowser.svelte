@@ -71,7 +71,8 @@
   let query = $state("");
   let rootNameQuery = $state("");
   let subfolderNameQuery = $state("");
-  let visibleSubfolders = $derived((page?.directories ?? []).filter(dir => matchesListFilter(subfolderNameQuery, dir.name)));
+  // A phone has one filter field: where the folder has files, it narrows the subfolders by name too.
+  let visibleSubfolders = $derived((page?.directories ?? []).filter(dir => matchesListFilter(phone && !folderHasNoFiles ? query : subfolderNameQuery, dir.name)));
   const visibleRoots = $derived(roots.map((root, index) => ({
     root,
     label: roots.some(other => other.id !== root.id && other.name === root.name)
@@ -600,7 +601,7 @@
 {/snippet}
 {#snippet phoneBody()}
   <div class="phone-folder-scroll">
-    {#if page?.directories.length}{@render subfolderSearch()}{/if}
+    {#if page?.directories.length && folderHasNoFiles}{@render subfolderSearch()}{/if}
     {#each visibleSubfolders as dir (dir.relativePath)}
       <ListRow class="phone-folder-row" art={folderArt} title={dir.name} meta="›" onclick={() => void selectLocation({ rootId: selectedRootId, relativePath: dir.relativePath }, true)} />
     {/each}
@@ -653,7 +654,8 @@
 
   {#if phone && rootsLevel}{@render rootList()}
   {:else if selectedRoot}
-    {#if page && !loadingPage && folderTracks.length && onPlayAll}<CollectionActions class="directory-collection-actions" name={page.breadcrumbs?.[page.breadcrumbs.length - 1]?.name ?? selectedRoot.name} playTitle="Play all files in this folder" onPlay={() => onPlayAll?.(folderTracks, false, folderPlayView())} onShuffle={() => onPlayAll?.(folderTracks, true, folderPlayView())} />{/if}
+    <!-- A phone has Play all and Shuffle in the folder's ••• menu. -->
+    {#if !phone && page && !loadingPage && folderTracks.length && onPlayAll}<CollectionActions class="directory-collection-actions" name={page.breadcrumbs?.[page.breadcrumbs.length - 1]?.name ?? selectedRoot.name} playTitle="Play all files in this folder" onPlay={() => onPlayAll?.(folderTracks, false, folderPlayView())} onShuffle={() => onPlayAll?.(folderTracks, true, folderPlayView())} />{/if}
     <!-- The file and subfolder panes scroll separately below this row. Docking it on either scroll shifts both panes. -->
     {#if !folderHasNoFiles}<ListHeader bind:value={query} ariaLabel="Filter directory tracks" listName="this folder" resultCount={displayedFiles.length} totalCount={page ? Math.max(page.total, displayedFiles.length) : undefined} noun="track" oninput={filterChanged} spec={filterSpec} bind:filter={() => filterView, setFilterView} />{/if}
     <ListStatusLine spec={filterSpec} filter={filterView} shown={0} onReset={setFilterView} hideCount />
@@ -709,6 +711,8 @@
   .directory-browser.phone .directory-view-tools { padding:6px 8px; }
   .directory-list-scroll { display:flex; flex-direction:column; min-width:0; overscroll-behavior:contain; }
   .directory-list-scroll :global(.track-list-viewport) { flex:1 1 0; min-height:0; max-height:none; overflow:visible; }
+  /* A phone scrolls the whole folder, so the list keeps its own height and "Load more" stays below it. */
+  .phone-folder-scroll .directory-list-scroll :global(.track-list-viewport) { flex:none; }
   .directory-list-scroll.virtualized :global(.track-list-viewport.virtualized) { overflow:auto; }
   .directory-toolbar { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
   .directory-toolbar select { max-width:100%; min-height:44px; }

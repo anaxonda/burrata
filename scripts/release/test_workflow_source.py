@@ -24,6 +24,12 @@ def validation_script():
     return textwrap.dedent(block[1])
 
 
+def jobs(workflow):
+    """Each job's own text, by name."""
+    parts = re.split(r'^  ([\w-]+):\n', workflow.split('\njobs:\n', 1)[1], flags=re.MULTILINE)
+    return dict(zip(parts[1::2], parts[2::2]))
+
+
 class WorkflowSourceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -37,6 +43,8 @@ class WorkflowSourceTests(unittest.TestCase):
         (cls.seed / 'package.json').write_text(json.dumps({'version': '1.2.3'}))
         (cls.seed / 'src-tauri/tauri.conf.json').write_text(json.dumps({'version': '1.2.3'}))
         (cls.seed / 'src-tauri/Cargo.toml').write_text('[package]\nversion = "1.2.3"\n')
+        (cls.seed / 'android-shell').mkdir()
+        (cls.seed / 'android-shell/tauri.conf.json').write_text(json.dumps({'version': '1.2.3'}))
         cls.git(cls.seed, 'add', '.')
         cls.git(cls.seed, 'commit', '-m', 'Offline main fixture')
         cls.main_commit = cls.git(cls.seed, 'rev-parse', 'HEAD').strip()
@@ -146,6 +154,16 @@ class WorkflowSourceTests(unittest.TestCase):
         self.assert_rejected(source=self.source_commit, head=self.source_commit, event='push')
         self.assert_rejected(event='push')
 
+    def test_android_version_must_match_too(self):
+        with tempfile.TemporaryDirectory(prefix='burrata-workflow-case-') as directory:
+            repo = Path(directory) / 'repo'
+            shutil.copytree(self.seed, repo)
+            (repo / 'android-shell/tauri.conf.json').write_text(json.dumps({'version': '1.2.4'}))
+            result = subprocess.run(['bash', '-c', self.script], cwd=repo, capture_output=True, text=True, timeout=10,
+                                    env=dict(self.env, REQUESTED_TAG='', REQUESTED_SOURCE_REF='', WORKFLOW_EVENT='workflow_dispatch',
+                                             EXTENSIONS_ONLY='false', LINUX_ONLY='false', GITHUB_OUTPUT=os.devnull))
+            self.assertNotEqual(result.returncode, 0)
+
     def test_extensions_only_source_qualification_still_cannot_publish(self):
         result, output = self.validate(head=self.source_commit, source='qualification/source', extensions=True)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -192,10 +210,30 @@ class WorkflowSourceTests(unittest.TestCase):
     def test_checkout_selects_source_and_downstream_jobs_use_validated_commit(self):
         workflow = WORKFLOW.read_text()
         self.assertIn("(inputs.tag || inputs.source_ref || 'main')", workflow)
-        self.assertEqual(workflow.count('ref: ${{ needs.prepare.outputs.commit }}'), 3)
-        self.assertIn("if: needs.prepare.outputs.publish_draft == 'true'", workflow)
+        # Every job after prepare builds the commit that prepare checked, whatever it is called.
+        checkouts = [step for name, job in jobs(workflow).items() if name != 'prepare'
+                     for step in job.split('      - ') if step.startswith('uses: actions/checkout@')]
+        self.assertGreaterEqual(len(checkouts), 4)
+        for step in checkouts:
+            self.assertIn('ref: ${{ needs.prepare.outputs.commit }}', step)
+        self.assertIn('source_ref: ${{ needs.prepare.outputs.commit }}', jobs(workflow)['android'])
+        android = (ROOT / '.github/workflows/android.yml').read_text()
+        self.assertEqual(re.findall(r'uses: actions/checkout@\S+\n\s+with:\n\s+ref: (.+)', android),
+                         ['${{ inputs.source_ref || github.sha }}'])
         self.assertIn('matrix: ${{ fromJSON(needs.prepare.outputs.build_matrix) }}', workflow)
         self.assertIn("needs.prepare.outputs.linux_only != 'true' &&", workflow)
+
+    def test_only_the_draft_job_can_publish_and_only_for_a_release_tag(self):
+        workflow = WORKFLOW.read_text()
+        top = workflow.split('\njobs:\n', 1)[0]
+        self.assertIn('permissions:\n  contents: read\n', top)
+        for name, job in jobs(workflow).items():
+            writes = re.search(r'contents: write|gh release (create|upload|edit)|action-gh-release', job)
+            self.assertEqual(bool(writes), name == 'draft', name)
+        draft = jobs(workflow)['draft']
+        self.assertIn("    if: needs.prepare.outputs.publish_draft == 'true'\n", draft)
+        for command in re.findall(r'gh release create .*', draft):
+            self.assertIn('--draft', command)
 
     def test_manual_deb_upload_covers_full_matrix_and_linux_only(self):
         step = WORKFLOW.read_text().split('name: Upload DEB only for manual Linux qualification\n', 1)[1].split('      - ', 1)[0]
@@ -218,8 +256,8 @@ class WorkflowSourceTests(unittest.TestCase):
 class RpmWorkflowTests(unittest.TestCase):
     def test_gate_is_required_for_draft_and_uses_same_build_artifact(self):
         source=WORKFLOW.read_text();rpm=(ROOT/'.github/workflows/qualify-rpm.yml').read_text()
-        self.assertIn('needs: [prepare, build, extension, rpm-installed]',source)
-        gate=source.split('  rpm-installed:\n',1)[1].split('  extension:',1)[0]
+        self.assertIn('needs: [prepare, build, extension, rpm-installed, android]',jobs(source)['draft'])
+        gate=jobs(source)['rpm-installed']
         self.assertIn('needs: [prepare, build]',gate)
         self.assertIn('uses: ./.github/workflows/qualify-rpm.yml',gate)
         self.assertIn("if: needs.prepare.outputs.extensions_only != 'true'",gate)

@@ -2923,6 +2923,9 @@ async fn serve_as(
     headers: HeaderMap,
     download: bool,
 ) -> Response<Body> {
+    if caller.device.as_ref().is_some_and(|d| d.is_guest()) {
+        crate::guest_activity::note();
+    }
     // Signed links and ordinary sessions must both belong to a live guest.
     if let Some(device) = &caller.device {
         if device.is_party_guest() && !state.service.party.touch(&device.id) {
