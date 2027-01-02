@@ -524,6 +524,10 @@ jobs:
           name: step-a-command-receipts-${{ github.sha }}
           path: ${{ runner.temp }}/step-a-receipts/
           if-no-files-found: warn
+      - name: Check the playback core audit
+        if: ${{ !inputs.test_filter && !inputs.vitest_files && runner.os == 'Linux' }}
+        timeout-minutes: 10
+        run: cargo run --locked --target-dir scripts/playback-core-audit/target --manifest-path scripts/playback-core-audit/Cargo.toml
       - name: Decode native playback fixture without audio hardware
         shell: bash
         if: ${{ !cancelled() && steps.native_suite.outcome == 'success' }}
