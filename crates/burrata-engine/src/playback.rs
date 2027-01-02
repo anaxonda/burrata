@@ -5036,7 +5036,7 @@ impl PlaybackService {
                 "Library manifests cannot be supplied by a legacy playback checkpoint".into(),
             );
         }
-        let (queue, session) = engine_switch_checkpoint(&legacy)?;
+        let (queue, session) = engine_switch_checkpoint(&legacy, &self.inner.store)?;
         let mut restored = State::for_store(&self.inner.store);
         let mut saved = session.clone();
         merge_persisted_queue(&mut saved, &queue)?;
@@ -11976,7 +11976,7 @@ fn merge_persisted_queue(saved: &mut Value, queue: &Value) -> Result<(), String>
 
 /// Validate an engine-switch checkpoint without mutating the running player.
 /// Explicit occurrence IDs are mandatory; legacy ID regeneration is not safe here.
-fn engine_switch_checkpoint(saved: &Value) -> Result<(Value, Value), String> {
+fn engine_switch_checkpoint(saved: &Value, store: &Arc<Store>) -> Result<(Value, Value), String> {
     let tracks = saved["tracks"]
         .as_array()
         .ok_or("Engine-switch queue is missing")?;
@@ -12000,7 +12000,7 @@ fn engine_switch_checkpoint(saved: &Value) -> Result<(Value, Value), String> {
     {
         return Err("Engine-switch checkpoint is invalid".into());
     }
-    let mut restored = State::default();
+    let mut restored = State::for_store(store);
     restore_state(&mut restored, saved)?;
     let queue = restored.queue_checkpoint_value();
     let session = json!({"index":restored.index,"currentEntryId":restored.entries.get(restored.index),"queueRevision":restored.queue_revision,"position":restored.position,"volume":restored.volume,"repeat":restored.repeat,"shuffle":restored.shuffle,"finished":false});
@@ -22886,6 +22886,15 @@ mod upcoming_identity_preparation_tests {
 #[cfg(test)]
 mod engine_switch_checkpoint_tests {
     use super::*;
+    /// A store of its own; it is empty, so nothing in it is a saved station.
+    fn store() -> (
+        tempfile::TempDir,
+        std::sync::Arc<burrata_store::storage::Store>,
+    ) {
+        let data = tempfile::tempdir().unwrap();
+        let store = crate::storage_open::open_store(&data.path().join("library.sqlite")).unwrap();
+        (data, std::sync::Arc::new(store))
+    }
     #[test]
     fn native_migration_skips_the_locked_path_for_an_installed_native_session() {
         let directory = tempfile::tempdir().unwrap();
@@ -22926,7 +22935,7 @@ mod engine_switch_checkpoint_tests {
     #[test]
     fn switch_checkpoint_rejects_missing_identity_and_invalid_position() {
         let saved = json!({"tracks":[],"entryIds":[],"queueRevision":7,"currentEntryId":null,"position":22.0,"volume":0.8,"repeat":"all","shuffle":false});
-        let (queue, session) = engine_switch_checkpoint(&saved).unwrap();
+        let (queue, session) = engine_switch_checkpoint(&saved, &store().1).unwrap();
         assert_eq!(queue["queueRevision"], session["queueRevision"]);
         assert_eq!(session["position"], 22.0);
         assert_eq!(session["finished"], false);
@@ -22940,10 +22949,13 @@ mod engine_switch_checkpoint_tests {
         ] {
             let mut invalid = saved.clone();
             invalid.as_object_mut().unwrap().remove(field);
-            assert!(engine_switch_checkpoint(&invalid).is_err(), "{field}");
+            assert!(
+                engine_switch_checkpoint(&invalid, &store().1).is_err(),
+                "{field}"
+            );
         }
         let mut invalid = saved.clone();
         invalid["position"] = json!(-1);
-        assert!(engine_switch_checkpoint(&invalid).is_err());
+        assert!(engine_switch_checkpoint(&invalid, &store().1).is_err());
     }
 }

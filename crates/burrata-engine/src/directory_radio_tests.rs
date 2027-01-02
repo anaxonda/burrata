@@ -966,3 +966,28 @@ fn without_a_store_an_unmarked_directory_station_is_not_trusted() {
     assert!(state.unsaved(&unmarked()));
     assert!(!state.unsaved(&songs(1)[0]));
 }
+
+/// Browser to native: a song saved near its end settles onto the saved station after it.
+#[tokio::test]
+async fn migration_settles_onto_a_saved_station_without_skipping_it() {
+    let data = tempfile::tempdir().unwrap();
+    let (store, player) = service(data.path());
+    burrata_providers::radio::add_radio_station(public(), &store).unwrap();
+    let mut song = songs(1).remove(0);
+    song.duration_seconds = Some(100.);
+    player
+        .inner
+        .migration_pending
+        .store(true, std::sync::atomic::Ordering::Release);
+    player
+        .migrate_native_playback(json!({
+            "tracks":[song, unmarked(), songs(2).remove(1)],
+            "entryIds":["one","station","three"],"currentEntryId":"one","queueRevision":1,
+            "index":0,"position":99.8,"volume":1.0,"repeat":"off","shuffle":false
+        }))
+        .await
+        .unwrap();
+    let state = player.inner.state.lock().unwrap();
+    assert_eq!((state.index, state.position), (1, 0.));
+    assert!(state.opened.is_empty());
+}
