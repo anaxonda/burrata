@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { modalDialog } from "./lib/modal-dialog";
+  import { sheetDialog } from "./lib/sheet-dialog";
   import { untrack } from "svelte";
   import { enrichmentFieldList, enrichmentLooksLike, enrichmentSourceName, type EnrichmentItem } from "./lib/youtube-enrichment";
   type NativeCall = <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -62,7 +62,7 @@
   const label = (item: EnrichmentItem) => item.track?.title ?? item.trackId;
 </script>
 {#if open}
-  <dialog use:modalDialog={onClose} class="enrichment-review" aria-modal="true" aria-labelledby="enrichment-review-title">
+  <dialog use:sheetDialog={onClose} class="enrichment-review" aria-modal="true" aria-labelledby="enrichment-review-title">
     <header>
       <div><h2 id="enrichment-review-title">Review catalog suggestions</h2>
         <p>Review missing YouTube metadata and possible retags of local files. Accepting a retag merges the recordings. You can undo the merge here.</p></div>

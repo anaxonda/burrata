@@ -1,8 +1,8 @@
 <script lang="ts">
+  import { sheetDialog } from "./lib/sheet-dialog";
   import UndoNotice from "./UndoNotice.svelte";
   import { isRemoved, removeWithUndo, undoRemoval, undoState } from "./lib/undo-removal.svelte";
   import ConflictTexts from "./ConflictTexts.svelte";
-  import { modalDialog } from "./lib/modal-dialog";
   import { formatSeekTime } from "./lib/seek-preview";
   import { noteTargetArgs, noteTargetTitle, trackEditorContext, type NoteEditorRequest } from "./lib/note-editor";
   import { defaultNoteLevel, noteFor, noteLevelChoices, removeNote, saveNote, type NoteLevel } from "./lib/notes";
@@ -66,7 +66,7 @@
   const focusField = (node: HTMLElement) => queueMicrotask(() => node.focus());
 </script>
 
-<dialog class="note-dialog" aria-labelledby={titleId} use:modalDialog={onClose}>
+<dialog class="note-dialog" aria-labelledby={titleId} use:sheetDialog={onClose}>
   <form onsubmit={save}>
     <h2 id={titleId}>{existing ? "Edit note" : "Add note"}</h2>
     <p class="note-target">{noteTargetTitle(request)}</p>

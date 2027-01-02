@@ -11,7 +11,7 @@
 
   let {
     title, artist, artwork, artworkLookup, layout, expanded, openArea = "title", tracksLabel = "Tracks", loading = false, playDisabled = false, playLabel = "Play album", playAccessibleName,
-    class: className = "", quietMeta = "", sourceBadge = "", ownershipVisibility, metadata, actions, menuExtra, tracks, status, onPlay, onTracks, onTitle, onArtist,
+    class: className = "", onMenuOpen, quietMeta = "", sourceBadge = "", ownershipVisibility, metadata, actions, menuExtra, tracks, status, onPlay, onTracks, onTitle, onArtist,
   }: {
     title: string;
     artist: string;
@@ -33,7 +33,8 @@
     sourceBadge?: string;
     ownershipVisibility?: OwnershipVisibilityTarget;
     metadata?: Snippet;
-    /** Handlers by canonical album action id (lib/track-actions.ts); absent = not offered. */
+    onMenuOpen?: () => void;
+  /** Handlers by canonical album action id (lib/track-actions.ts); absent = not offered. */
     actions: ActionHandlers;
     /** Rows the table has no entry for (for example an edition chooser), shown after the actions. */
     menuExtra?: Snippet;
@@ -61,6 +62,7 @@
     const box = moreButton?.getBoundingClientRect();
     anchorRect = box ? { left: box.left, top: box.top, right: box.right, bottom: box.bottom } : null;
     menuOpen = true;
+    onMenuOpen?.();
   }
   // Extend the title button's pointer target without adding a second focus stop.
   function handleCardClick(event: MouseEvent) {

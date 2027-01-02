@@ -44,7 +44,7 @@
   {/snippet}
   {#snippet actions()}
     <CollectionActions class="album-header-actions" name={title} {disabled} {busy} {playTitle} {onPlay} onShuffle={compact ? undefined : onShuffle}>
-      {#if onSave && !compact}<button type="button" class="collection-save" aria-label={saved ? "Saved to Library" : saveLabel} aria-pressed={saved} title={saved ? "Saved to Library" : (saveTitle ?? saveLabel)} disabled={disabled || saving} onclick={onSave}><MenuIcon name={saved ? "check" : "plus"} /></button>{/if}
+      {#if onSave && !compact}<button type="button" class="collection-save" aria-label={saved ? "Remove from Library" : saveLabel} aria-pressed={saved} title={saved ? "Remove from Library" : (saveTitle ?? saveLabel)} disabled={disabled || saving} onclick={onSave}><MenuIcon name={saved ? "check" : "plus"} /></button>{/if}
       <button type="button" class="collection-more more-trigger" aria-label={moreLabel} aria-haspopup="dialog" aria-expanded={moreExpanded} onclick={event => onMore(event.currentTarget)}><MenuIcon name="more" /></button>
     </CollectionActions>
     {@render children?.()}

@@ -1,7 +1,7 @@
 <script lang="ts">
+  import { sheetDialog } from "./lib/sheet-dialog";
   import SettingChoice from "./SettingChoice.svelte";
 import { compareTrackText } from "./lib/track-sort";
-  import { modalDialog } from "./lib/modal-dialog";
   import { untrack } from "svelte";
   import type { Collection, PlaylistMirrorOptions, PlaylistMirrorOptionsView } from "./lib/types";
 
@@ -95,7 +95,7 @@ import { compareTrackText } from "./lib/track-sort";
   }
 </script>
 
-<dialog use:modalDialog={onClose} class="playlist-mirror-dialog" aria-label="Playlist file settings" aria-modal="true">
+<dialog use:sheetDialog={onClose} class="playlist-mirror-dialog" aria-label="Playlist file settings" aria-modal="true">
   <header>
     <h2>Playlist file settings</h2>
     <button type="button" aria-label="Close playlist file settings" onclick={onClose}>×</button>
@@ -114,11 +114,11 @@ import { compareTrackText } from "./lib/track-sort";
       <span><strong>Include local and online media links</strong><small>Write media paths and links for local and online audio.</small></span>
     </label>
     <label class="settings-option">
-      <input type="checkbox" aria-label="Include yt-dlp search fallback in this playlist file" checked={resolved("includeYtdlpSearch")} onchange={(event) => setResolved("includeYtdlpSearch", event.currentTarget.checked)} disabled={saving} />
-      <span><strong>Include yt-dlp search fallback</strong><small>Add a search fallback for playlist entries without an available media link.</small></span>
+      <input type="checkbox" aria-label="Add a search for songs without a link to this playlist file" checked={resolved("includeYtdlpSearch")} onchange={(event) => setResolved("includeYtdlpSearch", event.currentTarget.checked)} disabled={saving} />
+      <span><strong>Add a search for songs without a link</strong><small>Some players use it to find the song online when it is played.</small></span>
     </label>
     {#if draft.included && !resolved("includeMediaLinks") && !resolved("includeYtdlpSearch")}
-      <p class="playlist-mirror-metadata-note">This copy will contain playlist metadata only. Enable media links or the search fallback to include audio references.</p>
+      <p class="playlist-mirror-metadata-note">This copy will contain playlist metadata only. Turn on media links or the search to include the audio.</p>
     {/if}
     {#if draft.includeMediaLinks !== null || draft.includeYtdlpSearch !== null}
       <button type="button" class="secondary" disabled={saving} onclick={useDefaults}>Use current defaults</button>

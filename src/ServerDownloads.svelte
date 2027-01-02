@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { autoPage } from "./lib/auto-page";
   // "Server downloads": every download the server runs, with the paired device that asked for it. Shown only to the
   // owner of the server (manage permission) when this app runs as the server's own web client; the host refuses
   // everyone else. The host sends the data, so what shows here is what the server recorded.
@@ -77,7 +78,7 @@
     {/each}
   </ul>
   {#if !items.length && !loading && !error}<p class="server-downloads-note">{hostIsThisPhone() ? "This phone" : "The server"} has no downloads.</p>{/if}
-  {#if total > items.length}<button type="button" onclick={() => void load(true)} disabled={loading}>Load more</button>{/if}
+  {#if total > items.length}<button type="button" use:autoPage={{ key: items.length, enabled: !loading && !error, onMore: () => load(true) }} onclick={() => void load(true)} disabled={loading}>Load more</button>{/if}
 </details>
 {/if}
 

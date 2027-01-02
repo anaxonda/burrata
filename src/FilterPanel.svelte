@@ -172,7 +172,7 @@
         <label><span>From</span><input type="text" class="fp-input" autocomplete="off" placeholder="1985" aria-label="Released from"
           aria-invalid={releaseProblem.from} aria-describedby={`${uid}-released-help${releaseProblem.message ? ` ${uid}-released-error` : ""}`}
           bind:value={releaseFromDraft} onkeydown={releaseKey} /></label>
-        <label><span>Through</span><input type="text" class="fp-input" autocomplete="off" placeholder="2014-01-20" aria-label="Released through"
+        <label><span>To</span><input type="text" class="fp-input" autocomplete="off" placeholder="2014-01-20" aria-label="Released to"
           aria-invalid={releaseProblem.to} aria-describedby={`${uid}-released-help${releaseProblem.message ? ` ${uid}-released-error` : ""}`}
           bind:value={releaseToDraft} onkeydown={releaseKey} /></label>
       </div>

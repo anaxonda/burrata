@@ -179,7 +179,7 @@
           </button>
         </div>
       </form>
-      <p class="state">A linked playlist supplies fallback audio for matched tracks on this edition. Treat the matches as unverified playback suggestions.</p>
+      <p class="state">When a song on this edition cannot play from its first source, it plays from the linked playlist. The matches are guesses, so check them.</p>
       {#if linked}
         <div class="playlist-actions">
           <span>Linked playlist · {linked.eligibleCount} of {linked.total} tracks</span>

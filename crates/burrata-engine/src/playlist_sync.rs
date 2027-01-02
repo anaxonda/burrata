@@ -2695,7 +2695,7 @@ fn portable_import_target(
                 .get_json_preference("playlistPreferences.v1")?
                 .and_then(|value| value["favoritesPlaylistId"].as_str().map(str::to_owned));
             if favorites_id.as_deref() == Some(id) {
-                return Err("Choose a regular named playlist instead of Favorites".into());
+                return Err("Choose a regular named playlist instead of Liked Songs".into());
             }
             let tracks = store.list_tracks("collection", Some(id))?;
             let hierarchy = crate::playlist_hierarchy::load(store)?;
@@ -6137,7 +6137,7 @@ fn write_mirrors(
             ) {
                 Ok((_, _, Some(sections))) if !sections.sections.is_empty() => {
                     warnings.push(format!(
-                    "{}: this Liked Songs file contains playlist sections that Favorites cannot store; import it as a playlist to preserve them. The file and favorites were kept for review",
+                    "{}: this Liked Songs file contains playlist sections that Liked Songs cannot store; import it as a playlist to preserve them. The file and Liked Songs were kept for review",
                     original_favorites_path.display()
                 ));
                     state.paused_mirrors.insert("favorites".into());
@@ -6169,7 +6169,7 @@ fn write_mirrors(
                 }
                 Ok((_, unresolved, _)) => {
                     warnings.push(format!(
-                    "{}: Liked Songs mirror has {unresolved} unresolved entries; the file and favorites were kept for review",
+                    "{}: Liked Songs mirror has {unresolved} unresolved entries; the file and Liked Songs were kept for review",
                     original_favorites_path.display()
                 ));
                     state.paused_mirrors.insert("favorites".into());
@@ -6177,7 +6177,7 @@ fn write_mirrors(
                 }
                 Err(error) => {
                     warnings.push(format!(
-                    "{}: Liked Songs edit could not be applied ({error}); the file and favorites were kept for review",
+                    "{}: Liked Songs edit could not be applied ({error}); the file and Liked Songs were kept for review",
                     original_favorites_path.display()
                 ));
                     state.paused_mirrors.insert("favorites".into());
@@ -14957,7 +14957,7 @@ mod tests {
             .warnings
             .iter()
             .any(|warning| warning.contains("import it as a playlist")
-                && warning.contains("favorites were kept")));
+                && warning.contains("Liked Songs were kept")));
         assert_eq!(fs::read_to_string(&favorites_path).unwrap(), sectioned);
         assert_eq!(
             read_state(&store).unwrap().mirror_hashes["favorites"],

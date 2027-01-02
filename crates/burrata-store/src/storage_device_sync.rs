@@ -5468,7 +5468,7 @@ impl Store {
         let id = prefs[FAVORITES_KEY]
             .as_str()
             .filter(|id| !id.is_empty())
-            .ok_or("Choose a favorites playlist")?;
+            .ok_or("Choose a playlist for Liked Songs")?;
         let choice = json!({"id": id, "explicit": true});
         let mut conn = self.lock_connection()?;
         let device = sync_device_id_in(&conn)?;
@@ -5611,7 +5611,7 @@ impl Store {
                 )
                 .map_err(err)?;
             return if legacy_members {
-                Err("local favorites have not been collected yet".into())
+                Err("local Liked Songs have not been collected yet".into())
             } else {
                 Ok(())
             };
@@ -5641,7 +5641,7 @@ impl Store {
             .iter()
             .any(|row| !source_records.contains_key(&row.listing_id))
         {
-            return Err("local favorites have not been collected yet".into());
+            return Err("local Liked Songs have not been collected yet".into());
         }
         let mut seen: BTreeSet<String> = ordered_occurrence_rows(tx, target)?
             .into_iter()
