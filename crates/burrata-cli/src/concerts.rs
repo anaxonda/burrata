@@ -60,14 +60,14 @@ impl View {
 pub(super) fn parse(args: &[String], g: &Globals) -> Result<Request, String> {
     let (mode, rest) = args.split_first().ok_or(USAGE)?;
     let offset = g.offset.filter(|offset| *offset > 0);
-    if offset.is_some() && !matches!(mode.as_str(), "shows" | "venues") {
-        return Err("--offset is available with concerts shows or concerts venues".into());
+    if offset.is_some() && !matches!(mode.as_str(), "artists" | "shows" | "venues" | "songs") {
+        return Err("--offset is available with concerts artists, shows, venues or songs".into());
     }
     let (view, tool, args) = match mode.as_str() {
         "artists" => {
             let o = parse_opts(rest, &[], &[])?;
-            let args =
-                json!({"query": query(&o.pos)?, "limit": g.limit.unwrap_or(PAGE).min(MAX_PAGE)});
+            let mut args = Value::Object(page_args(g, PAGE, MAX_PAGE));
+            args["query"] = json!(query(&o.pos)?);
             (View::Artists, "search_live_artists", args)
         }
         "shows" => {
@@ -133,7 +133,9 @@ pub(super) fn parse(args: &[String], g: &Globals) -> Result<Request, String> {
                 .pos
                 .split_first()
                 .ok_or("concerts songs needs an artist ID and song title")?;
-            let mut args = json!({"artistId": id(artist)?, "query": query(terms)?, "limit": g.limit.unwrap_or(SONG_PAGE).min(SONG_PAGE)});
+            let mut args = Value::Object(page_args(g, SONG_PAGE, SONG_PAGE));
+            args["artistId"] = json!(id(artist)?);
+            args["query"] = json!(query(terms)?);
             if let Some(references) = o.val("--viewed-shows") {
                 let references = references
                     .split(',')
@@ -449,7 +451,15 @@ mod tests {
     fn rejects_ambiguous_dates_and_unknown_arguments() {
         for parts in [
             &["concerts", "artists"][..],
-            &["concerts", "artists", "Example", "--offset", "2"],
+            &[
+                "concerts",
+                "show",
+                "artist_a",
+                "1977-05-08",
+                "show_b",
+                "--offset",
+                "2",
+            ],
             &["concerts", "shows", "artist_a", "--date", "1900-02-29"],
             &[
                 "concerts",

@@ -258,7 +258,12 @@ impl Relisten {
         serde_json::from_slice(&bytes).map_err(|_| LiveError::InvalidResponse)
     }
 
-    pub async fn search_artists(&self, query: &str, limit: usize) -> Result<(Vec<Artist>, bool)> {
+    pub async fn search_artists(
+        &self,
+        query: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(Vec<Artist>, Option<usize>)> {
         let query = match_key(query);
         let directory = self
             .directory
@@ -287,15 +292,7 @@ impl Relisten {
             })
             .collect();
         matches.sort_unstable_by(|a, b| (&a.0, &a.1, &a.2.id).cmp(&(&b.0, &b.1, &b.2.id)));
-        let truncated = matches.len() > limit;
-        Ok((
-            matches
-                .into_iter()
-                .take(limit)
-                .map(|(_, _, row)| row.clone())
-                .collect(),
-            truncated,
-        ))
+        Ok(page(matches.iter().map(|(_, _, row)| *row), offset, limit))
     }
 
     async fn artist(&self, id: &str) -> Result<Arc<Artist>> {
@@ -639,9 +636,10 @@ impl Relisten {
         &self,
         artist_id: &str,
         query: &str,
+        offset: usize,
         limit: usize,
         viewed: &[ShowRef],
-    ) -> Result<(SongCoverage, Vec<Song>, bool)> {
+    ) -> Result<(SongCoverage, Vec<Song>, bool, Option<usize>)> {
         let artist = self.artist(artist_id).await?;
         let index = self
             .songs
@@ -662,7 +660,9 @@ impl Relisten {
             .await?;
         let query = match_key(query);
         if index.is_empty() {
-            return self.viewed_songs(artist_id, &query, limit, viewed).await;
+            return self
+                .viewed_songs(artist_id, &query, offset, limit, viewed)
+                .await;
         }
 
         let mut hits: Vec<_> = index
@@ -676,12 +676,18 @@ impl Relisten {
             })
             .collect();
         hits.sort_by_cached_key(|song| (match_key(&song.title) != query, match_key(&song.title)));
-        let mut truncated = hits.len() > limit;
+        let next_offset = (hits.len() > offset.saturating_add(limit)).then(|| offset + limit);
+        let mut truncated = next_offset.is_some();
         let artist = &artist;
-        let fetched = join_all(hits.into_iter().take(limit).map(|song| async move {
-            let result = self.song_performances(artist, &song.id).await;
-            (song, result)
-        }))
+        let fetched = join_all(
+            hits.into_iter()
+                .skip(offset)
+                .take(limit)
+                .map(|song| async move {
+                    let result = self.song_performances(artist, &song.id).await;
+                    (song, result)
+                }),
+        )
         .await;
         let mut songs = Vec::new();
         for (hit, result) in fetched {
@@ -697,7 +703,7 @@ impl Relisten {
             }
             songs.push(hit);
         }
-        Ok((SongCoverage::Catalog, songs, truncated))
+        Ok((SongCoverage::Catalog, songs, truncated, next_offset))
     }
 
     async fn song_performances(&self, artist: &Artist, song_id: &str) -> Result<Arc<Performances>> {
@@ -763,11 +769,12 @@ impl Relisten {
         &self,
         artist_id: &str,
         query: &str,
+        offset: usize,
         limit: usize,
         viewed: &[ShowRef],
-    ) -> Result<(SongCoverage, Vec<Song>, bool)> {
+    ) -> Result<(SongCoverage, Vec<Song>, bool, Option<usize>)> {
         if viewed.is_empty() {
-            return Ok((SongCoverage::Unavailable, Vec::new(), false));
+            return Ok((SongCoverage::Unavailable, Vec::new(), false, None));
         }
         let results = join_all(viewed.iter().take(MAX_VIEWED_SHOWS).map(|reference| async {
             let date = calendar_date(&reference.date).ok_or(LiveError::Invalid)?;
@@ -783,10 +790,21 @@ impl Relisten {
             }
         }
         if shows.is_empty() {
-            return Ok((SongCoverage::Unavailable, Vec::new(), false));
+            return Ok((SongCoverage::Unavailable, Vec::new(), false, None));
         }
-        let (songs, truncated) = viewed_matches(&shows, query, limit);
-        Ok((SongCoverage::ViewedShows, songs, truncated))
+        let (mut songs, truncated) = viewed_matches(
+            &shows,
+            query,
+            offset.saturating_add(limit).saturating_add(1),
+        );
+        let next_offset = (songs.len() > offset.saturating_add(limit)).then(|| offset + limit);
+        let songs = songs.drain(..).skip(offset).take(limit).collect();
+        Ok((
+            SongCoverage::ViewedShows,
+            songs,
+            truncated || next_offset.is_some(),
+            next_offset,
+        ))
     }
 }
 

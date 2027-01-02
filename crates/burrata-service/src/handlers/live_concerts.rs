@@ -21,6 +21,7 @@ pub(super) const NAMES: &[&str] = &[
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SearchArtists {
     query: String,
+    offset: Option<usize>,
     limit: Option<usize>,
 }
 
@@ -58,6 +59,7 @@ struct GetShow {
 struct SearchSongs {
     artist_id: String,
     query: String,
+    offset: Option<usize>,
     limit: Option<usize>,
     #[serde(default)]
     viewed_shows: Vec<ShowRef>,
@@ -101,7 +103,11 @@ fn parse(name: &str, args: Value) -> Result<Request, CommandError> {
         }
     };
     let valid = match &request {
-        Request::Artists(args) => query(&args.query) && limit(args.limit, MAX_PAGE),
+        Request::Artists(args) => {
+            query(&args.query)
+                && args.offset.is_none_or(|offset| offset <= MAX_OFFSET)
+                && limit(args.limit, MAX_PAGE)
+        }
         Request::Shows(args) => {
             let imported = args
                 .venue_id
@@ -150,6 +156,7 @@ fn parse(name: &str, args: Value) -> Result<Request, CommandError> {
         Request::Songs(args) => {
             relisten::valid_artist_id(&args.artist_id)
                 && query(&args.query)
+                && args.offset.is_none_or(|offset| offset <= MAX_OFFSET)
                 && limit(args.limit, MAX_SONGS)
                 && args.viewed_shows.len() <= MAX_VIEWED_SHOWS
                 && args.viewed_shows.iter().all(|show| {
@@ -222,10 +229,14 @@ async fn show(ctx: &ServiceCtx, detail: &ShowDetails) -> Result<Value, CommandEr
 async fn execute(relisten: &Relisten, request: Request) -> Result<Value, LiveError> {
     Ok(match request {
         Request::Artists(args) => {
-            let (artists, truncated) = relisten
-                .search_artists(&args.query, args.limit.unwrap_or(25))
+            let (artists, next_offset) = relisten
+                .search_artists(
+                    &args.query,
+                    args.offset.unwrap_or(0),
+                    args.limit.unwrap_or(25),
+                )
                 .await?;
-            json!({"provider": PROVIDER, "artists": artists, "truncated": truncated})
+            json!({"provider": PROVIDER, "artists": artists, "truncated": next_offset.is_some(), "nextOffset": next_offset})
         }
         Request::Shows(args) => {
             let filter = ShowFilter {
@@ -255,15 +266,16 @@ async fn execute(relisten: &Relisten, request: Request) -> Result<Value, LiveErr
         // Answered with the service context by `show`.
         Request::Show(_) => return Err(LiveError::Invalid),
         Request::Songs(args) => {
-            let (coverage, songs, truncated) = relisten
+            let (coverage, songs, truncated, next_offset) = relisten
                 .search_songs(
                     &args.artist_id,
                     &args.query,
+                    args.offset.unwrap_or(0),
                     args.limit.unwrap_or(MAX_SONGS),
                     &args.viewed_shows,
                 )
                 .await?;
-            json!({"provider": PROVIDER, "coverage": coverage, "songs": songs, "truncated": truncated})
+            json!({"provider": PROVIDER, "coverage": coverage, "songs": songs, "truncated": truncated, "nextOffset": next_offset})
         }
     })
 }
