@@ -3104,11 +3104,11 @@ describe("SearchPanel", () => {
     for (let i=0;i<4;i++) await settle();
     expect(searchSource).toHaveBeenCalledTimes(3);
     expect(target.textContent).toContain("Song first"); expect(target.textContent).toContain("Song a"); expect(target.textContent).toContain("Song b");
-    expect(target.textContent).toContain("Loaded results are incomplete");
+    expect(target.textContent).toContain("so the list is incomplete");
     expect(target.querySelector(".load-more")).toBeNull();
     input.value = "fresh"; input.dispatchEvent(new Event("input", { bubbles: true })); submit(); await settle();
     expect(target.querySelector(".load-more")).not.toBeNull();
-    expect(target.textContent).not.toContain("Loaded results are incomplete");
+    expect(target.textContent).not.toContain("so the list is incomplete");
   });
 
   it("labels incomplete results without a continuation cursor honestly", async () => {

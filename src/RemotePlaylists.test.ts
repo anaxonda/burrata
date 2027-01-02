@@ -272,7 +272,7 @@ describe("RemotePlaylists", () => {
     });
     const target = render(call, { initialProvider: "youtube", initialOwner: channelId, profileOnly: true });
     await settle();
-    expect(target.querySelector('[role="alert"]')?.textContent).toContain("without exact YouTube source identity");
+    expect(target.querySelector('[role="alert"]')?.textContent).toContain("a video that could not be identified");
     expect(target.querySelectorAll("li[data-track-index]")).toHaveLength(0);
   });
 

@@ -717,7 +717,7 @@ describe("RemotePlaylistDetail", () => {
     const target = render(call); await settle();
     target.querySelector<HTMLButtonElement>(".remote-detail-more")!.click(); await settle();
     expect(target.querySelectorAll(".shared-track-list li")).toHaveLength(2);
-    expect(target.textContent).toContain("Stopped loading because the provider repeated a page cursor");
+    expect(target.textContent).toContain("Stopped loading because the same songs came again");
     expect(target.textContent).toContain("Snapshot incomplete");
     expect(target.querySelector(".remote-detail-more")).toBeNull();
     expect([...target.querySelectorAll<HTMLButtonElement>(".remote-detail-actions button:not(.collection-shuffle)")].slice(0, 3).map(button => button.title)).toEqual([
