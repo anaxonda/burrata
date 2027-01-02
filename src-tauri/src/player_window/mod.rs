@@ -17,7 +17,6 @@ pub(crate) use companion::accept_youtube_handoff;
 use player::Player;
 
 use burrata_service::{discovery, local_credential::LocalCredential};
-use futures_util::StreamExt as _;
 use serde_json::{json, Map, Value};
 use std::{
     path::{Path, PathBuf},
