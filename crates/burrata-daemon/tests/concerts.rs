@@ -760,7 +760,7 @@ async fn a_concert_is_saved_from_its_own_tape() {
         "fixture band",
         "1977-05-08 barton hall",
         "relisten.net/fixture-band/1977/05/08",
-        "sbd",
+        "mixing desk",
     ] {
         assert!(tags.contains(expected), "{expected}: {tags}");
     }

@@ -1026,11 +1026,8 @@ fn show_details(row: wire::ShowDetails, artist: &Artist) -> Option<ShowDetails> 
         {
             continue;
         }
-        let label = text(source.recording_type, 60).unwrap_or_else(|| "Recording".to_owned());
-        let name = match text(source.taper, 120) {
-            Some(taper) => format!("{label} · {taper}"),
-            None => label,
-        };
+        let kind = text(source.recording_type, 60);
+        let taper = text(source.taper, 120);
         let source_key = source.id.strip_prefix("source_")?;
         let url = format!("{}?source={source_key}", show.url);
         let mut sets = source.sets.take().unwrap_or_default();
@@ -1082,7 +1079,7 @@ fn show_details(row: wire::ShowDetails, artist: &Artist) -> Option<ShowDetails> 
             Source {
                 flac_24_bit: source.flac_type.as_deref() == Some("Flac24Bit"),
                 id: source.id,
-                name,
+                name: tape_name(kind.as_deref(), taper.as_deref()),
                 url,
                 tracks,
             },
@@ -1090,13 +1087,62 @@ fn show_details(row: wire::ShowDetails, artist: &Artist) -> Option<ShowDetails> 
     }
     // The best tape first, the one the page opens with: best rated, then the most complete.
     sources.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
-    let sources = sources.into_iter().map(|(_, _, source)| source).collect();
+    let sources = number_tapes(sources.into_iter().map(|(_, _, source)| source).collect());
     Some(ShowDetails {
         show,
         sources,
         truncated,
         artist: artist.clone(),
     })
+}
+
+/// A tape in plain words: how it was recorded and by whom. Empty when Relisten does not say how.
+fn tape_name(kind: Option<&str>, taper: Option<&str>) -> String {
+    let kind = kind.unwrap_or_default().to_ascii_lowercase();
+    let words = kind
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .collect::<Vec<_>>();
+    let has = |names: &[&str]| words.iter().any(|word| names.contains(word));
+    let how = if has(&["mtx", "matrix"]) || (has(&["sbd"]) && has(&["aud"])) {
+        "Mixing desk and audience"
+    } else if has(&["fm"]) {
+        "FM broadcast"
+    } else if has(&["sbd", "soundboard"]) {
+        "Mixing desk"
+    } else if has(&["aud", "audience", "fob"]) {
+        "Audience recording"
+    } else if has(&["webcast"]) {
+        "Webcast"
+    } else {
+        ""
+    };
+    match taper {
+        Some(taper) if !how.is_empty() => format!("{how} · recorded by {taper}"),
+        Some(taper) => format!(" · recorded by {taper}"),
+        None => how.to_owned(),
+    }
+}
+
+/// Number the tapes that have no kind of their own, and those that would read the same.
+fn number_tapes(mut sources: Vec<Source>) -> Vec<Source> {
+    let many = sources.len() > 1;
+    let mut seen = std::collections::HashMap::<String, u32>::new();
+    for (index, source) in sources.iter_mut().enumerate() {
+        if source.name.is_empty() || source.name.starts_with(" ·") {
+            let number = if many {
+                format!(" {}", index + 1)
+            } else {
+                String::new()
+            };
+            source.name = format!("Recording{number}{}", source.name);
+        }
+        let count = seen.entry(source.name.clone()).or_default();
+        *count += 1;
+        if *count > 1 {
+            source.name = format!("{} ({count})", source.name);
+        }
+    }
+    sources
 }
 
 fn song(row: wire::Song, artist_id: &str) -> Option<Song> {

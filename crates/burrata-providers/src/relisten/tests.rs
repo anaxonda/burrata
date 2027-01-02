@@ -98,6 +98,46 @@ fn the_best_rated_tape_comes_first_then_the_most_complete_one() {
 }
 
 #[test]
+fn tapes_are_named_in_plain_words() {
+    for (kind, taper, name) in [
+        (
+            Some("SBD"),
+            Some("Miller"),
+            "Mixing desk · recorded by Miller",
+        ),
+        (
+            Some("AUD"),
+            Some("Alison"),
+            "Audience recording · recorded by Alison",
+        ),
+        (Some("Pre-FM"), None, "FM broadcast"),
+        (Some("MTX"), None, "Mixing desk and audience"),
+        (Some("Unknown"), None, ""),
+        (None, None, ""),
+    ] {
+        assert_eq!(tape_name(kind, taper), name, "{kind:?}");
+    }
+    let tape = |name: &str| Source {
+        id: String::new(),
+        name: name.to_owned(),
+        url: String::new(),
+        tracks: vec![],
+        flac_24_bit: false,
+    };
+    let names = |sources: Vec<Source>| {
+        number_tapes(sources)
+            .into_iter()
+            .map(|source| source.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(vec![tape("")]), ["Recording"]);
+    assert_eq!(
+        names(vec![tape("Mixing desk"), tape(""), tape("Mixing desk")]),
+        ["Mixing desk", "Recording 2", "Mixing desk (2)"]
+    );
+}
+
+#[test]
 fn partial_song_hits_count_shows_instead_of_tapes() {
     let artist = artist_fixture(GRATEFUL_DEAD, "grateful-dead", "");
     let details = Arc::new(show_details(serde_json::from_str(MULTI).unwrap(), &artist).unwrap());
