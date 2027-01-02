@@ -42,7 +42,7 @@ fn tag(prefix: &str, payload: &[u8]) -> [u8; 32] {
     // Lengths keep one field from running into the next.
     let who_length = (who.len() as u64).to_le_bytes();
     hmac(
-        &*KEY,
+        &KEY[..],
         &[prefix.as_bytes(), &who_length, who.as_bytes(), payload],
     )
 }
@@ -104,8 +104,10 @@ mod tests {
             &format!("dsb1:{}.{signature}", B64.encode(b"[]")),
             1024
         ));
-        let mut guest = burrata_store::storage::GuestSearchScope::default();
-        guest.device_id = "guest-1".into();
+        let guest = burrata_store::storage::GuestSearchScope {
+            device_id: "guest-1".into(),
+            ..Default::default()
+        };
         burrata_store::storage::GUEST_CALLER.sync_scope(guest, || {
             assert!(unusable(&sealed, 1024));
         });

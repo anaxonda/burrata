@@ -19816,6 +19816,20 @@ mod tests {
         assert!(public.local_path.is_none());
         assert!(store.public_catalog_track(&unused.id).unwrap().is_none());
         assert!(store.public_catalog_track(&measured.id).unwrap().is_none());
+        // Only a song a guest's playlist names is still shown by name.
+        assert!(store.guest_entry_names(&measured.id).unwrap().is_none());
+        store
+            .lock_connection()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO collections(id,name) VALUES('p','p');
+                 INSERT INTO playlist_guest_entries(collection_id,listing_id,guest)
+                 VALUES('p','soundcloud:3',1);",
+            )
+            .unwrap();
+        let named = store.guest_entry_names(&measured.id).unwrap().unwrap();
+        assert_eq!(named.title, "Provider title");
+        assert!(named.duration_seconds.is_none() && named.source_url.is_empty());
     }
 
     #[test]

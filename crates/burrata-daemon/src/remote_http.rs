@@ -643,10 +643,14 @@ async fn guest_added_row(
     }
     let failed = || CommandError::failed("Could not read the playlist");
     let store = ctx.store.clone();
-    tokio::task::spawn_blocking(move || store.public_catalog_track(&track.id))
-        .await
-        .map_err(|_| failed())?
-        .map_err(|_| failed())
+    tokio::task::spawn_blocking(move || match store.public_catalog_track(&track.id)? {
+        Some(row) => Ok::<_, String>(Some(row)),
+        // The listing is gone: the row stays, by name, and playing it looks it up again.
+        None => store.guest_entry_names(&track.id),
+    })
+    .await
+    .map_err(|_| failed())?
+    .map_err(|_| failed())
 }
 
 fn party_denied() -> CommandError {

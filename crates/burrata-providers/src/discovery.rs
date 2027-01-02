@@ -278,8 +278,10 @@ fn decode_audio_page_cursor(
 /// guest device would have issued it.
 #[cfg(feature = "test-support")]
 pub fn buffered_track_cursor(query: &str, track: Track, device_id: &str) -> String {
-    let mut guest = burrata_store::storage::GuestSearchScope::default();
-    guest.device_id = device_id.into();
+    let guest = burrata_store::storage::GuestSearchScope {
+        device_id: device_id.into(),
+        ..Default::default()
+    };
     let source = track.provider.clone();
     let cursor = DiscoveryBufferCursor {
         source_id: source.clone(),
