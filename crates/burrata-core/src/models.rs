@@ -855,6 +855,8 @@ pub struct Settings {
     pub flexible_matching: crate::recording_match::FlexibleMatchingOptions,
     #[serde(default)]
     pub flexible_matching_notice_pending: bool,
+    #[serde(default)]
+    pub if_exact_recording_not_found: crate::match_policy::IfExactNotFound,
     /// Ask the connected AI service when the matching rules find no source. Off by default and
     /// kept on this device: neither synced nor backed up, because it sends data to that service.
     #[serde(default)]
@@ -867,6 +869,12 @@ pub struct Settings {
     pub soft_track_selection_enabled: bool,
     #[serde(default = "default_crossfade_seconds")]
     pub crossfade_seconds: u8,
+    /// A press on pause fades the song out first.
+    #[serde(default)]
+    pub fade_on_pause: bool,
+    /// How long "Fade out and pause" takes.
+    #[serde(default = "default_fade_pause_seconds")]
+    pub fade_pause_seconds: u8,
     /// Separate consent for staged weak-metadata audio verification.
     #[serde(default)]
     pub download_audio_verification_enabled: bool,
@@ -1032,6 +1040,9 @@ pub const COMPACT_PLAYBACK_BAR_VERSION: u8 = 1;
 fn default_crossfade_seconds() -> u8 {
     5
 }
+fn default_fade_pause_seconds() -> u8 {
+    3
+}
 fn deserialize_radio_delay<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
     Ok(match serde_json::Value::deserialize(d)?.as_u64() {
         Some(n @ (5 | 10)) => n as u8,
@@ -1111,6 +1122,10 @@ impl Settings {
         if legacy_flexible {
             settings.flexible_matching_notice_pending = true;
         }
+        // "Other performances by the same artist" is now
+        // `if_exact_recording_not_found`, which plays one by default and only
+        // after the exact search.
+        settings.flexible_matching.allow_other_performances = false;
         // Migrate the legacy `"artistAlbum"` selection into `"lidarrJellyfin"`
         // (see the reader table in backup_state). Pre-0.1.66 rows that
         // omitted `downloadLayout` altogether continue defaulting to `Flat`.
@@ -1146,6 +1161,9 @@ impl Settings {
     pub fn validate_playback_preferences(&self) -> Result<(), String> {
         if !(1..=12).contains(&self.crossfade_seconds) {
             return Err("Crossfade overlap must be between 1 and 12 seconds".into());
+        }
+        if ![1, 3, 5, 10].contains(&self.fade_pause_seconds) {
+            return Err("Pause fade must be 1, 3, 5 or 10 seconds".into());
         }
         if self.flexible_matching.version != 1 {
             return Err("Unsupported Flexible matching settings version".into());
@@ -1347,11 +1365,14 @@ impl Default for Settings {
             matching_level: new_profile_matching_level(),
             flexible_matching: Default::default(),
             flexible_matching_notice_pending: false,
+            if_exact_recording_not_found: Default::default(),
             ai_matching: AiMatchingSettings::default(),
             crossfade_enabled: false,
             soft_next_enabled: false,
             soft_track_selection_enabled: false,
             crossfade_seconds: default_crossfade_seconds(),
+            fade_on_pause: false,
+            fade_pause_seconds: default_fade_pause_seconds(),
             download_audio_verification_enabled: false,
             playlist_snapshot_history: true,
             playlist_snapshot_keep: default_playlist_snapshot_keep(),
@@ -2068,4 +2089,32 @@ pub struct Dependency {
     pub available: bool,
     pub version: Option<String>,
     pub message: String,
+}
+
+#[cfg(test)]
+mod if_exact_not_found_tests {
+    use super::Settings;
+    use crate::match_policy::IfExactNotFound;
+
+    #[test]
+    fn the_old_flexible_option_becomes_the_one_setting_and_playing_is_the_default() {
+        for old in [true, false] {
+            let mut stored = serde_json::to_value(Settings::default()).unwrap();
+            stored
+                .as_object_mut()
+                .unwrap()
+                .remove("ifExactRecordingNotFound");
+            stored["flexibleMatching"]["allowOtherPerformances"] = old.into();
+            let settings = Settings::from_persisted_value(stored).unwrap();
+            assert_eq!(settings.if_exact_recording_not_found, IfExactNotFound::Play);
+            assert!(!settings.flexible_matching.allow_other_performances);
+        }
+        let mut stored = serde_json::to_value(Settings::default()).unwrap();
+        stored["ifExactRecordingNotFound"] = "offer".into();
+        let settings = Settings::from_persisted_value(stored).unwrap();
+        assert_eq!(
+            settings.if_exact_recording_not_found,
+            IfExactNotFound::Offer
+        );
+    }
 }

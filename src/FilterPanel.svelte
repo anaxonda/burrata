@@ -3,6 +3,7 @@
   // them. The release range applies as a pair so partial edits never request a broader page.
   import type { Snippet } from "svelte";
   import { parseReleaseWindow, releaseWindowProblems } from "./lib/release-window";
+  import MenuIcon from "./MenuIcon.svelte";
   import { gridCardPrefs, type GridCardSize } from "./lib/grid-card-prefs.svelte";
   import {
     LENGTH_PRESETS, SHOW_LABELS, chosenValues, lengthProblems, lengthState, lengthValues, SORT_LABELS, TYPE_LABELS, VIEW_LABELS, GROUP_LABELS, chooseSort, countLabel, defaultState, isDefault, saveAsDefaultForAll, toggleIn, toggleShow,
@@ -97,7 +98,7 @@
         {@const listed = short ? extra.choices : []}
         <div class="fp-chips">
           {#each chosen.filter(value => !listed.some(choice => choice.id.toLowerCase() === value.toLowerCase())) as value (value)}
-            <button type="button" class="fp-chip" aria-pressed="true" onclick={() => choose(extra, value)}>{extra.choices.find(choice => choice.id === value)?.label ?? value} <span aria-hidden="true">✕</span></button>
+            <button type="button" class="fp-chip" aria-pressed="true" onclick={() => choose(extra, value)}>{extra.choices.find(choice => choice.id === value)?.label ?? value} <MenuIcon name="close" size="1em" /></button>
           {/each}
           {#each listed as choice (choice.id)}
             <button type="button" class="fp-chip" aria-pressed={chosen.some(value => value.toLowerCase() === choice.id.toLowerCase())} onclick={() => choose(extra, choice.id)}>{choice.label}</button>

@@ -151,8 +151,9 @@ pub(super) fn call<'a>(
                 } else {
                     "resume"
                 };
+                let fade = a.get("fade").and_then(Value::as_bool) == Some(true);
                 let state = frontend(ctx)?
-                    .playback(action, vec![], None, None, None)
+                    .playback(action, vec![], fade.then(|| "fade".to_owned()), None, None)
                     .await?;
                 if full {
                     state

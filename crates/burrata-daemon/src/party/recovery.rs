@@ -240,7 +240,7 @@ impl Journal {
                 "playing" | "buffering" | "resolving" => {
                     self.engine
                         .execute(json!({
-                            "action":"pause", "expectedEntryId":entries.get(index)?,
+                            "action":"pause", "skipTemporary":true, "expectedEntryId":entries.get(index)?,
                             "expectedStatus":status, "unchangedSince":generation
                         }))
                         .await

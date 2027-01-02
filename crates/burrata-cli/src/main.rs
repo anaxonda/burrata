@@ -1164,7 +1164,7 @@ commands requiring control, management or cache writes (refused with --read-only
   server party [JSON]         read party status or pass set_party_settings arguments
   lyrics [show]               load and cache the playing track’s lyrics
   lyrics export [--mode text|lrc]     export lyrics with Manage permission
-  play | resume | pause | next | prev | volume <0-100> | radio play <id>
+  play | resume | pause [--fade] | next | prev | volume <0-100> | radio play <id>
   pause-after [QUEUE_ENTRY_ID | --clear]   pause once after this track or a queue occurrence
   play TRACK_ID...                            play exact IDs in order
   play --playlist PLAYLIST_ID                play a saved playlist in order (up to 500 tracks)
@@ -2872,6 +2872,7 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
         ),
         "play" => playback::parse_play(rest)?,
         "resume" => playback::parse_resume(rest)?,
+        "pause" if rest == ["--fade"] => mutating("pause_playback", json!({"fade": true})),
         "pause" | "next" | "prev" => {
             if !rest.is_empty() {
                 return Err(format!("{cmd} takes no arguments"));
@@ -5792,6 +5793,7 @@ mod tests {
     fn aliases_map_to_tools() {
         assert_eq!(call_of(&["status"]).args, json!({"detail":"summary"}));
         assert_eq!(call_of(&["pause"]).tool, "pause_playback");
+        assert_eq!(call_of(&["pause", "--fade"]).args, json!({"fade": true}));
         assert_eq!(call_of(&["play"]).tool, "resume_playback");
         let q = call_of(&["queue", "--limit", "10"]);
         assert_eq!(

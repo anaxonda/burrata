@@ -115,3 +115,12 @@ describe("truncateAtSentence", () => {
     expect(truncateAtSentence("word ".repeat(100), 50).endsWith("…")).toBe(true);
   });
 });
+
+describe("a Monochrome that is gone", () => {
+  it("is named in plain words and classified by what the other sources found", () => {
+    expect(classifyPlaybackFailure(FIXED_RESOLVER_FAILURES.unsureMonochromeUnavailable).category).toBe("recording_identity_mismatch");
+    expect(classifyPlaybackFailure(FIXED_RESOLVER_FAILURES.noneMonochromeUnavailable).category).toBe("no_match");
+    expect(classifyPlaybackFailure(FIXED_RESOLVER_FAILURES.monochromeUnavailable).category).toBe("source_unavailable");
+    expect(trackFailureCategory(FIXED_RESOLVER_FAILURES.unsureMonochromeUnavailable)).toBe("recording_identity_unverified");
+  });
+});

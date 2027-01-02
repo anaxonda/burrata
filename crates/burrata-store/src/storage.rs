@@ -862,6 +862,7 @@ pub struct GuestSearchScope {
     pub removal_access: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
     pub radio_all: bool,
     pub radio_ids: Vec<String>,
+    pub radio_directory_access: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     pub public_spotify_playlist: bool,
     pub catalog_access: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
     pub device_id: String,
@@ -876,6 +877,16 @@ tokio::task_local! {
     pub static GUEST_CALLER: GuestSearchScope;
 }
 
+tokio::task_local! {
+    /// Set for a call from a paired device that is not the owner's.
+    pub static NOT_OWNER: ();
+}
+
+/// A guest, a party guest or another device without owner rights is calling.
+pub fn is_non_owner_call() -> bool {
+    is_guest_call() || NOT_OWNER.try_with(|_| ()).is_ok()
+}
+
 pub fn catalog_credentials_allowed() -> bool {
     GUEST_CALLER
         .try_with(|g| g.catalog_access.as_ref().is_some_and(|check| check()))
@@ -884,6 +895,18 @@ pub fn catalog_credentials_allowed() -> bool {
 
 pub fn is_guest_call() -> bool {
     GUEST_CALLER.try_with(|_| ()).is_ok()
+}
+
+/// Check the caller's current guest grant after waiting for a directory request.
+pub fn radio_directory_allowed() -> bool {
+    GUEST_CALLER
+        .try_with(|scope| {
+            scope
+                .radio_directory_access
+                .as_ref()
+                .is_some_and(|check| check())
+        })
+        .unwrap_or(true)
 }
 
 pub fn is_listening_guest_call() -> bool {
@@ -3651,9 +3674,16 @@ impl Store {
             .map_err(err)?;
         Ok(())
     }
+    /// Whether the track is a public directory station the owner has not saved. Such a row is
+    /// played, never kept in a session, offer or list.
+    pub fn is_unsaved_station(&self, track_id: &str) -> Result<bool> {
+        let conn = self.lock_connection()?;
+        unsaved_station(&conn, track_id)
+    }
     pub fn save_track(&self, track: &Track) -> Result<Track> {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
+        refuse_unsaved_station(&tx, track)?;
         upsert_track(&tx, track, true)?;
         let raw: String = tx
             .query_row(
@@ -7340,6 +7370,9 @@ impl Store {
     pub fn set_favorite(&self, track: &Track, value: bool) -> Result<()> {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
+        if value {
+            refuse_unsaved_station(&tx, track)?;
+        }
         ensure_track(&tx, track)?;
         if value {
             promote_track(&tx, &track.id)?;
@@ -7377,6 +7410,7 @@ impl Store {
         let tx = conn.transaction().map_err(err)?;
         let mut wanted = std::collections::HashSet::new();
         for track in tracks {
+            refuse_unsaved_station(&tx, track)?;
             ensure_track(&tx, track)?;
             promote_track(&tx, &track.id)?;
             let recording: String = tx
@@ -7418,6 +7452,9 @@ impl Store {
         }
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
+        if value.is_some() {
+            refuse_unsaved_station(&tx, track)?;
+        }
         ensure_track(&tx, track)?;
         if value == Some("shortlist") {
             promote_track(&tx, &track.id)?;
@@ -7695,6 +7732,9 @@ impl Store {
         fill_evidence: bool,
     ) -> Result<()> {
         let mut ordered_changed = false;
+        for track in tracks {
+            refuse_unsaved_station(tx, track)?;
+        }
         let active: bool = tx
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM collections WHERE id=?1 AND deleted_at IS NULL)",
@@ -7764,6 +7804,9 @@ impl Store {
         validate_reviewed_portable_sources(tracks, reviewed_sources)?;
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
+        for track in tracks {
+            refuse_unsaved_station(&tx, track)?;
+        }
         let active: bool = tx
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM collections WHERE id=?1 AND deleted_at IS NULL)",
@@ -8359,6 +8402,9 @@ impl Store {
         validate_reviewed_portable_sources(tracks, reviewed_sources)?;
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
+        for track in tracks {
+            refuse_unsaved_station(&tx, track)?;
+        }
         let exists: bool = tx
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM collections WHERE id=?1 AND deleted_at IS NULL)",
@@ -8494,6 +8540,9 @@ impl Store {
 
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
+        for track in tracks {
+            refuse_unsaved_station(&tx, track)?;
+        }
         let exists: bool = tx
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM collections WHERE id=?1 AND deleted_at IS NULL)",
@@ -13855,7 +13904,82 @@ fn fill_import_evidence(
     Ok(())
 }
 
+/// A station tuned without saving it stays unsaved: no like, playlist or history
+/// row may keep it, whoever asks.
+/// The provenance mark of a directory station the owner tuned without saving it. Its name must
+/// survive the response sanitizers, which drop keys ending in "path", "directory" or "folder".
+const TEMPORARY_STATION: &str = "temporaryRadio";
+
+/// The one test for a temporary station: it is played, never kept, shared or restored.
+pub fn is_temporary_station(provenance: &serde_json::Value) -> bool {
+    provenance[TEMPORARY_STATION] == true
+}
+
+/// Before a like, a collection or a playlist takes `track`: a listing of the public station
+/// directory must be a saved station, whether or not it still carries the temporary mark.
+/// The station ID in the track ID of a public directory station.
+fn directory_station(track_id: &str) -> Option<&str> {
+    let id = track_id.strip_prefix("radio:")?;
+    let uuid = id.strip_prefix("rb:")?;
+    uuid::Uuid::parse_str(uuid)
+        .is_ok_and(|parsed| parsed.hyphenated().to_string() == uuid)
+        .then_some(id)
+}
+
+/// A public directory station, by its track ID, that the owner has not saved. A listing kept
+/// while its station was saved stays usable.
+fn unsaved_station(conn: &Connection, track_id: &str) -> Result<bool> {
+    let Some(id) = directory_station(track_id) else {
+        return Ok(false);
+    };
+    let kept: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM catalog_listings WHERE id=?1 AND in_library=1)",
+            [track_id],
+            |row| row.get(0),
+        )
+        .map_err(err)?;
+    if kept {
+        return Ok(false);
+    }
+    let saved: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key='radioStations.v1'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(err)?;
+    let saved: serde_json::Value = saved.map(decode).transpose()?.unwrap_or_default();
+    Ok(!saved
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|row| row["id"] == id)))
+}
+
+const SAVE_THE_STATION: &str = "Save the station first.";
+
+/// A directory station is kept only once it is saved, whatever mark the row carries.
+fn refuse_unsaved_station(conn: &Connection, track: &Track) -> Result<()> {
+    let id = format!("{}:{}", track.provider, track.provider_id);
+    if unsaved_station(conn, &id)? {
+        return Err(SAVE_THE_STATION.into());
+    }
+    // A saved station's row may still carry the mark it was played with.
+    if directory_station(&id).is_some() {
+        return Ok(());
+    }
+    refuse_temporary_station(track)
+}
+
+fn refuse_temporary_station(track: &Track) -> Result<()> {
+    if is_temporary_station(&track.provenance) {
+        return Err("Save the station first.".into());
+    }
+    Ok(())
+}
+
 fn ensure_track(conn: &Connection, track: &Track) -> Result<()> {
+    refuse_temporary_station(track)?;
     if track.id != format!("{}:{}", track.provider, track.provider_id) {
         return Err("Invalid track identity".into());
     }
@@ -13871,7 +13995,17 @@ fn ensure_track(conn: &Connection, track: &Track) -> Result<()> {
     }
     Ok(())
 }
+/// The one way into the Library: every lasting membership (saving, liking, shortlisting,
+/// playlists, collections, albums, edits) ends here, so a station is checked here.
 fn promote_track(conn: &Connection, track_id: &str) -> Result<()> {
+    if unsaved_station(conn, track_id)? {
+        return Err(SAVE_THE_STATION.into());
+    }
+    promote_replicated_track(conn, track_id)
+}
+/// For rows another of the owner's devices already keeps (device sync): its list of saved
+/// stations arrives on its own.
+fn promote_replicated_track(conn: &Connection, track_id: &str) -> Result<()> {
     let changed = conn
         .prepare_cached(
             "UPDATE catalog_listings
@@ -13919,6 +14053,7 @@ fn unsorted_library_selection_token(
 }
 
 fn upsert_track(conn: &Connection, track: &Track, promote: bool) -> Result<()> {
+    refuse_temporary_station(track)?;
     if track.id.is_empty() || track.provider_id.is_empty() || track.provider.is_empty() {
         return Err("Track identity is missing".into());
     }

@@ -426,7 +426,9 @@ impl StreamLimits {
         guest_listener: Option<String>,
     ) {
         let keep = match (&stamp, &plan.origin) {
-            _ if track.provenance["temporaryRadioDirectory"] == true => Duration::from_secs(15),
+            _ if burrata_store::storage::is_temporary_station(&track.provenance) => {
+                Duration::from_secs(15)
+            }
             (Some(_), Origin::Http(Remote::Web { url, radio, .. })) if !radio => {
                 address_ttl(url, chrono::Utc::now().timestamp())
             }
@@ -1911,7 +1913,7 @@ async fn plan_for(
     if let Some(hit) = kept_plan(service, &key, id, entitled, public_only, guest_listener).await {
         // What only plays is looked up again for a download. A verified source found then takes
         // its place, for listening too.
-        let temporary_station = hit.0.provenance["temporaryRadioDirectory"] == true;
+        let temporary_station = burrata_store::storage::is_temporary_station(&hit.0.provenance);
         if (!temporary_station || owner_directory.is_some())
             && (purpose != Purpose::Download || !hit.1.playback_only())
         {
@@ -2222,7 +2224,13 @@ fn unverified_facts(candidate: &burrata_core::models::Candidate) -> Option<serde
     use burrata_providers::{album_fallback, playback_sources::ai_match, radio_song};
     let short = |text: &str| text.chars().take(300).collect::<String>();
     let mut origin = serde_json::json!({ radio_song::PLAYBACK_ONLY_KEY: true });
-    if ai_match::is_ai_match(candidate) {
+    let other_version = candidate
+        .source_metadata
+        .as_ref()
+        .and_then(|metadata| burrata_core::other_version::guest_notice(&metadata["matching"]));
+    if let Some(notice) = other_version {
+        origin["matching"] = notice;
+    } else if ai_match::is_ai_match(candidate) {
         origin["aiMatched"] = serde_json::json!(true);
     } else {
         let source = album_fallback::album_source(candidate)?;
@@ -2411,7 +2419,7 @@ async fn plan_uncached(
             let settings = ctx.store.playback_settings().map_err(|_| unavailable())?;
             let ffmpeg = burrata_providers::tools::executable(&settings.ffmpeg_path, "ffmpeg");
             let mut track = burrata_service::support::radio_station_track(&station);
-            track.provenance["temporaryRadioDirectory"] = true.into();
+            track.provenance["temporaryRadio"] = true.into();
             let plan = directory_station_plan(&service.stream.policy, station, ffmpeg);
             return Ok((track, plan));
         }
@@ -2787,7 +2795,7 @@ fn directory_station_plan(
             policy: if station.id.starts_with("shared:") {
                 policy.clone().shared_station()
             } else {
-                policy.clone().public_only()
+                policy.clone().directory_station()
             },
             radio: true,
             hls: false,

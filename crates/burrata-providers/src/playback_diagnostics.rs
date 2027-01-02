@@ -1674,6 +1674,7 @@ pub fn phase_is_allowed(value: &str) -> bool {
             | "user_chosen_source"
             | "search_result_prepared_source"
             | "play_anyway_offer"
+            | "other_version"
             | "youtube_music_album_position"
             | "isrc_crosswalk_lookup_end"
             | "deezer_release_recovery"

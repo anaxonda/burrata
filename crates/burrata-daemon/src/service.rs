@@ -58,6 +58,15 @@ fn unsupported(what: &str) -> CommandError {
 }
 
 impl DaemonService {
+    /// What runs now; an address Tailscale reported after start-up is filled in.
+    fn running_visibility(&self) -> crate::visibility::Running {
+        let mut running = self.visibility.get().cloned().unwrap_or_default();
+        if running.tailscale_ip.is_none() {
+            running.tailscale_ip = crate::tailscale::known_ipv4();
+        }
+        running
+    }
+
     pub fn new(ctx: ServiceCtx, bus: Arc<EventBus>, data_dir: &std::path::Path) -> Arc<Self> {
         Arc::new(Self {
             ctx,
@@ -337,9 +346,13 @@ impl Handler for DaemonService {
                         return Err(CommandError::failed("Daemon is stopping"));
                     }
                     let name = spec.name.clone();
+                    // Who is calling stays behind on this task unless it is taken along.
+                    let marks = handlers::CallerMarks::capture();
                     tokio::spawn(async move {
                         let _admission = admission;
-                        handlers::call(&ctx, &name, arguments).await
+                        marks
+                            .scope(Box::pin(handlers::call(&ctx, &name, arguments)))
+                            .await
                     })
                     .await
                     .map_err(|_| CommandError::failed("File worker stopped"))??
@@ -383,11 +396,11 @@ impl Handler for DaemonService {
                         .await
                 }
                 "get_server_visibility" => {
-                    let running = self.visibility.get().cloned().unwrap_or_default();
+                    let running = self.running_visibility();
                     crate::visibility::status(&self.data_dir, &running).map_err(CommandError::failed)
                 }
                 "set_server_visibility" => {
-                    let running = self.visibility.get().cloned().unwrap_or_default();
+                    let running = self.running_visibility();
                     let tier = crate::party::CALLER.try_with(|device| device.tier).ok();
                     let (result, restart) =
                         crate::visibility::set(&self.data_dir, &running, &arguments, tier)

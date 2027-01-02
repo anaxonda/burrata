@@ -15,4 +15,9 @@ describe("alternative source notice", () => {
     expect(alternativeSourceNotice({assessment:{relationship:"alternative",action:"inspect"},resolvedRecording:{title:"Song"}})).toBeNull();
     expect(alternativeSourceNotice(null)).toBeNull();
   });
+  it("names another version by what the source states, never a recording year", () => {
+    const other = (otherVersion: object) => alternativeSourceNotice({...matching("performance"), otherVersion})?.label;
+    expect(other({live:true,releasedYear:"1978"})).toBe("Playing another version: live, released 1978");
+    expect(other({live:false,releasedYear:null})).toBe("Playing another version");
+  });
 });

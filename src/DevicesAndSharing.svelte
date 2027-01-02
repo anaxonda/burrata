@@ -506,7 +506,7 @@
     </div>
   {/if}
 
-  <div class="setting-row">
+  <div class="setting-row devices-title-row">
     <h3 class="devices-heading">Your devices</h3>
     <button type="button" class="primary" data-testid="add-device" disabled={busy} onclick={() => void openAdd()}>+ Add a device</button>
   </div>
@@ -860,7 +860,8 @@
   .devices-tailnet { display: grid; gap: 0.3rem; margin: 0.4rem 0; }
   .devices-group { border-top: 1px solid var(--line); padding: 0.6rem 0; }
   .devices-group h4 { margin: 0 0 0.2rem; font-size: 0.95rem; }
-  .devices-heading { margin: 0.8rem 0 0.3rem; font-size: 1rem; }
+  .devices-title-row { margin: 0.8rem 0 0.3rem; align-items: center; }
+  .devices-heading { margin: 0; font-size: 1rem; }
   .devices-list, .devices-outcomes { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
   .devices-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.4rem; align-items: center; position: relative; }
   .devices-info { display: grid; min-width: 0; }

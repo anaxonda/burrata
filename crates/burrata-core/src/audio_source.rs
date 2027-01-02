@@ -221,4 +221,6 @@ pub enum AudioSourceDecodePolicy {
     Automatic,
     /// FFmpeg applies the binary OpusHead output gain once while decoding.
     FfmpegOggOpusHeadGain,
+    /// A temporary directory tune always uses the public-only native reader.
+    PublicDirectoryRadio,
 }

@@ -873,7 +873,7 @@
         {@render aboveRows()}
         {@render showRows(current.artist, listed(current), current.song.trim() || undefined)}
         {#if current.results.next.length}
-          {#if current.results.shows.length < maxRows}<button type="button" use:scrollPage={{ key: `${pagingScope}:${current.results.shows.length}`, enabled: allowed && !loading && !error, onMore: () => searchShows(current, true) }}
+          {#if current.results.shows.length < maxRows}<button type="button" use:scrollPage={{ key: `${pagingScope}:${current.results.shows.length}`, enabled: allowed && !loading && !error && !loadedFilter.trim(), onMore: () => searchShows(current, true) }}
               disabled={Boolean(loading)} onclick={() => searchShows(current, true)}>Load more shows</button>
           {:else}<p class="hint" role="status">Showing the first {maxRows} concerts. Use a year or venue to narrow the list.</p>{/if}
         {:else if current.results.truncated}<p class="hint" role="status">Some shows may be missing from this list.</p>{/if}
@@ -913,7 +913,7 @@
             {/each}
           </ul>
           {#if current.results.nextOffset !== null}
-            {#if current.results.venues.length < maxRows}<button type="button" use:scrollPage={{ key: `${pagingScope}:${current.results.venues.length}`, enabled: allowed && !loading && !error, onMore: () => searchVenues(current, true) }}
+            {#if current.results.venues.length < maxRows}<button type="button" use:scrollPage={{ key: `${pagingScope}:${current.results.venues.length}`, enabled: allowed && !loading && !error && !loadedFilter.trim(), onMore: () => searchVenues(current, true) }}
               disabled={Boolean(loading)} onclick={() => searchVenues(current, true)}>Load more venues</button>
             {:else}<p class="hint" role="status">Showing the first {maxRows} venues. Enter a more specific venue or location.</p>{/if}
           {:else if current.results.truncated}<p class="hint" role="status">Some venues may be missing from this list.</p>{/if}

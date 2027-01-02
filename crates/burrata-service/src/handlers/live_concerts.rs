@@ -1,6 +1,7 @@
 //! Public concert metadata and the ordinary tracks of a tape. Nothing is added to the library:
 //! an opened concert's songs are only cached, so they can be used by ID.
 use crate::{BoxFuture, CommandError, ErrorCode, ServiceCtx};
+use burrata_core::models::Track;
 use burrata_providers::{
     relisten::{
         self, calendar_date, playback, CollectionFilter, LiveError, Relisten, ShowDetails,
@@ -9,9 +10,10 @@ use burrata_providers::{
     },
     setlistfm::{self, SetlistFm},
 };
+use burrata_store::storage::Store;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 /// Venue names one collection list may be narrowed to.
 const MAX_VENUES: usize = 20;
@@ -278,9 +280,30 @@ async fn show(
         }
     }
     let store = ctx.store.clone();
-    // Read before leaving this call's thread, which takes who is calling with it.
+    keep_songs(store, tracks)
+        .await
+        .map_err(|error| CommandError::failed(error.to_string()))?
+        .map_err(|error| CommandError::failed(error.to_string()))?;
+    let mut result = json!({"provider": PROVIDER, "show": detail.show, "sources": sources, "truncated": detail.truncated});
+    if let Some(setlist) = setlist {
+        result["setlist"] = setlist;
+    }
+    if available {
+        // Names are missing and a key is saved: asking again with `setlist` fills them.
+        result["setlistAvailable"] = json!(true);
+    }
+    Ok(result)
+}
+
+/// Caches a concert's songs off the async thread, which has none of the caller's marks: a guest's
+/// is set again, so that a guest never replaces a listing the owner already has.
+async fn keep_songs(
+    store: Arc<Store>,
+    tracks: Vec<Track>,
+) -> Result<Result<(), String>, tokio::task::JoinError> {
+    let party_guest = crate::handlers::GUEST_CATALOG.try_with(|_| ()).is_ok();
     let guest = burrata_store::storage::is_guest_call();
-    tokio::task::spawn_blocking(move || {
+    let keep = move || {
         store.cache_missing_tracks(&tracks)?;
         // Guests read concert listings from their own list, filled by what they opened.
         if guest {
@@ -299,19 +322,15 @@ async fn show(
             }
         }
         Ok::<_, String>(())
+    };
+    tokio::task::spawn_blocking(move || {
+        if party_guest {
+            crate::handlers::GUEST_CATALOG.sync_scope((), keep)
+        } else {
+            keep()
+        }
     })
     .await
-    .map_err(|error| CommandError::failed(error.to_string()))?
-    .map_err(|error| CommandError::failed(error.to_string()))?;
-    let mut result = json!({"provider": PROVIDER, "show": detail.show, "sources": sources, "truncated": detail.truncated});
-    if let Some(setlist) = setlist {
-        result["setlist"] = setlist;
-    }
-    if available {
-        // Names are missing and a key is saved: asking again with `setlist` fills them.
-        result["setlistAvailable"] = json!(true);
-    }
-    Ok(result)
 }
 
 /// The owner's setlist.fm key, when this concert lacks song names and the caller may use it:
@@ -544,5 +563,39 @@ mod tests {
             json!({"artistId":artist,"showId":show,"date":"2017-05-27"})
         )
         .is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_guests_concert_never_renames_the_owners_cached_song() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(
+            Store::open(
+                &dir.path().join("library.sqlite"),
+                Arc::new(burrata_store::hooks::NoopStoreHooks),
+            )
+            .unwrap(),
+        );
+        let named = |title: &str| Track {
+            id: "relisten:song".into(),
+            provider: "relisten".into(),
+            provider_id: "song".into(),
+            title: title.into(),
+            artist: "Band".into(),
+            provenance: json!({"concert": {"titleSource": {"name": "setlist.fm"}}}),
+            ..Default::default()
+        };
+        store.cache_missing_tracks(&[named("Track 1")]).unwrap();
+        crate::handlers::GUEST_CATALOG
+            .scope((), keep_songs(store.clone(), vec![named("Opening")]))
+            .await
+            .unwrap()
+            .unwrap();
+        let title = || store.get_track("relisten:song").unwrap().unwrap().title;
+        assert_eq!(title(), "Track 1");
+        keep_songs(store.clone(), vec![named("Opening")])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(title(), "Opening");
     }
 }
