@@ -652,6 +652,7 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -671,6 +672,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "hmac",
+ "http-body",
  "hyper",
  "hyper-util",
  "instant-acme",
@@ -831,6 +833,7 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
  "x25519-dalek",
  "zeroize",
 ]
