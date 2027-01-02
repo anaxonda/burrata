@@ -16,6 +16,7 @@ pub mod browser_import;
 pub mod catalog_artist_proof;
 pub mod chart_changes;
 pub mod classical_movement_title;
+pub mod classical_work_title;
 pub mod credit_roles;
 pub mod dj_target_root;
 pub mod download_organize;

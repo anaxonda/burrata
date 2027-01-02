@@ -130,6 +130,9 @@ pub enum MatchReason {
     ConflictingRequestVersions,
     ConflictingCandidateVersions,
     ParsingIncomplete,
+    /// A classical work the performer may have recorded more than once, and
+    /// nothing says this upload comes from the requested release.
+    ReleaseUnconfirmed,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -3445,6 +3448,7 @@ fn explicit_original_cover(caption: &str, original: &str, performers: &[String])
 
 #[derive(Debug, Clone)]
 struct ComparisonFacts {
+    release_unconfirmed: bool,
     dimensions: MatchDimensions,
     /// The artist evidence is a longer upload's description roster.
     longer_roster_caption: bool,
@@ -4215,6 +4219,40 @@ fn fresh_same_release_evidence(track: &Track, candidate: &Candidate) -> bool {
             .all(|observed| release_days_agree(requested, observed)),
         None => true,
     }
+}
+
+/// A classical work title ("Ballade No. 3 op. 47") on a known release: the
+/// same performer has often recorded it several times, so title, performer and
+/// length do not say which recording an upload is. The release does.
+pub fn classical_release_decides(track: &Track) -> bool {
+    track
+        .album
+        .as_deref()
+        .is_some_and(|album| !album.trim().is_empty())
+        && crate::classical_work_title::work_search_title(
+            &track.title,
+            std::slice::from_ref(&track.artist),
+        )
+        .is_some()
+}
+
+/// The upload's source names the requested release, in any of its fields.
+pub fn classical_release_confirmed(track: &Track, candidate: &Candidate) -> bool {
+    let (Some(requested), Some(meta)) =
+        (track.album.as_deref(), candidate.source_metadata.as_ref())
+    else {
+        return false;
+    };
+    [
+        &meta["album"],
+        &meta["topicAlbum"],
+        &meta["youtubeGeneratedAlbum"],
+        &meta["catalogAlbum"],
+        &meta["youtubeMusicAlbumPosition"]["album"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .any(|observed| crate::classical_work_title::release_titles_agree(requested, observed))
 }
 
 fn build_comparison(
@@ -5840,6 +5878,8 @@ fn build_comparison(
             }
         }),
         same_release,
+        release_unconfirmed: classical_release_decides(track)
+            && !classical_release_confirmed(track, candidate),
     }
 }
 
@@ -6746,6 +6786,35 @@ fn assess_prepared_inner(
             MatchAction::Enrich
         };
     }
+    // Another recording of a classical work by the same performer, studio or
+    // live, is "another performance": played only when the user allows those,
+    // otherwise left for the user to choose. The requested release wins.
+    let mut other_performance = false;
+    if facts.release_unconfirmed
+        && !exact_recording_bound
+        && isrc != Comparison::Agree
+        && !hard_conflict
+        && title == Comparison::Agree
+    {
+        other_performance = level == MatchLevel::Flexible
+            && stage == MatchStage::Resolved
+            && options.allow_other_performances
+            && artists == Comparison::Agree
+            && guests != Comparison::Conflict
+            && version != Comparison::Conflict
+            && (flexible_runtime_eligible
+                || options.allow_different_lengths && configured_length_alternative);
+        if other_performance {
+            relationship = MatchRelationship::Alternative;
+            action = MatchAction::Accept;
+        } else {
+            relationship = MatchRelationship::Unresolved;
+            if action == MatchAction::Accept {
+                action = MatchAction::Inspect;
+            }
+        }
+        reasons.push(MatchReason::ReleaseUnconfirmed);
+    }
     if relationship == MatchRelationship::Unresolved && reasons.is_empty() {
         reasons.push(MatchReason::InsufficientEvidence);
     }
@@ -6758,6 +6827,8 @@ fn assess_prepared_inner(
         || unknown_version_substitute && !unknown_release_substitute
     {
         None
+    } else if other_performance {
+        Some(AlternativeKind::Performance)
     } else if artists == Comparison::Conflict
         || guests == Comparison::Conflict
         || actual_kind == "cover"

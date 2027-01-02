@@ -882,7 +882,9 @@ impl SourceTrace {
         candidate: &Candidate,
         assessment: &crate::recording_match::MatchAssessment,
     ) {
-        if !crate::acoustid_verification::metadata_only_blockers(assessment) {
+        if !crate::acoustid_verification::metadata_only_blockers(assessment)
+            && !same_work_and_performer(assessment)
+        {
             return;
         }
         if let Ok(mut rows) = self.search_near_misses.lock() {
@@ -906,13 +908,26 @@ impl SourceTrace {
     /// search-stage verdict. Providers extract concurrently, so a SoundCloud
     /// near-miss recorded first must not hide an offerable YouTube one.
     pub fn play_anyway_candidate(&self) -> Option<ResolvedRejection> {
-        let resolved = self.resolved_rejections.lock().ok()?.clone();
-        if let Some(row) = resolved
+        self.play_anyway_candidate_where(|row| play_anyway_offer_from(row).is_some())
+            .into_iter()
+            .next()
+    }
+
+    /// Every candidate `offerable` allows, in the order of
+    /// [`Self::play_anyway_candidate`]: extracted ones, then search rows that
+    /// were never extracted.
+    fn play_anyway_candidate_where(
+        &self,
+        offerable: impl Fn(&ResolvedRejection) -> bool,
+    ) -> Vec<ResolvedRejection> {
+        let Ok(resolved) = self.resolved_rejections.lock().map(|rows| rows.clone()) else {
+            return Vec::new();
+        };
+        let mut found = resolved
             .iter()
-            .find(|row| play_anyway_offer_from(row).is_some())
-        {
-            return Some(row.clone());
-        }
+            .filter(|row| offerable(row))
+            .cloned()
+            .collect::<Vec<_>>();
         let failed = self
             .other_failed_sources
             .lock()
@@ -923,18 +938,38 @@ impl SourceTrace {
             .lock()
             .map(|rows| rows.clone())
             .unwrap_or_default();
-        self.search_near_misses
-            .lock()
-            .ok()?
-            .iter()
-            .find(|row| {
-                let id = &row.resolved.id;
-                play_anyway_offer_from(row).is_some()
-                    && !resolved.iter().any(|seen| &seen.resolved.id == id)
-                    && !failed.iter().any(|seen| &seen.id == id)
-                    && !identity_rejected.iter().any(|seen| &seen.id == id)
-            })
-            .cloned()
+        if let Ok(rows) = self.search_near_misses.lock() {
+            found.extend(
+                rows.iter()
+                    .filter(|row| {
+                        let id = &row.resolved.id;
+                        offerable(row)
+                            && !resolved.iter().any(|seen| &seen.resolved.id == id)
+                            && !failed.iter().any(|seen| &seen.id == id)
+                            && !identity_rejected.iter().any(|seen| &seen.id == id)
+                    })
+                    .cloned(),
+            );
+        }
+        found
+    }
+
+    /// The offer for a failed request: for a classical work, the best other
+    /// recording by the same performer (official upload, then closest length,
+    /// then the most fitting release), otherwise the first near miss.
+    pub fn play_anyway_offer_for(&self, track: &Track) -> Option<PlayAnywayOffer> {
+        if crate::recording_match::classical_release_decides(track) {
+            let best = self
+                .play_anyway_candidate_where(|row| other_recording_offer(track, row).is_some())
+                .into_iter()
+                .min_by_key(|row| other_recording_rank(track, &row.resolved));
+            if let Some(best) = best {
+                return other_recording_offer(track, &best);
+            }
+        }
+        self.play_anyway_candidate()
+            .as_ref()
+            .and_then(play_anyway_offer_from)
     }
 
     pub fn with_isrc_crosswalk(
@@ -2539,6 +2574,20 @@ pub struct PlayAnywayOffer {
     pub uploader: Option<String>,
     pub duration_seconds: Option<f64>,
     pub reasons: Vec<crate::recording_match::MatchReason>,
+    /// The following describe how the offered upload differs. Only an
+    /// official upload has them (YouTube's generated description or the
+    /// music catalog); nothing is guessed from a title.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub performer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album: Option<String>,
+    /// The year of release, which is not the year of the recording.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub released_year: Option<String>,
+    /// `otherRecordingSamePerformer` when the upload is another recording of
+    /// the requested classical work by the requested performer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason_kind: Option<&'static str>,
 }
 
 const MAX_PLAY_ANYWAY_OFFERS: usize = 64;
@@ -2560,6 +2609,106 @@ pub fn play_anyway_offer_from(rejection: &ResolvedRejection) -> Option<PlayAnywa
     if !crate::acoustid_verification::metadata_only_blockers(&rejection.assessment) {
         return None;
     }
+    describe_offer(rejection)
+}
+
+/// Title and performer agree and nothing says it is other content: at most the
+/// length and the release differ.
+fn same_work_and_performer(assessment: &crate::recording_match::MatchAssessment) -> bool {
+    use crate::recording_match::{Comparison, MatchAction, MatchReason};
+    let dimensions = &assessment.dimensions;
+    assessment.action != MatchAction::Accept
+        && dimensions.title == Comparison::Agree
+        && dimensions.artists == Comparison::Agree
+        && [dimensions.guests, dimensions.version, dimensions.work]
+            .iter()
+            .all(|comparison| *comparison != Comparison::Conflict)
+        && !assessment.reasons.iter().any(|reason| {
+            matches!(
+                reason,
+                MatchReason::SourceIdentityConflict
+                    | MatchReason::PermissionRestricted
+                    | MatchReason::PreviewTooShort
+                    | MatchReason::FullAlbumContent
+                    | MatchReason::ParsingIncomplete
+                    | MatchReason::UnresolvedAnnotation
+            )
+        })
+}
+
+fn other_recording_offer(track: &Track, rejection: &ResolvedRejection) -> Option<PlayAnywayOffer> {
+    let candidate = &rejection.resolved;
+    // Another recording of the same piece is about as long; a much longer
+    // upload holds more than this piece.
+    let near = track
+        .duration_seconds
+        .zip(candidate.duration_seconds)
+        .is_some_and(|(wanted, found)| (wanted - found).abs() <= wanted * 0.15);
+    if !near
+        || !same_work_and_performer(&rejection.assessment)
+        || crate::recording_match::classical_release_confirmed(track, candidate)
+    {
+        return None;
+    }
+    let mut offer = describe_offer(rejection)?;
+    offer.reason_kind = Some("otherRecordingSamePerformer");
+    Some(offer)
+}
+
+/// Smaller is better: official upload, closest length, most release words.
+fn other_recording_rank(
+    track: &Track,
+    candidate: &Candidate,
+) -> (bool, u64, std::cmp::Reverse<usize>) {
+    let meta = candidate.source_metadata.as_ref();
+    let official = official_release(candidate);
+    let delta = track
+        .duration_seconds
+        .zip(candidate.duration_seconds)
+        .map_or(u64::MAX, |(a, b)| ((a - b).abs() * 1000.) as u64);
+    let shared = track
+        .album
+        .as_deref()
+        .zip(offered_album(candidate))
+        .map_or(0, |(wanted, found)| {
+            burrata_core::classical_work_title::shared_release_words(wanted, found)
+        });
+    (!official, delta, std::cmp::Reverse(shared))
+}
+
+/// A distributor's upload (a "- Topic" channel or YouTube's generated
+/// description) or a music catalog song, not a private user's upload.
+fn official_release(candidate: &Candidate) -> bool {
+    topic_channel(candidate)
+        || crate::recording_match::candidate_is_official_or_verified_artist(candidate)
+        || offered_album(candidate).is_some()
+}
+
+fn topic_channel(candidate: &Candidate) -> bool {
+    [
+        candidate.uploader.as_deref(),
+        candidate
+            .source_metadata
+            .as_ref()
+            .and_then(|meta| meta["channel"].as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|name| name.trim_end().ends_with("- Topic"))
+}
+
+/// The release an official source names.
+fn offered_album(candidate: &Candidate) -> Option<&str> {
+    let meta = candidate.source_metadata.as_ref()?;
+    ["topicAlbum", "youtubeGeneratedAlbum", "catalogAlbum"]
+        .iter()
+        .map(|field| &meta[*field])
+        .chain(topic_channel(candidate).then(|| &meta["album"]))
+        .filter_map(Value::as_str)
+        .find(|album| !album.trim().is_empty())
+}
+
+fn describe_offer(rejection: &ResolvedRejection) -> Option<PlayAnywayOffer> {
     let candidate = &rejection.resolved;
     let (provider, provider_id) = candidate.id.split_once(':')?;
     let url = match provider {
@@ -2588,6 +2737,31 @@ pub fn play_anyway_offer_from(rejection: &ResolvedRejection) -> Option<PlayAnywa
             .copied()
             .take(16)
             .collect(),
+        performer: candidate
+            .source_metadata
+            .as_ref()
+            .filter(|_| official_release(candidate))
+            .and_then(|meta| {
+                let names = meta["artists"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                safe_offer_text(&names, 200)
+                    .or_else(|| safe_offer_text(meta["artist"].as_str()?, 200))
+            }),
+        album: offered_album(candidate).and_then(|album| safe_offer_text(album, 200)),
+        released_year: candidate.source_metadata.as_ref().and_then(|meta| {
+            ["topicReleaseDate", "youtubeGeneratedReleaseDate"]
+                .iter()
+                .find_map(|field| meta[*field].as_str())
+                .and_then(|date| date.get(..4))
+                .filter(|year| year.bytes().all(|byte| byte.is_ascii_digit()))
+                .map(str::to_owned)
+        }),
+        reason_kind: None,
     })
 }
 
@@ -2621,13 +2795,11 @@ fn record_play_anyway_offer(
             return;
         }
     }
-    let candidate = trace.play_anyway_candidate();
-    let offer = candidate.as_ref().and_then(play_anyway_offer_from);
+    let offer = trace.play_anyway_offer_for(track);
+    let candidate = offer.as_ref().map(|offer| offer.provider.clone());
     trace.event(
         "play_anyway_offer",
-        candidate
-            .as_ref()
-            .map_or("other", |row| row.resolved.provider.as_str()),
+        candidate.as_deref().unwrap_or("other"),
         json!({"playAnywayCandidate":candidate.is_some(),"playAnywayOffered":offer.is_some(),
             "resolvedRejectionCount":trace.resolved_rejections.lock().map_or(0, |rows| rows.len()),
             "searchNearMissCount":trace.search_near_misses.lock().map_or(0, |rows| rows.len())}),
@@ -29261,6 +29433,88 @@ mod play_anyway_tests {
             &source,
             &track.provider_id
         ));
+    }
+
+    #[test]
+    fn a_classical_offer_carries_the_best_other_recording_and_how_it_differs() {
+        let track = Track {
+            id: "musicbrainz:ballade".into(),
+            provider: "musicbrainz".into(),
+            title: "Ballade n° 3 en la bémol majeur op. 47".into(),
+            artist: "Claudio Arrau".into(),
+            album: Some("Préludes op. 28 / Ballades nos 3 et 4".into()),
+            duration_seconds: Some(459.973),
+            ..Track::default()
+        };
+        let upload = |id: &str, channel: &str, album: Option<&str>, seconds: f64| {
+            let title = "Chopin: Ballade No. 3 in A-Flat Major, Op. 47";
+            let mut meta = json!({
+                "provider":"youtube","sourceMetadataOrigin":"ytDlpFullInfo",
+                "resolvedProviderId":id,"track":title,"duration":seconds,
+                "artists":["Claudio Arrau"],"artistCount":1,"channel":channel,
+            });
+            if let Some(album) = album {
+                meta["album"] = json!(album);
+                meta["topicAlbum"] = json!(album);
+                meta["topicReleaseDate"] = json!("1978-03-01");
+            }
+            Candidate {
+                id: format!("youtube:{id}"),
+                provider: "youtube".into(),
+                url: format!("https://www.youtube.com/watch?v={id}"),
+                title: title.into(),
+                uploader: Some(channel.into()),
+                duration_seconds: Some(seconds),
+                source_metadata: Some(meta),
+                ..Candidate::default()
+            }
+        };
+        let trace = SourceTrace::new(None, None, None);
+        for candidate in [
+            upload("privateUser", "Someone", None, 460.),
+            upload("longerOne01", "Release - Topic", Some("Chopin"), 480.),
+            upload(
+                "YV4vtD8pAz4",
+                "Release - Topic",
+                Some("Chopin: 4 Ballades; 4 Scherzi"),
+                463.,
+            ),
+            upload("wholeAlbum1", "Release - Topic", Some("Chopin"), 838.),
+        ] {
+            let assessment = crate::recording_match::assess(
+                &track,
+                &candidate,
+                crate::recording_match::MatchLevel::Flexible,
+                crate::recording_match::MatchStage::Resolved,
+            );
+            assert_ne!(assessment.action, MatchAction::Accept, "{assessment:?}");
+            trace.remember_resolved_rejection(&candidate, &assessment);
+        }
+        let offer = trace.play_anyway_offer_for(&track).unwrap();
+        assert_eq!(offer.candidate_id, "youtube:YV4vtD8pAz4");
+        assert_eq!(offer.reason_kind, Some("otherRecordingSamePerformer"));
+        assert_eq!(offer.performer.as_deref(), Some("Claudio Arrau"));
+        assert_eq!(
+            offer.album.as_deref(),
+            Some("Chopin: 4 Ballades; 4 Scherzi")
+        );
+        assert_eq!(offer.released_year.as_deref(), Some("1978"));
+        assert_eq!(offer.duration_seconds, Some(463.));
+        // A private upload states nothing beyond title, channel and length.
+        let private = SourceTrace::new(None, None, None);
+        let candidate = upload("privateUser", "Someone", None, 460.);
+        let assessment = crate::recording_match::assess(
+            &track,
+            &candidate,
+            crate::recording_match::MatchLevel::Flexible,
+            crate::recording_match::MatchStage::Resolved,
+        );
+        private.remember_resolved_rejection(&candidate, &assessment);
+        let offer = private.play_anyway_offer_for(&track).unwrap();
+        assert_eq!(
+            (offer.performer, offer.album, offer.released_year),
+            (None, None, None)
+        );
     }
 
     #[test]

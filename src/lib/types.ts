@@ -228,6 +228,12 @@ export interface PlayAnywayOffer {
   uploader?: string | null;
   durationSeconds?: number | null;
   reasons?: string[];
+  /** How the offered upload differs, as far as its source says. */
+  performer?: string | null;
+  album?: string | null;
+  /** Year of release ("released 1978"), not of the recording. */
+  releasedYear?: string | null;
+  reasonKind?: "otherRecordingSamePerformer" | null;
 }
 export interface NativePlaybackFailure {
   trackId: string | null;
