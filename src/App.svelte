@@ -835,6 +835,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { startAfterBackupHydration } from "./lib/backup-startup-gate";
   import { artistPlaybackTracks } from "./lib/artist-playback";
   import { bandcampReleaseArtist, nativeBandcampArtist, spotifyArtistReleaseCredits, visibleArtistCrosswalk } from "./lib/artist-catalog";
+  import { searchArtistLinks } from "./lib/search-artist-links";
   import type { ArtistProvider, ArtistRef, ArtistSearchResult, ArtistSearchPage, ArtistProfile, ArtistReleasePage, ArtistReleaseRef, ArtistTrackPage, ArtistCollaborationPage, ArtistLocalAssetsPage, ArtistLocalAssetsPageRequest, AlbumSearchPage, MetadataReview as MetadataReviewData, MetadataFieldKey } from "./lib/artist-types";
 
   import { isExplicitSoulseekFolderSource, isExplicitUnresolvedAudioSearchSource, resolveBatchSource, type BatchMatchAssessment } from "./lib/batch";
@@ -14015,6 +14016,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     searchSuggestionsEnabled: settings.searchSuggestionsEnabled !== false,
     startupReadStorage: backupStartupReadStorage,
     searchArtists: (value: string) => searchArtists(value, 1, 6).then(page => page.results),
+    // The host's stored links and its evidence check are the owner's; a guest or party keeps the public grouping.
+    artistLinks: desktop() && hostTools && !remoteParty && !webDevice.active?.guest && webDevice.hostTool("catalog_artist_corroborate") ? searchArtistLinks({
+      overrides: artist => call<import("./lib/artist-corroboration").ArtistOverrides>("get_artist_overrides", { artist }),
+      profile: artist => call<ArtistProfile>("get_artist_profile", { artist }),
+      releases: artist => call<ArtistReleasePage>("get_artist_releases", { artist, cursor: null }),
+      corroborate: (seed, provider, signal) => artistNavigationReads.read<ArtistCorroboration>("catalog_artist_corroborate", { seed, provider }, signal),
+      enabled: provider => availableSources.some(source => source.id === provider && source.kinds?.includes("artist") && source.enabled !== false),
+    }) : undefined,
     federatedArtistSuggestions: desktop() ? (hostTools ? federatedArtistSuggestions : guestSuggestions) : undefined,
     loadArtistProfile: loadArtistProfileArtwork,
     onTrackAlbum: (track: Track, fromLibrary?: boolean) => void openTrackAlbum(track),
