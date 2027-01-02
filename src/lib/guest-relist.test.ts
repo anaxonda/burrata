@@ -6,12 +6,13 @@ const song = { id: "soundcloud:1", provider: "soundcloud", title: "Song", artist
 const signal = new AbortController().signal;
 
 describe("guestRelist", () => {
-  it("searches once by artist and title and accepts only the same song", async () => {
+  it("searches by artist and title once at a time, again after a later refusal", async () => {
     const call = vi.fn(async () => ({ results: [{ track: { ...song, id: "soundcloud:2" } }, { track: song }] }));
     const relist = guestRelist(call);
-    expect(await relist(song, signal)).toBe(true);
-    expect(await relist(song, signal)).toBe(true);
+    expect(await Promise.all([relist(song, signal), relist(song, signal)])).toEqual([true, true]);
     expect(call).toHaveBeenCalledTimes(1);
+    expect(await relist(song, signal)).toBe(true);
+    expect(call).toHaveBeenCalledTimes(2);
     expect(call).toHaveBeenCalledWith("search_source", { query: "Artist Song", sourceIds: ["soundcloud"], kinds: ["track"] }, signal);
   });
 

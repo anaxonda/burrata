@@ -38,8 +38,8 @@ function names(answer: unknown, id: string, depth = 0): boolean {
 
 /**
  * An old like or history entry the host no longer lists for guests: the guest's normal request is repeated,
- * which lists the song again. True only when the same song comes back. One request per song, again after
- * ten minutes when it failed, and none where the guest may not look.
+ * which lists the song again. True only when the same song comes back. One request at a time per song, none
+ * for ten minutes after one that failed, and none where the guest may not look.
  */
 export function guestRelist(call: Call, now: () => number = Date.now): (track: Track, signal: AbortSignal) => Promise<boolean> {
   const asked = new Map<string, { found: Promise<boolean>; failedAt?: number }>();
@@ -52,7 +52,9 @@ export function guestRelist(call: Call, now: () => number = Date.now): (track: T
       found: call(request[0], request[1], signal).then((answer) => names(answer, track.id), () => false),
     };
     entry.found = entry.found.then((found) => {
-      if (!found) entry.failedAt = now();
+      // A later refusal of a song listed again may ask again: its listing can have gone since.
+      if (found) asked.delete(track.id);
+      else entry.failedAt = now();
       return found;
     });
     asked.set(track.id, entry);
