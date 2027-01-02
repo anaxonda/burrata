@@ -850,15 +850,34 @@ async fn guests_download_a_concert_song_only_with_permission() {
         alone.asked.lock().unwrap()
     );
     let with = shared.guest(true).await;
-    for request in [
-        shared.get(&with, &path),
-        shared
-            .http
-            .get(format!("{}{path}", shared.base))
-            .bearer_auth(&shared.owner),
-    ] {
-        let body = request.send().await.unwrap().text().await.unwrap();
-        assert!(body.contains(playback::ARCHIVE_REFUSED), "{body}");
+    // A guest is a browser session, which sends a cookie; the owner's device sends its token.
+    for (caller, guest) in [("guest with permission", true), ("owner", false)] {
+        let sent = |request: reqwest::RequestBuilder| {
+            if guest {
+                request
+            } else {
+                request.bearer_auth(&shared.owner)
+            }
+        };
+        let cookie = if guest { with.as_str() } else { "" };
+        // As in the app, the concert is opened before one of its songs is downloaded.
+        let shown: Value = sent(shared.post(cookie, "/v1/call"))
+            .json(&json!({"name": "get_live_show", "arguments": show_arguments(false)}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(shown["isError"], false, "{caller}: {shown}");
+        let body = sent(shared.get(cookie, &path))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(body.contains(playback::ARCHIVE_REFUSED), "{caller}: {body}");
     }
     assert!(alone
         .asked

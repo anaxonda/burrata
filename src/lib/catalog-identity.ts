@@ -17,6 +17,8 @@ export interface CatalogIdentity {
   track?: { duration?: number; version?: string };
   entity?: { provider: string; id: string };
   canonicalEntityKey?: string;
+  /** Artists the person unlinked from this one: never one card with them, whatever else links them. */
+  apart?: readonly string[];
 }
 
 export interface CatalogGroup<T> {
@@ -81,6 +83,12 @@ function urlKey(value: unknown, kind: string): string | undefined {
       if ((kind === "album" && type === "album" || kind === "track" && type === "track") && id && path.slice(1).split("/").length === 2) return `${host}${path}`;
     }
   } catch { /* ignore malformed metadata */ }
+}
+
+/** The key under which `apart` names another artist. */
+export function artistApartKey(url: string): string | undefined {
+  const key = urlKey(url, "artist");
+  return key ? `artist:${key}` : undefined;
 }
 
 const indexedKeys = new WeakMap<CatalogIdentity, string[]>();
@@ -186,6 +194,7 @@ function albumSubtitleProof(identity: CatalogIdentity): string | undefined {
 
 function compatible(left: CatalogIdentity, right: CatalogIdentity, artistLinkOwners: ReadonlyMap<string, ReadonlySet<string>>): boolean {
   if (left.kind !== right.kind) return false;
+  if (left.apart?.some(key => strongKeys(right).includes(key)) || right.apart?.some(key => strongKeys(left).includes(key))) return false;
   if ((left.kind === "artist" || left.kind === "album")
     && left.entity && right.entity && left.entity.provider === right.entity.provider
     && left.entity.id !== right.entity.id) {

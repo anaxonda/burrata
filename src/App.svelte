@@ -835,6 +835,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { startAfterBackupHydration } from "./lib/backup-startup-gate";
   import { artistPlaybackTracks } from "./lib/artist-playback";
   import { bandcampReleaseArtist, nativeBandcampArtist, spotifyArtistReleaseCredits, visibleArtistCrosswalk } from "./lib/artist-catalog";
+  import { searchArtistLinks } from "./lib/search-artist-links";
   import type { ArtistProvider, ArtistRef, ArtistSearchResult, ArtistSearchPage, ArtistProfile, ArtistReleasePage, ArtistReleaseRef, ArtistTrackPage, ArtistCollaborationPage, ArtistLocalAssetsPage, ArtistLocalAssetsPageRequest, AlbumSearchPage, MetadataReview as MetadataReviewData, MetadataFieldKey } from "./lib/artist-types";
 
   import { isExplicitSoulseekFolderSource, isExplicitUnresolvedAudioSearchSource, resolveBatchSource, type BatchMatchAssessment } from "./lib/batch";
@@ -2899,8 +2900,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     open: release => void openSearchAlbum(release),
     // Only the latest Play starts: an earlier album that answers late stays quiet.
     play: release => { const request = ++albumRowPlay; return withAlbumTracks(release, tracks => request === albumRowPlay ? playReleaseAlbum(tracks, null) : undefined); },
-    openArtist: release => { const credit = release.credits[0]; if (credit?.artist) void discoverArtistRef(credit.artist, "overview", [], credit.name); },
     actions: release => ({
+      artist: release.credits[0]?.artist ? { run: () => void discoverArtistRef(release.credits[0]!.artist!, "overview", [], release.credits[0]!.name) } : undefined,
       play: { run: () => void popularAlbumRows.play(release) },
       next: { ariaLabel: `Play album ${release.title} next`, run: () => void withAlbumTracks(release, tracks => queueArtistTracks(tracks, "next")) },
       queue: { ariaLabel: `Queue album ${release.title}`, run: () => void withAlbumTracks(release, tracks => queueArtistTracks(tracks, "append")) },
@@ -14054,6 +14055,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     searchSuggestionsEnabled: settings.searchSuggestionsEnabled !== false,
     startupReadStorage: backupStartupReadStorage,
     searchArtists: (value: string) => searchArtists(value, 1, 6).then(page => page.results),
+    // The host's stored links and its evidence check are the owner's; a guest or party keeps the public grouping.
+    artistLinks: desktop() && hostTools && !remoteParty && !webDevice.active?.guest && webDevice.hostTool("catalog_artist_corroborate") ? searchArtistLinks({
+      overrides: artist => call<import("./lib/artist-corroboration").ArtistOverrides>("get_artist_overrides", { artist }),
+      profile: artist => call<ArtistProfile>("get_artist_profile", { artist }),
+      releases: artist => call<ArtistReleasePage>("get_artist_releases", { artist, cursor: null }),
+      corroborate: (seed, provider, signal) => artistNavigationReads.read<ArtistCorroboration>("catalog_artist_corroborate", { seed, provider }, signal),
+      enabled: provider => availableSources.some(source => source.id === provider && source.kinds?.includes("artist") && source.enabled !== false),
+    }) : undefined,
     federatedArtistSuggestions: desktop() ? (hostTools ? federatedArtistSuggestions : guestSuggestions) : undefined,
     loadArtistProfile: loadArtistProfileArtwork,
     onTrackAlbum: (track: Track, fromLibrary?: boolean) => void openTrackAlbum(track),
@@ -15322,7 +15331,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <button type="button" class="show-library-sidebar" bind:this={showSidebarButton} onclick={() => void setSidebarHidden(false, "toolbar")}>Show sidebar</button>
         {/if}
         <button aria-label="Go back" title="Back (right-click for history)" use:navHistoryTrigger={openNavHistory("back")} disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button><button aria-label="Go forward" title="Forward (right-click for history)" use:navHistoryTrigger={openNavHistory("forward")} disabled={restoringRoute || !forwardRoutes.length} onclick={() => void stepRoute("forward")}>→</button>
-        {#if workspaceTabs.length === 1}<button type="button" class="open-workspace-tab" aria-label="New tab" title="New tab" disabled={restoringRoute} onclick={() => void createWorkspaceTab()}>＋</button>{/if}
+        {#if workspaceTabs.length === 1}<button type="button" class="open-workspace-tab" aria-label="New tab" title="New tab" disabled={restoringRoute} onclick={() => void createWorkspaceTab()}><MenuIcon name="plus" size=".85em" /></button>{/if}
       </div>
       {#if phone && phoneRoot && (!playlistHeroVisible || phoneHomeShown)}
         <div class="phone-library-heading">
@@ -17139,7 +17148,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           onclick={toggleCurrentPlayback} oncontextmenu={pauseAfterContextMenu} onkeydown={pauseAfterKeyboard}
           onpointerdown={pauseAfterPress} onpointerup={() => heldPauseAfterEntry = null} onpointercancel={() => heldPauseAfterEntry = null}
           use:touchGestures={{ onLongPress: pauseAfter.current ? pauseAfterLongPress : undefined }}>
-          <span class="play-button-icon" aria-hidden="true">{#if phone}<svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">{#if playbackLoading || !paused}<rect x="6" y="4.5" width="4" height="15" rx="1"/><rect x="14" y="4.5" width="4" height="15" rx="1"/>{:else}<path d="M7 4.8v14.4a1 1 0 0 0 1.5.86l11.6-7.2a1 1 0 0 0 0-1.72L8.5 3.94A1 1 0 0 0 7 4.8z"/>{/if}</svg>{:else}{playbackLoading ? "Ⅱ" : paused ? "▶︎" : "Ⅱ"}{/if}</span>
+          <span class="play-button-icon" aria-hidden="true">{#if phone}<svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor">{#if playbackLoading || !paused}<rect x="6" y="4.5" width="4" height="15" rx="1"/><rect x="14" y="4.5" width="4" height="15" rx="1"/>{:else}<path d="M7 4.8v14.4a1 1 0 0 0 1.5.86l11.6-7.2a1 1 0 0 0 0-1.72L8.5 3.94A1 1 0 0 0 7 4.8z"/>{/if}</svg>{:else}<svg aria-hidden="true" width="1em" height="1em" viewBox="0 0 24 24" fill="currentColor"><path d={!playbackLoading && paused ? "M7 4l13 8-13 8z" : "M6 4h4v16H6zM14 4h4v16h-4z"} /></svg>{/if}</span>
           {#if playbackLoading}
             <svg class="play-button-loading-ring" width="30" height="30" viewBox="0 0 30 30" aria-hidden="true" focusable="false">
               <path d="M15 2.5a12.5 12.5 0 0 1 12.5 12.5" />
@@ -17210,7 +17219,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     <div class="player-center" inert={npBarAway}>
       <div class="player-transport" class:party-transport={!!remoteParty}>
         {#if barShows("shuffle")}<button class="icon-button transport-mode" title={shuffleEnabled ? "Shuffle: on. Turn off shuffle." : "Shuffle: off. Turn on shuffle."} aria-label="Shuffle" aria-pressed={shuffleEnabled} onclick={toggleShuffle}><TransportIcon name="shuffle" /></button>{/if}
-        {#if barShows("autoplayRadio")}<button class="icon-button transport-mode" aria-label="Autoplay radio after queue" title={autoQueueRadio ? "Autoplay radio: on. Turn off related tracks after the queue." : "Autoplay radio: off. Turn on related tracks after the queue."} aria-pressed={autoQueueRadio} onclick={()=>autoQueueRadio=!autoQueueRadio}>∞ Radio</button>{/if}
+        {#if barShows("autoplayRadio")}<button class="icon-button transport-mode" aria-label="Autoplay radio after queue" title={autoQueueRadio ? "Autoplay radio: on. Turn off related tracks after the queue." : "Autoplay radio: off. Turn on related tracks after the queue."} aria-pressed={autoQueueRadio} onclick={()=>autoQueueRadio=!autoQueueRadio}><MenuIcon name="infinity" size="1.2em" /> Radio</button>{/if}
         {#if barShows("previous")}<button class="icon-button" title="Previous recording" aria-label="Previous recording" onclick={() => { void advanceQueue(-1); }}><TransportIcon name="previous" /></button>{/if}
         {#if !remoteParty || partyActions?.pause || partyActions?.resume}{@render playButton()}{/if}
         {#if partyActions?.next}
@@ -17223,7 +17232,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           </button>
         {/if}
         {#if barShows("next")}<button class="icon-button" title="Next recording" aria-label="Next recording" onclick={() => { void advanceQueue(1); }}><TransportIcon name="next" /></button>{/if}
-        {#if barShows("repeat")}<button class="icon-button transport-mode" title={repeatMode === "off" ? "Repeat: off. Repeat the queue." : repeatMode === "all" ? "Repeat: queue. Switch to repeat one." : "Repeat: one. Turn off repeat."} aria-label={`Repeat: ${repeatMode}`} aria-pressed={repeatMode !== "off"} onclick={cycleRepeat}><span aria-hidden="true">↻</span>{#if repeatMode === "one"}<span class="repeat-one-badge" aria-hidden="true">1</span>{/if}</button>{/if}
+        {#if barShows("repeat")}<button class="icon-button transport-mode" title={repeatMode === "off" ? "Repeat: off. Repeat the queue." : repeatMode === "all" ? "Repeat: queue. Switch to repeat one." : "Repeat: one. Turn off repeat."} aria-label={`Repeat: ${repeatMode}`} aria-pressed={repeatMode !== "off"} onclick={cycleRepeat}><span aria-hidden="true"><MenuIcon name="repeat" size="1.1em" /></span>{#if repeatMode === "one"}<span class="repeat-one-badge" aria-hidden="true">1</span>{/if}</button>{/if}
       </div>
 
       {#if liveRadioPlayback && (playbarLayout === "medium" || phoneNowPlaying)}<div class="player-live-pill" role="status" aria-label={`Live radio. Station: ${playingRadioStationName}. Elapsed ${time(playerPosition)}`}>
@@ -17265,8 +17274,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           </div>
         </details>
       {/if}
-      {#if barShows("waveform")}{#if !liveRadioPlayback && hostTools}<button class="icon-button" aria-label={completeStreamWaveformVisible ? "Waveform seek bar, full verified stream waveform" : "Waveform seek bar"} title={`${waveformEnabled ? "Disable" : "Enable"} waveform seek bar${waveformRouteUpgradeStatus ? ` · ${waveformRouteUpgradeStatus}` : playbackWaveformReason ? ` · ${playbackWaveformReason}` : ""}`} aria-pressed={waveformEnabled} disabled={!playingTrack} onclick={toggleWaveformSeek}>〰︎</button>{/if}{/if}
-      {#if barShows("fullscreen")}<button class="icon-button" aria-label="Full-screen Now Playing" title={showFullNowPlaying ? "Exit full-screen Now Playing (Escape)" : "Full-screen Now Playing"} aria-pressed={showFullNowPlaying} disabled={!playingTrack} onclick={() => { const open = !showFullNowPlaying; openPlayerPanel(null); showFullNowPlaying = open; }}>⤢</button>{/if}
+      {#if barShows("waveform")}{#if !liveRadioPlayback && hostTools}<button class="icon-button" aria-label={completeStreamWaveformVisible ? "Waveform seek bar, full verified stream waveform" : "Waveform seek bar"} title={`${waveformEnabled ? "Disable" : "Enable"} waveform seek bar${waveformRouteUpgradeStatus ? ` · ${waveformRouteUpgradeStatus}` : playbackWaveformReason ? ` · ${playbackWaveformReason}` : ""}`} aria-pressed={waveformEnabled} disabled={!playingTrack} onclick={toggleWaveformSeek}><MenuIcon name="wave" size="1.2em" /></button>{/if}{/if}
+      {#if barShows("fullscreen")}<button class="icon-button" aria-label="Full-screen Now Playing" title={showFullNowPlaying ? "Exit full-screen Now Playing (Escape)" : "Full-screen Now Playing"} aria-pressed={showFullNowPlaying} disabled={!playingTrack} onclick={() => { const open = !showFullNowPlaying; openPlayerPanel(null); showFullNowPlaying = open; }}><MenuIcon name="expand" size="1.1em" /></button>{/if}
       {#if !phoneNowPlaying && barShows("heart")}{@render playingHeart()}{/if}
       {#if !phoneNowPlaying && barShows("queue")}<button class="icon-button queue-toggle" aria-label="Show playback queue and chapters" title="Queue and chapters" aria-pressed={showQueue} onclick={() => openPlayerPanel(showQueue ? null : "queue")}><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 5h16M3 10h16M3 15h8"/><path d="m16 14 5 4-5 4z"/></svg><span>Queue</span></button>{/if}
       {#if barShows("volume")}{#snippet volumeControl()}<label class="player-volume-control" title="Volume">
@@ -17289,7 +17298,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </label>{/snippet}
         {#if webDevice.active?.player?.output && !webDevice.active.guest && !phoneNowPlaying}<div class="player-output-volume"><OutputSelector output={webDevice.active.player.output} variant="bar" />{@render volumeControl()}</div>{:else}{@render volumeControl()}{/if}{/if}
       {#if !phoneNowPlaying && barShows("lyrics")}<button class="icon-button" bind:this={lyricsButton} title="Fullscreen lyrics" aria-label="Open fullscreen lyrics" disabled={!playingTrack} onclick={()=>showFullscreenLyrics=true}><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg></button>{/if}
-      {#if !phoneNowPlaying && barShows("info")}<button class="icon-button" title="Track info" aria-label="Show track info" onclick={() => openPlayerPanel("info")} disabled={!playingTrack}>ⓘ</button>{/if}
+      {#if !phoneNowPlaying && barShows("info")}<button class="icon-button" title="Track info" aria-label="Show track info" onclick={() => openPlayerPanel("info")} disabled={!playingTrack}><MenuIcon name="info" size="1.15em" /></button>{/if}
       {#if phoneNowPlaying && !remoteParty}
         <PhoneOutput output={webDevice.active?.guest ? undefined : webDevice.active?.player?.output}
           browser={capabilities().web} />

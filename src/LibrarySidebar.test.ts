@@ -224,11 +224,11 @@ describe("LibrarySidebar provider presets", () => {
     ] });
     await settle();
     const buttons = [...target.querySelectorAll<HTMLButtonElement>(".radio-section .playlist-card")];
-    expect(buttons[0].querySelector(".radio-station-placeholder")?.textContent).toBe("◉");
+    expect(buttons[0].querySelector(".radio-station-placeholder [data-icon]")?.getAttribute("data-icon")).toBe("radio");
     buttons[1].querySelector("img")!.dispatchEvent(new Event("error"));
     await settle();
     expect(buttons[1].querySelector("img")).toBeNull();
-    expect(buttons[1].querySelector(".radio-station-placeholder")?.textContent).toBe("◉");
+    expect(buttons[1].querySelector(".radio-station-placeholder [data-icon]")?.getAttribute("data-icon")).toBe("radio");
     expect(buttons[1].textContent).toContain("Broken Logo FM");
   });
 
@@ -723,5 +723,78 @@ describe("online sources in the sidebar", () => {
     expect(groupIn(target, "spotify")).toBe("main");
     expect(groupIn(target, "beatport")).toBe("main");
     expect(groupIn(target, "youtube")).toBe("more");
+  });
+});
+
+describe("LibrarySidebar with very many playlists", () => {
+  const many = Array.from({ length: 300 }, (_, i) => ({ id: `p${i}`, name: `Mix ${String(i).padStart(3, "0")}`, trackCount: i + 1 }));
+  const rows = (target: HTMLElement) => [...target.querySelectorAll<HTMLButtonElement>(".collection-card strong")].map(node => node.textContent!.trim()).filter(name => name.startsWith("Mix "));
+  const nextFrame = () => new Promise(resolve => requestAnimationFrame(() => resolve(undefined)));
+  // jsdom lays nothing out: say that the list moves up as its panel scrolls.
+  beforeEach(() => {
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const top = this.classList.contains("virtual-results") ? -(this.closest(".library-scroll")?.scrollTop ?? 0) : 0;
+      return { top, bottom: top, left: 0, right: 0, width: 0, height: 0, x: 0, y: top, toJSON: () => ({}) } as DOMRect;
+    });
+  });
+
+  it("draws every row of a short list", async () => {
+    const target = render({ collections: many.slice(0, 60) });
+    await settle();
+    expect(rows(target)).toHaveLength(60);
+  });
+
+  it("draws the rows near the visible part, and the rest on scrolling", async () => {
+    const onPlaylist = vi.fn();
+    const target = render({ collections: many, activeCollectionId: "p250", onPlaylist });
+    await settle(); await nextFrame(); await tick();
+    expect(rows(target)[0]).toBe("Mix 000");
+    expect(rows(target).length).toBeLessThan(40);
+    const scroller = target.querySelector<HTMLElement>(".library-scroll")!;
+    scroller.scrollTop = 250 * 49;
+    scroller.dispatchEvent(new Event("scroll"));
+    await nextFrame(); await tick();
+    expect(rows(target)).toContain("Mix 250");
+    // Read in list order, as a screen reader would.
+    expect(rows(target)).toEqual([...rows(target)].sort());
+    expect(rows(target)).not.toContain("Mix 000");
+    expect(target.querySelector(".collection-card.active strong")!.textContent).toBe("Mix 250");
+    const card = target.querySelector<HTMLButtonElement>(".collection-card.active")!;
+    expect(card.textContent).toContain("251 tracks");
+    expect(card.draggable).toBe(true);
+    const setData = vi.fn();
+    const drag = new Event("dragstart", { bubbles: true });
+    Object.defineProperty(drag, "dataTransfer", { value: { setData, types: [], effectAllowed: "" } });
+    card.dispatchEvent(drag);
+    expect(setData).toHaveBeenCalledWith(expect.any(String), "p250");
+    card.click();
+    expect(onPlaylist).toHaveBeenCalledWith("p250");
+  });
+
+  it("carries keyboard focus past the last drawn row", async () => {
+    const target = render({ collections: many });
+    await settle(); await nextFrame(); await tick();
+    const scroller = target.querySelector<HTMLElement>(".library-scroll")!;
+    scroller.scrollTop = 0;
+    scroller.dispatchEvent(new Event("scroll"));
+    await nextFrame(); await tick();
+    const drawn = rows(target);
+    const next = Number(drawn[drawn.length - 1]!.slice(4)) + 1;
+    const cards = [...target.querySelectorAll<HTMLButtonElement>(".virtual-results .collection-card")];
+    const last = cards[cards.length - 1]!;
+    last.focus();
+    last.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+    await settle(); await nextFrame(); await tick();
+    expect(document.activeElement!.querySelector("strong")!.textContent!.trim()).toBe(`Mix ${String(next).padStart(3, "0")}`);
+  });
+
+  it("filters the whole list, not only the drawn rows", async () => {
+    const target = render({ collections: many });
+    await settle();
+    const filter = target.querySelector<HTMLInputElement>('input[placeholder^="Filter"]')!;
+    filter.value = "Mix 299";
+    filter.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(rows(target)).toEqual(["Mix 299"]);
   });
 });

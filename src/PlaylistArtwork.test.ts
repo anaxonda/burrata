@@ -29,6 +29,6 @@ describe('playlist artwork',()=>{
     target.querySelector('img')!.dispatchEvent(new Event('error'));await settle();
     target.querySelector('img')!.dispatchEvent(new Event('error'));await settle();
     expect(target.querySelectorAll('img')).toHaveLength(0);
-    expect(target.textContent).toContain('▤');
+    expect(target.querySelector('[data-icon]')?.getAttribute('data-icon')).toBe('list');
   });
 });

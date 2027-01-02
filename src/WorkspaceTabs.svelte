@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MenuIcon from "./MenuIcon.svelte";
   import { tick } from "svelte";
 
   let { tabs, activeId, busy, onSelect, onClose, onNew }: {
@@ -39,7 +40,7 @@
       </div>
     {/each}
   </div>
-  <button class="new-tab" type="button" aria-label="New tab" title="New tab" disabled={busy} onclick={onNew}>＋</button>
+  <button class="new-tab" type="button" aria-label="New tab" title="New tab" disabled={busy} onclick={onNew}><MenuIcon name="plus" size=".85em" /></button>
 </div>
 
 <style>

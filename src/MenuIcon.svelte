@@ -1,9 +1,9 @@
 <script lang="ts">
   import type { MenuIconName } from "./lib/menu-icon";
-  let { name }: { name: MenuIconName } = $props();
+  let { name, size = 20 }: { name: MenuIconName; size?: number | string } = $props();
 </script>
 
-<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<svg aria-hidden="true" focusable="false" class="menu-icon" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
   {#if name === "bookmark"}
     <path d="M6 4h12v17l-6-4-6 4Z" />
   {:else if name === "plus"}
@@ -73,6 +73,17 @@
     <rect x="4" y="4" width="16" height="16" rx="2" /><path d="M12 4v16" /><path d="M12 4h6a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6z" fill="currentColor" />
   {:else if name === "more"}
     <circle cx="5" cy="12" r="1.3" fill="currentColor" /><circle cx="12" cy="12" r="1.3" fill="currentColor" /><circle cx="19" cy="12" r="1.3" fill="currentColor" />
+  {:else if name === "chevron-up"}<path d="m6 15 6-6 6 6" />
+  {:else if name === "chevron-down"}<path d="m6 9 6 6 6-6" />
+  {:else if name === "music"}<path d="M9 18V6l10-2v12" /><circle cx="7" cy="18" r="2" /><circle cx="17" cy="16" r="2" />
+  {:else if name === "list"}<path d="M4 6h16M4 12h16M4 18h10" />
+  {:else if name === "history"}<circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" />
+  {:else if name === "heart-fill"}
+    <path d="M20.8 8.7c0 5-8.8 10-8.8 10s-8.8-5-8.8-10a4.5 4.5 0 0 1 8.8-1.2 4.5 4.5 0 0 1 8.8 1.2Z" fill="currentColor" />
+  {:else if name === "repeat"}<path d="M4 12a8 8 0 1 0 2.5-5.8" /><path d="M4 4v4h4" />
+  {:else if name === "wave"}<path d="M3 13c2-5 4-5 6 0s4 5 6 0 4-5 6 0" />
+  {:else if name === "expand"}<path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7" />
+  {:else if name === "infinity"}<path d="M12 12c-2-2.7-3.500-4-5.500-4a4 4 0 0 0 0 8c2 0 3.500-1.300 5.500-4s3.500-4 5.500-4a4 4 0 0 1 0 8c-2 0-3.500-1.300-5.500-4Z" />
   {:else if name === "place"}
     <path d="M19 10c0 5-7 11-7 11s-7-6-7-11a7 7 0 0 1 14 0Z" /><circle cx="12" cy="10" r="2.5" />
   {:else if name === "check"}<path d="m5 12.5 4.5 4.5L19 7.5" />
