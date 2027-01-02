@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MenuIcon from "./MenuIcon.svelte";
   import { foldState } from "./lib/playlist-fold";
   import { tick } from "svelte";
   import PlaylistArtwork from "./PlaylistArtwork.svelte";
@@ -124,7 +125,7 @@
 
 <section class="playlist-sections" aria-label="Playlist sections">
   <header class="section-toolbar">
-    <button class="add-section" aria-label="Create playlist section" onclick={() => { if (creatingSection) creatingSection = false; else void beginCreateSection(); }}>＋ Section</button>
+    <button class="add-section" aria-label="Create playlist section" onclick={() => { if (creatingSection) creatingSection = false; else void beginCreateSection(); }}><MenuIcon name="plus" size="1em" /> Section</button>
   </header>
   {#if creatingSection}
     <form class="section-form" onsubmit={createSection}>
@@ -143,8 +144,8 @@
         <span class="section-name">{section?.name ?? "Unsorted"}</span>
         <small>{group.playlists.length}</small>
         <button type="button" class="section-menu" aria-label={`Section actions for ${section?.name ?? "Unsorted"}`} aria-haspopup="menu"
-          onclick={(event) => { event.preventDefault(); event.stopPropagation(); const box = event.currentTarget.getBoundingClientRect(); sectionMenu = { sectionId: group.sectionId, rect: { left: box.left, top: box.top, right: box.right, bottom: box.bottom } }; }}>⋯</button>
-        <span class="chevron" aria-hidden="true">⌄</span>
+          onclick={(event) => { event.preventDefault(); event.stopPropagation(); const box = event.currentTarget.getBoundingClientRect(); sectionMenu = { sectionId: group.sectionId, rect: { left: box.left, top: box.top, right: box.right, bottom: box.bottom } }; }}><MenuIcon name="more" size="1.2em" /></button>
+        <span class="chevron" aria-hidden="true"><MenuIcon name="chevron-down" size="1em" /></span>
       </summary>
       <div class="section-content">
         {#if section && renamingSectionId === section.id}
@@ -167,7 +168,7 @@
             </label>
             {#if rowMenu}
               <button type="button" class="playlist-row-menu" aria-label={`More actions for ${playlist.name}`} aria-haspopup="dialog" title="More actions"
-                onclick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); onPlaylistContext(playlist.id, new MouseEvent("contextmenu", { clientX: rect.right, clientY: rect.bottom })); }}>⋯</button>
+                onclick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); onPlaylistContext(playlist.id, new MouseEvent("contextmenu", { clientX: rect.right, clientY: rect.bottom })); }}><MenuIcon name="more" size="1.2em" /></button>
             {/if}
           </div>
         {:else}
@@ -184,7 +185,7 @@
 
 {#if sectionMenu}
   <ActionMenu label="Section actions" role="menu" anchorRect={sectionMenu.rect} onClose={() => sectionMenu = null}>
-    <button type="button" role="menuitem" aria-label={`Create playlist in ${menuSection?.name ?? "Unsorted"}`} onclick={() => { const id = menuSection?.id; sectionMenu = null; onCreatePlaylist(id); }}>＋ Playlist</button>
+    <button type="button" role="menuitem" aria-label={`Create playlist in ${menuSection?.name ?? "Unsorted"}`} onclick={() => { const id = menuSection?.id; sectionMenu = null; onCreatePlaylist(id); }}><MenuIcon name="plus" size="1em" /> Playlist</button>
     {#if menuSection}
       <button type="button" role="menuitem" aria-label={`Rename section ${menuSection.name}`} onclick={() => { const target = menuSection; sectionMenu = null; if (target) beginRename(target); }}>Rename</button>
       <button type="button" role="menuitem" class="danger" aria-label={`Delete section ${menuSection.name}`} onclick={() => { const id = menuSection!.id; sectionMenu = null; onDeleteSection(id); }}>Delete</button>
