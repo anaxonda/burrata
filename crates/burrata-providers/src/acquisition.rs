@@ -10189,7 +10189,7 @@ impl AcquisitionManager {
 
     fn autotag_download(&self, asset: &LocalAsset) {
         // Catalog tags would describe a studio release, not this concert.
-        if asset.track.provider != crate::relisten::PROVIDER {
+        if !crate::relisten::download::own_source(&asset.track.provider) {
             self.inner.host.queue_autotag(&asset.id);
         }
     }
@@ -13239,10 +13239,12 @@ impl AcquisitionManager {
             &mut rx,
         )
         .await?;
-        // A concert song is saved from its own tape only.
-        let tape = job.candidate.provider == crate::relisten::PROVIDER;
-        if tape != (job.track.provider == crate::relisten::PROVIDER)
-            || tape && job.candidate.id != job.track.id
+        // A concert song or record side is saved from its own archive file only.
+        let tape = crate::relisten::download::own_source(&job.candidate.provider);
+        if tape != crate::relisten::download::own_source(&job.track.provider)
+            || tape
+                && (job.candidate.id != job.track.id
+                    || job.candidate.provider != job.track.provider)
         {
             return Err(crate::relisten::playback::NOT_A_SOURCE.into());
         }
@@ -13665,7 +13667,13 @@ impl AcquisitionManager {
             });
             path
         } else if tape {
-            crate::relisten::download::fetch(&job.track.provider_id, &staging, rx.clone()).await?
+            crate::relisten::download::fetch(
+                &job.track.provider,
+                &job.track.provider_id,
+                &staging,
+                rx.clone(),
+            )
+            .await?
         } else if matches!(job.candidate.provider.as_str(), "direct" | "monochrome") {
             download_direct(&job.candidate.url, &staging, rx.clone()).await?
         } else {

@@ -156,3 +156,18 @@ async fn a_record_has_its_other_side_only_when_there_is_no_doubt() {
     ];
     assert_eq!(record_of(own.clone(), doubtful).await, ["Night Drive"]);
 }
+
+#[test]
+fn a_record_side_is_saved_only_from_itself() {
+    use crate::relisten::download::{candidate, own_source};
+    let answer = json!({"response": {"docs": [doc("78_a_gbia1a", "NIGHT DRIVE", "W1")]}});
+    let track = tracks(&answer).remove(0);
+    let own = candidate(&track);
+    assert!(own_source(&track.provider) && !own_source("youtube"));
+    assert_eq!(
+        (own.provider.as_str(), own.id.as_str()),
+        (PROVIDER, track.id.as_str())
+    );
+    assert_eq!(own.url, "https://archive.org/details/78_a_gbia1a");
+    assert_ne!(track.provenance["downloadable"], false);
+}

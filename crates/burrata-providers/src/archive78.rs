@@ -20,7 +20,7 @@ pub const BUSY: &str = "archive.org is busy. Try again in a moment.";
 pub const UNREACHABLE: &str = "archive.org could not be reached. Try again later.";
 pub const GONE: &str = "This record is no longer available on archive.org.";
 pub const NOT_A_SOURCE: &str = "A 78 rpm record plays only from its own transfer.";
-pub const DOWNLOAD_REFUSED: &str = "Downloading 78 rpm records is not available yet.";
+pub const WATCH_REFUSED: &str = "A 78 rpm record can't be watched for: download it directly.";
 
 const COLLECTION: &str = "georgeblood";
 const MAX_ANSWER: usize = 4 * 1024 * 1024;
@@ -179,7 +179,6 @@ fn track(identifier: &str, side: &RecordSide) -> Option<Track> {
             .map(|year| year.to_string()),
         local_availability: "none".into(),
         provenance: json!({
-            "downloadable": false,
             // The transfer is the recording: nothing may search for another one.
             "explicitSourceLock": true,
             "playbackMode": "source",
