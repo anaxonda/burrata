@@ -56,6 +56,8 @@
 //!   session also mints short-lived signed links with `POST /v1/stream/sign`
 //!   (see [`StreamSigner`]): HMAC over track, device, kind and expiry, valid
 //!   for one hour and only while the device token is still live.
+#[cfg(test)]
+mod concert_tests;
 mod converted;
 mod input;
 mod lookups;
@@ -1437,13 +1439,7 @@ pub(crate) async fn authorize_stream(
     if !crate::guest_access::is_online_stream_id(id) || !guest_online_budget(&guest.id, signing) {
         return Err(Refused::NotAllowed);
     }
-    let store = ctx.store.clone();
-    let key = id.to_owned();
-    let track = tokio::task::spawn_blocking(move || store.public_catalog_track(&key))
-        .await
-        .map_err(|_| Refused::NotAllowed)?
-        .map_err(|_| Refused::NotAllowed)?
-        .ok_or(Refused::NotAllowed)?;
+    let track = public_online_track(ctx, id).await?;
     Ok(StreamGrant {
         track: Some(track),
         public_only: true,
@@ -1531,16 +1527,10 @@ pub(crate) async fn authorize_guest_stream(
                     Refused::NotAllowed
                 });
             }
-            let store = ctx.store.clone();
-            let key = id.to_owned();
             let track = if spotify_online {
                 public_spotify_track(ctx, &device.id, id).await?
             } else {
-                tokio::task::spawn_blocking(move || store.public_catalog_track(&key))
-                    .await
-                    .map_err(|_| Refused::NotAllowed)?
-                    .map_err(|_| Refused::NotAllowed)?
-                    .ok_or(Refused::NotAllowed)?
+                public_online_track(ctx, id).await?
             };
             (track, true)
         }
@@ -1553,6 +1543,40 @@ pub(crate) async fn authorize_guest_stream(
         track: Some(track),
         public_only,
     })
+}
+
+/// The public listing of an online song. A concert song the guest list does not have yet is
+/// asked from the concert archive, so the answer does not depend on the owner's library.
+async fn public_online_track(
+    ctx: &burrata_service::ServiceCtx,
+    id: &str,
+) -> Result<Track, Refused> {
+    use burrata_providers::relisten::{playback, Relisten, PROVIDER};
+    let read = || async {
+        let (store, key) = (ctx.store.clone(), id.to_owned());
+        tokio::task::spawn_blocking(move || store.public_catalog_track(&key))
+            .await
+            .map_err(|_| Refused::NotAllowed)?
+            .map_err(|_| Refused::NotAllowed)
+    };
+    if let Some(track) = read().await? {
+        return Ok(track);
+    }
+    let provider_id = id
+        .split_once(':')
+        .filter(|(provider, _)| *provider == PROVIDER)
+        .ok_or(Refused::NotAllowed)?
+        .1;
+    let relisten = Relisten::shared().map_err(|_| Refused::NotAllowed)?;
+    let track = playback::public_track(relisten, provider_id)
+        .await
+        .ok_or(Refused::NotAllowed)?;
+    let store = ctx.store.clone();
+    tokio::task::spawn_blocking(move || store.remember_guest_concert_track(&track))
+        .await
+        .map_err(|_| Refused::NotAllowed)?
+        .map_err(|_| Refused::NotAllowed)?;
+    read().await?.ok_or(Refused::NotAllowed)
 }
 
 /// A directory station as a guest's track: its ID and nothing of the host's.
@@ -2524,6 +2548,7 @@ async fn plan_uncached(
     let evidence = Arc::new(Mutex::new(
         playback_failure::PlaybackStartupEvidence::default(),
     ));
+    let mut archive_refused = false;
     let resolved = tokio::time::timeout(
         budget.unwrap_or(RESOLVE_TIMEOUT),
         burrata_providers::playback_sources::resolve_for_stream(
@@ -2543,8 +2568,21 @@ async fn plan_uncached(
     )
     .await
     .map_err(|_| FailureCategory::Timeout)
-    .and_then(|result| result.map_err(|reason| playback_failure::classify(&reason).category))
+    .and_then(|result| {
+        result.map_err(|reason| {
+            archive_refused = purpose == Purpose::Download
+                && reason == burrata_providers::relisten::playback::AUDIO_FORBIDDEN;
+            playback_failure::classify(&reason).category
+        })
+    })
     .map_err(|reason| {
+        if archive_refused {
+            return PlanError::new(
+                StatusCode::FORBIDDEN,
+                "ARCHIVE_REFUSED",
+                burrata_providers::relisten::playback::ARCHIVE_REFUSED,
+            );
+        }
         let attempts = attempts.lock().unwrap_or_else(|e| e.into_inner());
         let error = resolution_error(owner, reason, &attempts);
         if evidence.lock().is_ok_and(|e| e.ai_matching_unavailable) {
@@ -2646,7 +2684,16 @@ async fn plan_uncached(
     }
 
     let (origin, direct) = if source.is_http() {
-        let direct = classify_hint(hint.and_then(|h| h.mime_type.as_deref()), codec.as_deref());
+        // A concert tape comes without a content type; its codec names the file, which is
+        // then passed on as it is and not converted.
+        let tape = match codec.as_deref() {
+            Some("flac") => Some("audio/flac"),
+            Some("mp3") => Some("audio/mpeg"),
+            _ => None,
+        }
+        .filter(|_| track.provider == "relisten");
+        let mime = hint.and_then(|h| h.mime_type.as_deref()).or(tape);
+        let direct = classify_hint(mime, codec.as_deref());
         let remote = if resolved.origin
             == burrata_providers::resolved_source::ResolvedSourceOrigin::MediaServer
         {
@@ -2671,11 +2718,7 @@ async fn plan_uncached(
                 .filter(|s| s.stream_url == source.input);
             let policy = match station {
                 Some(station) => station_policy(&service.stream.policy, station),
-                // A concert tape is a public archive: never anything on this network.
-                None if track.provider == burrata_providers::relisten::PROVIDER => {
-                    service.stream.policy.clone().public_only()
-                }
-                None => service.stream.policy.clone(),
+                None => service.stream.policy.clone().for_source(source.transport),
             };
             Remote::Web {
                 url: source.input.clone(),

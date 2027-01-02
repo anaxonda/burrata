@@ -100,6 +100,20 @@ pub(super) const AI: &str = "lyrics_translation";
 
 pub(super) const AI_SWITCH: &str = "sync_ai_key";
 
+/// The setlist.fm key, which travels exactly as the AI key does.
+const SETLIST: &str = "setlistfm";
+
+/// Keys that leave this device only with "Sync AI key" on.
+pub(super) fn with_ai_switch(provider: &str) -> bool {
+    provider == AI || provider == SETLIST
+}
+
+pub(super) fn add_keys_with_ai(providers: &mut Vec<String>) {
+    if !providers.iter().any(|p| p == SETLIST) {
+        providers.push(SETLIST.into());
+    }
+}
+
 pub(super) fn ai_enabled(store: &Store) -> bool {
     store.sync_meta(AI_SWITCH).ok().flatten().as_deref() == Some("1")
 }
@@ -297,6 +311,13 @@ impl ConnectionsHost for BuiltinConnections {
                         settings: config,
                     });
                 }
+                if let Some(secret) = self.credential(SETLIST) {
+                    out.push(ConnItem {
+                        provider: SETLIST.into(),
+                        secret,
+                        settings: json!({}),
+                    });
+                }
             }
             for provider in KEYED {
                 if let Some(secret) = self.credential(provider) {
@@ -332,13 +353,13 @@ impl ConnectionsHost for BuiltinConnections {
         let device = device_name.to_owned();
         Box::pin(async move {
             match item.provider.as_str() {
-                AI if !shares_ai(&self.store) => "skipped".into(),
+                p if with_ai_switch(p) && !shares_ai(&self.store) => "skipped".into(),
                 AI => self
                     .manager
                     .import_ai_key(&item.secret, &item.settings)
                     .unwrap_or("failed")
                     .into(),
-                p @ ("slskd" | "discogs" | "lastfm" | "acoustid" | "lidarr") => {
+                p @ ("slskd" | "discogs" | "lastfm" | "acoustid" | "lidarr" | SETLIST) => {
                     self.import_key(p, &item, force).unwrap_or("failed").into()
                 }
                 "jellyfin" | "navidrome" | "spotify" | "youtube" => {

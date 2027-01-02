@@ -347,6 +347,7 @@ mod tests {
                 headers: vec![],
                 decoder_hint: None,
                 cenc: None,
+                transport: Default::default(),
             },
             candidate: None,
             quality: json!({}),

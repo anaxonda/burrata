@@ -1213,6 +1213,7 @@ pub async fn resolve_with_linked_album_lookup(
                 }),
 
                 cenc: None,
+                transport: Default::default(),
             },
             candidate: Some(candidate),
             quality: json!({"codec":"mp3","bitrateKbps":128,"bitrateOrigin":"provider","source":"bandcamp"}),

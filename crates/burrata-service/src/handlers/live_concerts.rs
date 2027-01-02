@@ -259,9 +259,16 @@ async fn keep_songs(
     store: Arc<Store>,
     tracks: Vec<Track>,
 ) -> Result<Result<(), String>, tokio::task::JoinError> {
-    let guest = crate::handlers::GUEST_CATALOG.try_with(|_| ()).is_ok();
+    let party_guest = crate::handlers::GUEST_CATALOG.try_with(|_| ()).is_ok();
+    let guest = burrata_store::storage::is_guest_call();
     let keep = move || {
         store.cache_missing_tracks(&tracks)?;
+        // Guests read concert listings from their own list, filled by what they opened.
+        if guest {
+            for track in &tracks {
+                store.remember_guest_concert_track(track)?;
+            }
+        }
         // The songs were saved when the concert opened, before their names were known.
         for track in &tracks {
             if track.provenance["concert"]["titleSource"].is_object()
@@ -275,7 +282,7 @@ async fn keep_songs(
         Ok::<_, String>(())
     };
     tokio::task::spawn_blocking(move || {
-        if guest {
+        if party_guest {
             crate::handlers::GUEST_CATALOG.sync_scope((), keep)
         } else {
             keep()
@@ -285,7 +292,7 @@ async fn keep_songs(
 }
 
 /// The owner's setlist.fm key, when this concert lacks song names and the caller may use it:
-/// not a guest, and not a read-only credential.
+/// the owner only. A paired device that may control playback is not the owner.
 async fn setlist_key(ctx: &ServiceCtx, detail: &ShowDetails) -> Option<String> {
     let lacking = |source: &Source| {
         source
@@ -293,7 +300,11 @@ async fn setlist_key(ctx: &ServiceCtx, detail: &ShowDetails) -> Option<String> {
             .iter()
             .any(|song| setlistfm::unclear(&song.title))
     };
-    if !crate::dispatch::may_spend() || !detail.sources.iter().any(lacking) {
+    // No remote caller at all: the app itself.
+    let owner = crate::device_sync::CALLER
+        .try_with(|caller| caller.owner)
+        .unwrap_or(true);
+    if !owner || !crate::dispatch::may_spend() || !detail.sources.iter().any(lacking) {
         return None;
     }
     let connections = ctx.connections.clone();

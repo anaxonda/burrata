@@ -819,6 +819,9 @@ pub async fn measure_stream_track(
         return Err("Track length is outside the 8 second to 15 minute limit".into());
     }
     let input = url::Url::parse(&resolved.source.input).map_err(|_| "Stream address is invalid")?;
+    if !resolved.source.transport.allows_external_reader() {
+        return Err("This recording cannot be measured".into());
+    }
     // Only the host's configured media server resolver may supply plain HTTP.
     let home_server =
         matches!(identity.provider.as_str(), "jellyfin" | "subsonic") && input.scheme() == "http";

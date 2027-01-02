@@ -14,7 +14,7 @@ import { findSettings } from "./lib/settings-search";
 
 it.each([
   ["party lyrics", "party-lyrics"], ["party artist pages", "party-catalog-pages"],
-  ["Sync AI key", "sync-ai-key"],
+  ["Sync AI and setlist.fm keys", "sync-ai-key"],
   ["Trusted friend", "devices-sharing-title"], ["Sync connections", "devices-sharing-title"],
   ["Allow downloads and audio analysis", "assistant-permissions-settings"],
   ["Daily copies", "backup-settings"], ["Free first · AI fallback", "lyrics-translation-connection"],
