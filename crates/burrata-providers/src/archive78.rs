@@ -313,7 +313,14 @@ pub async fn record(fetch: &Fetch, identifier: &str) -> Result<Vec<Track>, &'sta
         return Err(GONE);
     }
     let (_, side) = side_of(metadata).ok_or(GONE)?;
-    let mut tracks = vec![track(identifier, &side).ok_or(GONE)?];
+    let mut own = track(identifier, &side).ok_or(GONE)?;
+    // This side's length comes with the answer; the other side's would take a
+    // request of its own, so it is filled in when that side is first opened.
+    own.duration_seconds = item["files"]
+        .as_array()
+        .and_then(|files| file(files, &["VBR MP3", "24bit Flac", "Flac"]))
+        .and_then(|file| seconds(file["length"].as_str()?));
+    let mut tracks = vec![own];
     if let Some(url) = other_side_url(&side) {
         if let Ok(answer) = fetch_twice(fetch, url).await {
             let docs = answer["response"]["docs"].as_array();

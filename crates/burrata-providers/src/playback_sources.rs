@@ -2772,6 +2772,7 @@ async fn resolve_record(
         quality.wants_lossless(),
     )
     .await?;
+    remember_record_length(store, track, audio.duration_seconds);
     Ok(ResolvedSource {
         origin: ResolvedSourceOrigin::Existing,
         source: AudioSource {
@@ -2787,6 +2788,20 @@ async fn resolve_record(
         station: None,
         duration: audio.duration_seconds.or(track.duration_seconds),
     })
+}
+
+/// A search answer gives no song length; the first opening does. Only the
+/// owner's playback writes it.
+fn remember_record_length(store: &Store, track: &Track, seconds: Option<f64>) {
+    if track.duration_seconds.is_some() || seconds.is_none() || crate::storage::is_non_owner_call()
+    {
+        return;
+    }
+    if let Ok(Some(mut saved)) = store.get_track(&track.id) {
+        saved.duration_seconds = seconds;
+        // A length that cannot be saved must not stop the song.
+        let _ = store.cache_track(&saved);
+    }
 }
 
 /// A foreground request for a MusicBrainz search result whose verified source

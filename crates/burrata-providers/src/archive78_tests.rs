@@ -112,18 +112,19 @@ fn side(identifier: &str, title: &str, matrix: &str) -> Value {
 async fn record_of(own: Value, found: Vec<Value>) -> Vec<String> {
     let fetch: Fetch = Arc::new(move |url| {
         let answer = if url.path().starts_with("/metadata/") {
-            json!({"metadata": own.clone()})
+            json!({"metadata": own.clone(),
+                "files": [{"name": "NIGHT DRIVE.mp3", "format": "VBR MP3", "length": "03:05"}]})
         } else {
             json!({"response": {"docs": found.clone()}})
         };
         Box::pin(async move { Ok(answer) })
     });
-    record(&fetch, "78_night-drive_gbia0000007b")
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|track| track.title)
-        .collect()
+    let tracks = record(&fetch, "78_night-drive_gbia0000007b").await.unwrap();
+    for track in &tracks {
+        let opened = track.id.ends_with("0000007b");
+        assert_eq!(track.duration_seconds, opened.then_some(185.0));
+    }
+    tracks.into_iter().map(|track| track.title).collect()
 }
 
 #[tokio::test]
