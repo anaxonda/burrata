@@ -16,6 +16,10 @@
       "reason": "",
       "status": "supported"
     },
+    "add_browser_track_to_playlist": {
+      "reason": "",
+      "status": "supported"
+    },
     "add_custom_radio_station": {
       "reason": "",
       "status": "supported"
@@ -921,6 +925,10 @@
       "status": "supported"
     },
     "identify_radio_station": {
+      "reason": "",
+      "status": "supported"
+    },
+    "import_browser_snapshot": {
       "reason": "",
       "status": "supported"
     },

@@ -682,3 +682,15 @@ one small trait with the in-process implementation.
 | `request_browser_import`, `get_browser_status` | lib.rs:4509, 4695 | Window native (the bridge is there) |
 | Browser host registration (manifest files) | lib.rs:589-596 | Window native, no player data |
 | Library and download server link: files in the profile, token in keyring, reads settings, stops playback | remote_mode.rs:82, 143, 291, 353, 530, 616 | Move to service code as player commands (no window needed) |
+
+Companion commands in the player: `preview_browser_snapshot` and
+`apply_collection_import` (existing), `import_browser_snapshot` and
+`add_browser_track_to_playlist` (window only). The bridge calls them through
+`CompanionLibrary` (the store itself in single-program mode; the window supplies
+its own).
+
+| Functions lost in split mode | State |
+| --- | --- |
+| Monochrome and the browser companion need an open window | Agreed |
+| Remote playlist operations through the extension | Open: needs the player-to-window request |
+| Library and download server linking from tools | Open: to move to service code |
