@@ -301,3 +301,34 @@ it("narrows the loaded concert artists without asking again, and says when more 
   expect(document.body.textContent).toContain("Covers only the 2 loaded; more exist.");
   expect(request).toHaveBeenCalledTimes(1);
 });
+
+it("shows one status line only while filtered, and Reset shows every artist again", async () => {
+  const other = { ...artist, id: "b", name: "Second Ensemble", slug: "second" };
+  await view(vi.fn(async () => payload({ artists: [artist, other] })));
+  await type("Ex");
+  await press("Find artists");
+  expect(document.querySelector(".list-status-line")).toBeNull();
+  const filter = document.querySelector<HTMLInputElement>('[aria-label="Filter loaded artists"]')!;
+  filter.value = "Second";
+  filter.dispatchEvent(new Event("input", { bubbles: true }));
+  await settle();
+  expect(document.querySelector(".list-status-line")?.textContent).toContain("1 of 2 artists · 1 filter");
+  await press("Reset");
+  expect(document.querySelector(".list-status-line")).toBeNull();
+  expect(document.querySelectorAll("button.result")).toHaveLength(2);
+});
+
+it("puts the Relisten link of a phone row into that row's menu", async () => {
+  const main = document.createElement("main");
+  document.body.append(main);
+  const page = mount(LiveConcerts, { target: main, props: { allowed: true, entry: { artist: { name: artist.name } },
+    phoneNav: { types: [{ id: "concerts", label: "Concerts" }], type: "concerts", onType: () => undefined },
+    request: (async () => payload({ artists: [artist] })) as unknown as LiveConcertCall } });
+  cleanup = () => { void unmount(page); };
+  await settle();
+  await settle();
+  expect(document.querySelector("li.listing a")).toBeNull();
+  document.querySelector<HTMLButtonElement>(`[aria-label="More actions for ${artist.name}"]`)!.click();
+  await settle();
+  expect(document.querySelector<HTMLAnchorElement>("a.sheet-row")?.href).toBe(artist.url);
+});
