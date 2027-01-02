@@ -269,6 +269,29 @@ describe("SearchPanel", () => {
     expect(target.querySelectorAll(".compact-track")).toHaveLength(1);
   });
 
+  it("keeps old records under the other sources in All and says nothing when they fail", async () => {
+    const sources = ["archive78", "deezer"].map(id => ({ id, name: id, kinds: ["track"] }));
+    const row = (sourceId: string) => ({ id: sourceId, sourceId, kind: "track", title: "Song",
+      track: { id: sourceId, provider: sourceId, providerId: sourceId, title: "Song", artist: `${sourceId} band`, favorite: false } });
+    for (const failing of [false, true]) {
+      const late = deferred();
+      const searchSource = vi.fn(async ({ sourceIds: [sourceId] }: { sourceIds: string[] }) => {
+        if (sourceId === "deezer") await late.promise;
+        else if (failing) throw new Error("archive.org is unavailable");
+        return { complete: true, results: [row(sourceId!)], nextCursor: sourceId === "archive78" ? "2" : null };
+      });
+      const target = render({ initialSources: undefined, guest: true, hideLibrary: true, query: "Song", availableSources: sources, searchSource });
+      await settle();
+      late.resolve(undefined); await settle();
+      const rows = [...target.querySelectorAll(".compact-track")].map(element => element.textContent);
+      expect(rows).toHaveLength(failing ? 1 : 2);
+      expect(rows[0]).toContain("deezer band");
+      expect(target.textContent).not.toContain("archive.org is unavailable");
+      expect(target.textContent?.includes("All 78 rpm records")).toBe(!failing);
+      destroy?.(); destroy = undefined; document.body.innerHTML = ""; storage.clear();
+    }
+  });
+
   it("merges proven party tracks using only injected searches", async () => {
     const onQueue = vi.fn();
     const target = render({ initialSources: undefined, guest: true, query: "Song", onQueue,

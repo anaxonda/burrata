@@ -257,7 +257,7 @@
   import { visibleLyricsTrack as makeVisibleLyricsTrack, lyricsTrackWithPlaybackDuration, writableLyricsAsset } from "./lib/lyrics-request";
   import { autoplayTrackWithLibraryMetadata, createAutoplayMetadataLookup } from "./lib/autoplay-track-metadata";
   import { showSpotifyLinkNote } from "./lib/artist-fallback";
-  import { performerChoices, resolveSongArtist, storedArtist, type ArtistChoice } from "./lib/song-artist";
+  import { performerChoices, resolveSongArtist, storedArtist, type ArtistChoice, provenArtist } from "./lib/song-artist";
   import { withDeadline } from "./lib/deadline";
   import { ALBUM_LOOKUP_PENDING, albumLookupTimeout, albumHint, albumLookupArtist, youtubeMusicLeadArtist, freshSpotifyAlbumContext, normalizeArtistLookup, trackAlbumTarget, youtubeMusicArtist, exactYouTubeMusicTrack } from "./lib/album-navigation";
   import ArtistSourceOrder from "./ArtistSourceOrder.svelte";
@@ -2876,7 +2876,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function loadSearchAlbumTracks(release: ArtistReleaseRef, artistHint?: ArtistRef | null) {
     let artist = release.credits.find(credit => credit.artist && canOpenGuestCatalogProvider(credit.artist.provider))?.artist ?? artistHint;
     if (artist && !canOpenGuestCatalogProvider(artist.provider)) artist = undefined;
-    if (hostTools && !artist && !["discogs", "bandcamp", "youtube-music", "spotify", "monochrome"].includes(release.release.provider)) {
+    if (hostTools && !artist && !["discogs", "bandcamp", "youtube-music", "spotify", "monochrome", "archive78"].includes(release.release.provider)) {
       const name = release.credits.find(credit => credit.name.trim())?.name.trim();
       if (name && name.length <= 120) {
         const found = await searchArtists(name, 1);
@@ -9250,6 +9250,18 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const uniqueSpotifyCredits = completeSpotifyTrackCredits(track);
     if (uniqueSpotifyCredits.length === 1) { await openSpotifyTrackArtist(uniqueSpotifyCredits[0]!); return; }
     if (uniqueSpotifyCredits.length > 1) { artistChoices = uniqueSpotifyCredits; return; }
+    if (track.provider === "archive78" && hostTools) {
+      // A name on a record label proves nothing: without proof this is a search for the name.
+      if (track.artist === "Unknown performer") return void setNotice("Could not find this artist.");
+      const owner = navigationRequest;
+      const proven = await provenArtist(track, {
+        search: name => searchArtists(name, 1),
+        recording: candidates => artistFromSong(track, track.artist, candidates,
+          search => call("search_source", { ...search, cursor: null })),
+      });
+      if (request !== artistLinkRequest || owner !== navigationRequest) return;
+      return proven ? discoverArtistRef(proven, "overview", [], track.artist) : searchForArtist(track.artist);
+    }
     const started = Date.now();
     void openSharedArtistByName(track.artist, track);
     const owner = navigationRequest;
@@ -9323,7 +9335,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       return discoverArtistRef(result.artist, "overview", [], track.artist);
     }
     if (result) { artistChoices = result.choices; return; }
-    query = track.artist.trim();
+    searchForArtist(track.artist);
+  }
+  function searchForArtist(name: string) {
+    query = name.trim();
     catalogSearchSource = "all";
     catalogSearchKind = "artists";
     catalogSearchRequest++;

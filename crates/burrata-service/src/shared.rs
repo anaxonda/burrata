@@ -279,6 +279,12 @@ async fn tracks_of_release(
             &release.release.id,
         )
         .await?
+    } else if release.release.provider == burrata_providers::archive78::PROVIDER {
+        burrata_providers::archive78::record(
+            &burrata_providers::archive78::default_fetch(),
+            &release.release.id,
+        )
+        .await?
     } else if browse {
         artists
             .browse_release_tracks(release, artist, credentials)
