@@ -586,6 +586,13 @@ fn without_null_arguments(name: &str, schema: Option<&Value>, mut arguments: Val
 }
 
 pub async fn call(ctx: &ServiceCtx, name: &str, arguments: Value) -> Result<Value, CommandError> {
+    // Every host goes through here, the app's own automation server too.
+    if window_only(name) && !ctx.caller.shows_host_paths() {
+        return Err(CommandError::new(
+            crate::ErrorCode::UnknownTool,
+            format!("Unknown tool: {name}"),
+        ));
+    }
     crate::share_sync::ensure_started(&ctx.store);
     let spec = crate::catalog::registry().lookup(name);
     let arguments = without_null_arguments(name, spec.map(|s| &s.input_schema), arguments);

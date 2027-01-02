@@ -7413,6 +7413,7 @@ async fn list_tools(
         .filter(|spec| {
             scope.principal().lists_tool(&spec.name, Some(spec.scope))
                 && (ui_control || !spec.drives_ui())
+                && !burrata_service::handlers::window_only(&spec.name)
         })
         .map(burrata_service::CommandSpec::tool_definition)
         .collect();
@@ -7441,6 +7442,7 @@ async fn list_commands(
         scope.principal().lists_tool(&spec.name, Some(spec.scope))
             && permissions.is_none_or(|permissions| permissions.allows(spec.scope))
             && (ui_control || !spec.drives_ui())
+            && !burrata_service::handlers::window_only(&spec.name)
     })
 }
 
