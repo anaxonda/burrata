@@ -83,7 +83,7 @@ mod tests {
         for foreign in [
             "evil.example",
             "127.0.0.1.evil.example:80",
-            "192.168.1.5:80",
+            "203.0.113.5:80",
         ] {
             headers.insert(header::HOST, foreign.parse().unwrap());
             assert!(!may_quit(&headers, "full"), "{foreign}");
