@@ -385,6 +385,10 @@ h3 {
   color: var(--accent);
   animation: pulse 1s infinite;
 }
+html.stepped-motion .busy {
+  animation-play-state: paused;
+  animation-delay: calc(0ms - var(--motion-at, 0s));
+}
 @keyframes pulse {
   50% {
     opacity: 0.4;

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { stepMotion } from "./lib/step-motion";
   export type StreamMediaAnalysisActionState = "idle" | "starting" | "running" | "finalizing";
   let { eligible, state = "idle", status = "", onStart, onCancel }: {
     eligible: boolean;
@@ -38,7 +39,7 @@
     onclick={() => cancelable ? onCancel() : state === "idle" && eligible ? onStart() : undefined}
   >
     {#if busy}
-      <svg class="stream-analysis-spinner" aria-hidden="true" viewBox="0 0 24 24" fill="none">
+      <svg class="stream-analysis-spinner" use:stepMotion={{ moving: true }} aria-hidden="true" viewBox="0 0 24 24" fill="none">
         <circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-opacity=".28" stroke-width="2" />
         <path d="M20.5 12a8.5 8.5 0 0 0-8.5-8.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
       </svg>
@@ -61,6 +62,7 @@
   button { display:inline-flex; align-items:center; gap:.45rem; padding:.4rem .65rem; min-height:2rem; }
   svg { width:1.1rem; height:1.1rem; flex:none; }
   .stream-analysis-spinner { animation:spin 1s linear infinite; }
+  :global(html.stepped-motion) .stream-analysis-spinner { animation-play-state:paused; animation-delay:calc(0ms - var(--motion-at,0s)); }
   @keyframes spin { to { transform:rotate(360deg); } }
   @media (prefers-reduced-motion:reduce) { .stream-analysis-spinner { animation:none; } }
 </style>

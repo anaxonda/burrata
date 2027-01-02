@@ -866,6 +866,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
     removeItem: (key: string) => localStorage.removeItem(key),
   };
   import { call, desktop, playable, listen, capabilities, supports, transport } from "./lib/api";
+  import { watchWindowIdle } from "./lib/window-idle.svelte";
+  import { stepMotion } from "./lib/step-motion";
   import { confirmDialog } from "./lib/confirm.svelte";
   /** True only inside the Tauri app (the startup handshake, backup hydration and native playback adoption are desktop-only). */
   const tauriApp = () => capabilities().tauri;
@@ -3587,6 +3589,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     void refreshPlayingTrackDetection();
     return cancelPlayingTrackDetection;
   });
+  onMount(()=>capabilities().tauri ? watchWindowIdle() : undefined);
   // The second-by-second look is only for a loaded recording.
   const trackDetectionHasOwner=$derived(Boolean(currentPlayingTrackDetectionOwner()));
   $effect(()=>{
@@ -15255,7 +15258,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       <div class="header-actions">
                 {#if phoneHomeShown}<button aria-label="Library settings" onclick={() => void phoneSettings()}><SettingsIcon size={22} /></button>{/if}
         {@render collectionTopPlay()}
-        {#if busy}<span class="busy">Working…</span>{/if}
+        {#if busy}<span class="busy" use:stepMotion={{ moving: true }}>Working…</span>{/if}
         {#if view === "library" && !phone && (hostTools || guestCanStartParty)}
           <details use:dismissDetails class="library-tools header-library-tools"><summary class="dropdown-trigger" aria-label="Page options" title="Page options">Page options</summary><div class="dropdown-menu" use:closeOnChoice>{#if webFullscreen.kind !== "none"}<button class="dropdown-option" onclick={runWebFullscreen}>{documentFullscreen ? "Exit full screen" : "Full screen"}</button>{/if}{#if hostTools}<button class="dropdown-option" onclick={openPlaylistImport}>Import charts or playlists</button><button class="dropdown-option" onclick={() => showEnrichmentReview = true}>Review suggestions</button><button class="dropdown-option" onclick={() => showLibraryCleanup = true}>Review unsorted entries</button>{/if}{@render startPartyEntry("dropdown-option")}
             {#if hostTools}
