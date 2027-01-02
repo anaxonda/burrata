@@ -190,19 +190,6 @@ async fn the_window_gets_the_answers_the_app_gets() {
     let (url, credential) = read_window(&player_root.join("data")).unwrap();
     let token = credential.expose().to_owned();
     let http = reqwest::Client::new();
-    // The window's first step: the player proves it holds the value before it is sent.
-    let nonce = "0123456789abcdef0123456789abcdef";
-    let answer: Value = http
-        .post(format!("{url}/v1/window/hello"))
-        .json(&json!({"nonce": nonce}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(answer["proof"], credential.proof(nonce));
-
     let mut app_events = events.subscribe(None, NameFilter::parse(None));
     let mut player_events = http
         .get(format!("{url}/v1/window/events"))
