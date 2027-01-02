@@ -147,9 +147,18 @@ const LIBRARY_INIT_SQL: &str = "        CREATE TABLE IF NOT EXISTS library_entit
         CREATE TRIGGER IF NOT EXISTS library_entities_save_delete AFTER DELETE ON library_entity_saves BEGIN UPDATE library_entity_state SET dirty=1; END;
         CREATE TRIGGER IF NOT EXISTS library_entities_save_update AFTER UPDATE ON library_entity_saves BEGIN UPDATE library_entity_state SET dirty=1; END;
         CREATE TRIGGER IF NOT EXISTS library_entities_asset_insert AFTER INSERT ON local_assets BEGIN UPDATE library_entity_state SET dirty=1; END;
-        CREATE TRIGGER IF NOT EXISTS library_entities_asset_update AFTER UPDATE ON local_assets BEGIN UPDATE library_entity_state SET dirty=1; END;
+        DROP TRIGGER IF EXISTS library_entities_asset_update;
+        CREATE TRIGGER library_entities_asset_update AFTER UPDATE ON local_assets
+          WHEN NEW.id IS NOT OLD.id OR NEW.recording_id IS NOT OLD.recording_id OR NEW.path IS NOT OLD.path OR NEW.hash IS NOT OLD.hash
+            OR (NEW.payload IS NOT OLD.payload AND CASE WHEN json_valid(NEW.payload) AND json_valid(OLD.payload)
+              THEN json_remove(NEW.payload,'$.sampleRate','$.channels','$.bitDepth','$.sizeBytes','$.bitrateOrigin','$.sourceBitrate','$.sourceCodec','$.processing','$.track.provenance.localAudioFactsHash','$.track.provenance.directoryBrowserFingerprint') IS NOT json_remove(OLD.payload,'$.sampleRate','$.channels','$.bitDepth','$.sizeBytes','$.bitrateOrigin','$.sourceBitrate','$.sourceCodec','$.processing','$.track.provenance.localAudioFactsHash','$.track.provenance.directoryBrowserFingerprint')
+              ELSE 1 END)
+          BEGIN UPDATE library_entity_state SET dirty=1; END;
         CREATE TRIGGER IF NOT EXISTS library_entities_asset_delete AFTER DELETE ON local_assets BEGIN UPDATE library_entity_state SET dirty=1; END;
-        CREATE TRIGGER IF NOT EXISTS library_entities_autotag_update AFTER UPDATE ON asset_autotags BEGIN UPDATE library_entity_state SET dirty=1; END;
+        DROP TRIGGER IF EXISTS library_entities_autotag_update;
+        CREATE TRIGGER library_entities_autotag_update AFTER UPDATE ON asset_autotags
+          WHEN NEW.status IS NOT OLD.status OR NEW.payload IS NOT OLD.payload
+          BEGIN UPDATE library_entity_state SET dirty=1; END;
         CREATE TRIGGER IF NOT EXISTS library_entities_alias_insert AFTER INSERT ON library_entity_aliases BEGIN UPDATE library_entity_state SET dirty=1; END;
         CREATE TRIGGER IF NOT EXISTS library_entities_mapping_insert AFTER INSERT ON artist_mappings BEGIN UPDATE library_entity_state SET dirty=1; END;
         CREATE TRIGGER IF NOT EXISTS library_entities_mapping_update AFTER UPDATE ON artist_mappings BEGIN UPDATE library_entity_state SET dirty=1; END;

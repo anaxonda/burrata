@@ -315,3 +315,46 @@ fn a_rebuild_that_read_the_users_change_no_longer_counts_it_as_waiting() {
     store.refresh_library_entities_if_dirty().unwrap();
     assert_eq!(store.library_entities_change().unwrap(), 0);
 }
+
+// Rebuilding the artist and album lists costs seconds in a large library, so a
+// write that changes nothing they show must not ask for it.
+#[test]
+fn only_writes_the_lists_can_see_ask_for_a_rebuild() {
+    let (directory, store) = library(2);
+    let other = Connection::open(directory.path().join("library.sqlite")).unwrap();
+    let asks = |write: &str| {
+        other
+            .execute("UPDATE library_entity_state SET dirty=0", [])
+            .unwrap();
+        assert!(other.execute(write, []).unwrap() > 0, "{write}");
+        let dirty: i64 = other
+            .query_row("SELECT dirty FROM library_entity_state", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        dirty != 0
+    };
+    let payload =
+        |change: &str| format!("UPDATE local_assets SET payload={change} WHERE id='asset-00000'");
+    for write in [
+        payload("payload"),
+        payload(
+            "json_set(payload,'$.sampleRate',44100,'$.channels',2,'$.bitDepth',16,'$.sizeBytes',5)",
+        ),
+        payload("json_set(payload,'$.track.provenance.localAudioFactsHash','song-00000')"),
+        payload("json_set(payload,'$.track.provenance.directoryBrowserFingerprint','x')"),
+        "UPDATE local_assets SET path=path,hash=hash WHERE id='asset-00000'".into(),
+    ] {
+        assert!(!asks(&write), "{write}");
+    }
+    for write in [
+        payload("json_set(payload,'$.track.album','Another album')"),
+        payload("json_set(payload,'$.durationSeconds',201)"),
+        payload("json_set(payload,'$.finalBitrate',900)"),
+        "UPDATE local_assets SET path=path||'.moved' WHERE id='asset-00000'".into(),
+        "UPDATE local_assets SET hash='changed' WHERE id='asset-00000'".into(),
+        "DELETE FROM local_assets WHERE id='asset-00001'".into(),
+    ] {
+        assert!(asks(&write), "{write}");
+    }
+}
