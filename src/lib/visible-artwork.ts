@@ -4,6 +4,8 @@ export type ArtworkLookup = {
   key: string;
   load: () => Promise<string | null>;
   validate?: (value: unknown) => string | null;
+  /** For long lists: "there is none" is remembered too, and a row scrolled away before its turn is not asked for. */
+  keepNone?: boolean;
 };
 
 const cache = new Map<string, string>();
@@ -12,14 +14,16 @@ const waiting = new Set<() => void>();
 const maxConcurrent = 2;
 
 export function observeArtwork(node: HTMLElement, request: ArtworkLookup & { apply: (url: string) => void }) {
-  let active = true;
+  let active = true, started = false;
   const apply = (url: string | null) => { if (active && url) request.apply(url); };
 
   function start() {
-    if (!active) return;
+    if (!active || started) return;
+    started = true;
+    observer?.disconnect();
     const cached = cache.get(request.key);
-    if (cached) {
-      apply(cached);
+    if (cached !== undefined) {
+      apply(cached || null);
       return;
     }
     const existing = inFlight.get(request.key);
@@ -27,12 +31,14 @@ export function observeArtwork(node: HTMLElement, request: ArtworkLookup & { app
       void existing.then(apply);
       return;
     }
-    const pending = Promise.resolve().then(request.load).then(request.validate ?? safeArtworkUrl).catch(() => null);
+    let failed = false;
+    const pending = Promise.resolve().then(request.load).then(request.validate ?? safeArtworkUrl).catch(() => { failed = true; return null; });
     inFlight.set(request.key, pending);
     void pending.then(url => {
       inFlight.delete(request.key);
-      if (url) {
-        cache.set(request.key, url);
+      // A failed request is not "none": the row asks again next time.
+      if (url || (request.keepNone && !failed)) {
+        cache.set(request.key, url ?? "");
         if (cache.size > 400) cache.delete(cache.keys().next().value!);
       }
       apply(url);
@@ -49,8 +55,10 @@ export function observeArtwork(node: HTMLElement, request: ArtworkLookup & { app
     else waiting.add(start);
   };
   const observer = typeof IntersectionObserver === "function" ? new IntersectionObserver(entries => {
-    if (!entries.some(entry => entry.isIntersecting)) return;
-    observer?.disconnect();
+    // Entries come oldest first: the last one says where the row is now.
+    const visible = request.keepNone ? entries[entries.length - 1]?.isIntersecting : entries.some(entry => entry.isIntersecting);
+    if (!visible) { waiting.delete(start); return; }
+    if (!request.keepNone) observer?.disconnect();
     schedule();
   }, { rootMargin: "120px" }) : null;
   if (observer) observer.observe(node);

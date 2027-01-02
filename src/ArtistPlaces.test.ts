@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 // @ts-expect-error Exercise Svelte's browser runtime in jsdom.
 import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 // @ts-expect-error Match the component to the browser runtime used above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import ArtistPlaces from "./ArtistPlaces.svelte";
+import { artistPictures } from "./lib/artist-pictures.svelte";
 import musicBrainzCountries from "../crates/burrata-providers/src/artists/musicbrainz-countries.json";
 import { emptyPlaceBrowse, initialArtistPlaces, stripArtistPlaces, type ArtistArea, type ArtistPlace } from "./lib/artist-places";
 import type { RegionalChart } from "./lib/regional-song-chart-types";
@@ -27,6 +28,8 @@ async function close() {
   document.body.innerHTML = "";
 }
 afterEach(close);
+// These count the place requests; pictures have their own tests.
+beforeEach(() => { artistPictures.show = false; });
 
 async function settle() {
   for (let cycle = 0; cycle < 8; cycle++) { await Promise.resolve(); await tick(); }
@@ -41,7 +44,7 @@ function setup(props: Record<string, unknown>) {
     api: instance as unknown as ReturnType<typeof ArtistPlaces>,
     button: (text: string) => [...target.querySelectorAll<HTMLButtonElement>("button")].find(node => node.textContent?.trim() === text),
     action: (name: string) => target.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!,
-    rows: () => [...target.querySelectorAll<HTMLButtonElement>('[aria-label="Artists matching the selected place"] button')],
+    rows: () => [...target.querySelectorAll<HTMLButtonElement>('[aria-label="Artists matching the selected place"] .phone-row-main')],
     submit: (form = "form") => target.querySelector(form)!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
     input: (selector: string, value: string) => {
       const input = target.querySelector<HTMLInputElement>(selector)!;
@@ -91,7 +94,7 @@ it("confirms the exact area, retains sparse continuation, and restores a guest p
   view.button("Show more artists")!.click();
   await settle();
   expect(call).toHaveBeenLastCalledWith("list_artists_by_area", { areaMbid: place.mbid, relationship: "any", offset: 25, limit: 25 });
-  expect(view.rows()[0]!.textContent).toContain("Formed in Portland");
+  expect(view.rows()[0]!.textContent).toContain("Portland");
   expect(view.target.textContent).not.toContain("Wrong Portland");
   expect(view.button("Add country")).toBeUndefined();
   view.rows()[0]!.click();
@@ -183,8 +186,7 @@ it("starts Library Artists in its partial local scope and displays recorded coun
   expect(call).toHaveBeenLastCalledWith("library_artists_by_area", {
     areaMbid: country.mbid, countryCode: "US", relationship: "any", limit: 25, offset: 0,
   });
-  expect(view.rows()[0]!.textContent).toContain("Main association · Portland");
-  expect(view.rows()[0]!.textContent).toContain("Recorded country association · United States");
+  expect(view.rows()[0]!.textContent).toContain("Portland");
   expect(view.target.textContent).toContain("artists with known locations");
   expect(call).toHaveBeenCalledTimes(2);
   await close();
@@ -264,10 +266,6 @@ it("adds Argentina to Chile without reloading Chile, keeping Folk, worldwide pop
   await settle();
   expect(call).toHaveBeenLastCalledWith("get_artist_popularity", { artistMbids: [catalogB] });
   expect(view.rows().map(row => row.querySelector("strong")?.textContent)).toEqual(["Fixture Duo", "Fixture Ensemble"]);
-  expect(view.rows()[1]?.textContent).toContain("Recorded country association · Chile");
-  expect(view.rows()[1]?.textContent).toContain("Argentina · Formation");
-  expect(view.rows()[1]?.textContent).not.toContain("Formed in Argentina");
-  expect(view.rows()[1]?.textContent).toContain("Main association · Portland");
   expect(view.rows()[1]?.textContent).toContain("chilean folk, folk rock");
   expect(view.target.textContent).toContain("lifetime worldwide ListenBrainz listeners");
   expect(view.target.querySelector(".coverage > span:last-of-type")?.textContent).toContain("Worldwide listeners");
@@ -292,7 +290,7 @@ it("adds Argentina to Chile without reloading Chile, keeping Folk, worldwide pop
   await settle();
   expect(restored.rows().map(row => row.querySelector("strong")?.textContent)).toEqual(["Fixture Ensemble"]);
   expect(restored.rows()[0]?.textContent).not.toContain("Argentina · Formation");
-  expect(restored.rows()[0]?.textContent).toContain("Formed in Argentina");
+  expect(restored.rows()[0]?.textContent).toContain("Argentina");
   expect(call).toHaveBeenCalledTimes(calls);
 });
 
@@ -553,4 +551,29 @@ it("says when MusicBrainz is busy and marks a saved country answer", async () =>
   view.button("Retry")!.click();
   await settle();
   expect(view.target.textContent).toContain("Saved 2 days ago");
+});
+
+it("lists artists as shared rows with a picture per linked identity, and compact rows without pictures", async () => {
+  const group = { artist: { provider: "musicbrainz", id: "10000000-0000-4000-8000-000000000009" }, name: "Fixture Group", artistType: "Group",
+    beginDate: "1998-03", endDate: "2015", genres: ["folk", "cueca", "rock"], matchedBegin: false, matchedAssociated: true,
+    associatedArea: { mbid: "55555555-5555-4555-8555-555555555555", name: "Chile", areaType: "Country", countryCode: "CL" },
+    beginArea: { mbid: "44444444-4444-4444-8444-444444444444", name: "Santiago", areaType: "City", countryCode: "CL" } };
+  artistPictures.show = true;
+  const call = vi.fn(async (command: string) => command === "get_artist_artwork" ? { imageUrl: null, source: null }
+    : command === "search_artist_areas" ? { items: [{ mbid: "55555555-5555-4555-8555-555555555555", name: "Chile", areaType: "Country", countryCode: "CL" }], nextOffset: null, sourceTotal: 1 }
+    : { area: { mbid: "55555555-5555-4555-8555-555555555555", name: "Chile", areaType: "Country", countryCode: "CL" }, items: [group], nextOffset: null, sourceTotal: 1 });
+  const view = setup({ call, allowLibrary: false, allowPopularity: false, entry: { draft: "Chile" } });
+  await settle();
+  view.submit();
+  await settle();
+  view.choose("Chile");
+  await settle();
+  const row = view.target.querySelector(".artist-row")!;
+  expect(row.textContent).toContain("Group · Santiago · 1998–2015 · folk, cueca");
+  expect(row.querySelector(".phone-row-art")).not.toBeNull();
+  expect(row.querySelector('[aria-label="More actions for Fixture Group"]')).not.toBeNull();
+  expect(call).toHaveBeenCalledWith("get_artist_artwork", { artist: group.artist });
+  artistPictures.show = false;
+  await settle();
+  expect(view.target.querySelector(".artist-row.compact .image-frame")).toBeNull();
 });

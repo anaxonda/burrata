@@ -44,6 +44,7 @@ impl Store {
                         'begin-area', json_extract(payload,'$."begin-area"'),
                         'area', json_extract(payload,'$.area'),
                         'country', json_extract(payload,'$.country'),
+                        'life-span', json_extract(payload,'$."life-span"'),
                         'genres', json(CASE WHEN json_type(payload,'$.genres')='array'
                             AND length(CAST(json_extract(payload,'$.genres') AS BLOB)) <= 8192
                             THEN json_extract(payload,'$.genres') END),

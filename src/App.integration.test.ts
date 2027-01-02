@@ -15233,7 +15233,7 @@ describe("native playback frontend", () => {
         await click('.search-panel [data-tab-id="places"]');
         await submit("section.places .place-query input", "Canada");
         await click("section.places .country-shortcut, section.places ul .result");
-        await click("section.places .artists .result");
+        await click("section.places .artists .phone-row-main");
       } else {
         await click('.search-panel [data-tab-id="works"]');
         await submit(".works-discovery input", "Composer Fixture");

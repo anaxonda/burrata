@@ -25,7 +25,7 @@ export const GROUP_LABELS: Record<string, string> = { none: "None", track: "Trac
 export interface SortOption { id: SortId; label?: string; /** Shown but not selectable (the field is absent from the loaded list). */ disabled?: boolean; /** One order only: the sort menu offers no direction. */ fixed?: boolean }
 export interface Choice { id: string; label: string }
 /** A page-specific option that has no home in the fixed sections; drawn inside `section` as single-choice chips (or a select when long). */
-export interface ExtraFilter { id: string; label: string; section: "show" | "source" | "type" | "length"; choices: Choice[]; /** value meaning "no filter" */ none?: string; /** A typed value instead of choices (pass `choices: []`). */ input?: "number" | "text"; placeholder?: string; maxLength?: number; /** Accessible name when the visible label is too short. */ ariaLabel?: string; /** Always chips, however many choices. */ chips?: boolean; /** The page keeps this value (navigation state); it is never saved with the panel. */ transient?: boolean; }
+export interface ExtraFilter { id: string; label: string; section: "show" | "source" | "type" | "length"; choices: Choice[]; /** value meaning "no filter" */ none?: string; /** A typed value instead of choices (pass `choices: []`). */ input?: "number" | "text"; placeholder?: string; maxLength?: number; /** Accessible name when the visible label is too short. */ ariaLabel?: string; /** Always chips, however many choices. */ chips?: boolean; /** Several choices at once, kept as one comma separated value (ids hold no commas). `custom` also takes a typed value. */ multi?: { custom?: boolean; /** A long list is found by typing; the first choices are offered as chips. */ search?: boolean }; /** The page keeps this value (navigation state); it is never saved with the panel. */ transient?: boolean; }
 
 export interface ListFilterSpec {
   /** Persistence key: one per list. */
@@ -48,6 +48,13 @@ export interface ListFilterSpec {
   groups?: string[];
   defaultGroup?: string;
   extras?: ExtraFilter[];
+  /** For lists where every change costs a request: the panel edits a copy until this button is pressed. `problem` says why it cannot be. */
+  apply?: { label: string; problem?: (state: ListFilterState) => string };
+}
+
+/** The values of a `multi` extra filter. */
+export function chosenValues(state: ListFilterState, id: string): string[] {
+  return (state.extras[id] ?? "").split(",").map(value => value.trim()).filter(Boolean);
 }
 
 export interface ListFilterState extends ReleaseBounds {
@@ -105,7 +112,8 @@ export function describe(spec: ListFilterSpec, state: ListFilterState): ActiveCh
   if (spec.groups && state.group !== base.group) chips.push({ id: "group", label: `Group: ${GROUP_LABELS[state.group] ?? state.group}`, clear: s => ({ ...s, group: base.group }) });
   for (const extra of spec.extras ?? []) {
     const value = state.extras[extra.id] ?? extra.none ?? "";
-    if (value !== (extra.none ?? "")) chips.push({ id: `extra:${extra.id}`, label: `${extra.label}: ${extra.choices.find(choice => choice.id === value)?.label ?? value}`, clear: s => ({ ...s, extras: { ...s.extras, [extra.id]: extra.none ?? "" } }) });
+    const named = (id: string) => extra.choices.find(choice => choice.id === id)?.label ?? id;
+    if (value !== (extra.none ?? "")) chips.push({ id: `extra:${extra.id}`, label: `${extra.label}: ${extra.multi ? chosenValues(state, extra.id).map(named).join(", ") : named(value)}`, clear: s => ({ ...s, extras: { ...s.extras, [extra.id]: extra.none ?? "" } }) });
   }
   return chips;
 }
@@ -247,7 +255,7 @@ export function sanitize(spec: ListFilterSpec, saved: Partial<ListFilterState> |
   const ids = new Set((spec.sorts ?? []).map(sort => sort.id));
   const arr = <T extends string>(value: unknown, allowed: readonly T[] | undefined): T[] => Array.isArray(value) && allowed ? value.filter((item): item is T => allowed.includes(item as T)) : [];
   const extras = { ...base.extras };
-  for (const extra of spec.extras ?? []) { if (extra.transient) { delete extras[extra.id]; continue; } const value = saved.extras?.[extra.id]; if (typeof value === "string" && (extra.input || extra.choices.some(choice => choice.id === value))) extras[extra.id] = value; }
+  for (const extra of spec.extras ?? []) { if (extra.transient) { delete extras[extra.id]; continue; } const value = saved.extras?.[extra.id]; if (typeof value === "string" && (extra.input || extra.multi?.custom || (extra.multi ? value.split(",") : [value]).every(part => extra.choices.some(choice => choice.id === part)))) extras[extra.id] = value; }
   const typed = spec.length && typeof saved.bounds?.min === "string" && typeof saved.bounds?.max === "string" ? { min: saved.bounds.min, max: saved.bounds.max } : undefined;
   return {
     sort: typeof saved.sort === "string" && ids.has(saved.sort) ? saved.sort : base.sort,

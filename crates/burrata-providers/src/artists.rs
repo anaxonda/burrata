@@ -401,6 +401,15 @@ pub struct ArtistService {
     >,
 }
 
+fn artwork_chain_key(artist: &ArtistRef, origin: Option<&ArtistRef>) -> String {
+    format!(
+        "{}:{}|{}",
+        artist.provider,
+        artist.id,
+        origin.map_or(String::new(), |o| format!("{}:{}", o.provider, o.id))
+    )
+}
+
 impl ArtistService {
     pub fn new(store: Arc<Store>) -> Result<Self, String> {
         let client = Client::builder()
@@ -2068,6 +2077,21 @@ impl ArtistService {
         Ok(image)
     }
 
+    /// The step that found the cached chained picture: `own`, `origin`, `linked`, `name`, `homepage`.
+    /// A list that may only show identity-proven pictures leaves `name` out.
+    pub fn artist_artwork_source(
+        &self,
+        artist: &ArtistRef,
+        origin: Option<&ArtistRef>,
+    ) -> Option<String> {
+        self.store
+            .get_provider_cache(ARTWORK_CHAIN_CACHE, &artwork_chain_key(artist, origin))
+            .ok()
+            .flatten()?["source"]
+            .as_str()
+            .map(str::to_owned)
+    }
+
     /// Artist image with the fallback chain of [`crate::artist_artwork_chain`]:
     /// own provider, the origin context's artist, verified links, exact-name
     /// catalog matches, then the official homepage's `og:image`. A provider
@@ -2093,12 +2117,7 @@ impl ArtistService {
         if let Some(origin) = origin {
             validate_artist_ref(origin)?;
         }
-        let key = format!(
-            "{}:{}|{}",
-            artist.provider,
-            artist.id,
-            origin.map_or(String::new(), |o| format!("{}:{}", o.provider, o.id))
-        );
+        let key = artwork_chain_key(artist, origin);
         if let Some(cached) = self
             .store
             .get_provider_cache(ARTWORK_CHAIN_CACHE, &key)
