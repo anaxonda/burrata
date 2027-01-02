@@ -705,7 +705,7 @@ Left for whoever wires the window:
   player alone writes the keyring.
 - Without a window the companion's native host answers "Open Burrata".
 
-## The window so far (claude-69-thin-window, not compiled yet)
+## The window so far (claude-69-thin-window)
 
 `src-tauri/src/player_window/`, only with `BURRATA_SEPARATE_PLAYER=1`. It attaches to the library's
 player or starts one (`player_command` is the one place that names the program) and answers every
