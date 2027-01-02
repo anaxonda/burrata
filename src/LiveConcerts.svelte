@@ -1013,7 +1013,7 @@
       <section class="album-detail concert-detail" aria-label={`${current.show.venue?.name ?? "Concert"} concert`}>
         <AlbumHeader {compact} back={mobileBack} title={current.show.venue?.name ?? "Concert"} artists={[current.artist.name]}
           onArtist={tracks.onArtist && songs[0] ? () => void tracks.onArtist!(songs[0]!) : undefined}
-          meta={[concertDate(current.show.date), current.show.venue?.location, (mobileBack || sources.length < 2) && tapeName]}
+          meta={mobileBack ? [shortConcertDate(current.show.date), current.show.venue?.location] : [concertDate(current.show.date), current.show.venue?.location, sources.length < 2 && tapeName]}
           artworkUrl={songs[0]?.artworkUrl} ariaLabel="Concert overview" disabled={!songs.length} onPlay={() => play(songs)} onShuffle={shuffle}
           onSave={saveConcert} moreLabel="More concert actions" moreExpanded={menuOpen} onMore={openMenu}>
           {#if !mobileBack && sources.length > 1}
@@ -1024,7 +1024,7 @@
           {#if status}<p class="album-action-status" role="status">{status}</p>{/if}
         </AlbumHeader>
         {#if menuOpen}
-          <ActionSheet class="album-menu" label="Concert actions" title={current.show.venue?.name ?? "Concert"} subtitle={current.artist.name} closeLabel="Close concert actions"
+          <ActionSheet class="album-menu" label="Concert actions" title={current.show.venue?.name ?? "Concert"} subtitle={[current.artist.name, mobileBack && sources.length < 2 && tapeName].filter(Boolean).join(" · ")} closeLabel="Close concert actions"
             anchorRect={menuAnchor} groups={menuGroups(link)} onClose={() => menuOpen = false}>
             {#snippet extra()}
               {#if mobileBack && sources.length > 1}
@@ -1072,7 +1072,7 @@
 {#if rowMenu}
   <ActionSheet label="Show actions" title={rowMenu.title} closeLabel="Close show actions" anchorRect={rowMenu.point.rect} anchor={rowMenu.point.rect ? null : rowMenu.point} groups={[]} onClose={() => rowMenu = null}>
     {#snippet extra()}
-      <a class="sheet-row" href={rowMenu!.url} target="_blank" rel="noopener noreferrer" onclick={() => rowMenu = null}>Open on Relisten ↗</a>
+      <a class="sheet-row" href={rowMenu!.url} target="_blank" rel="noopener noreferrer" onclick={() => rowMenu = null}>Show on Relisten ↗</a>
     {/snippet}
   </ActionSheet>
 {/if}
