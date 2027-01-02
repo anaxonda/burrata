@@ -22,8 +22,8 @@ it("lists notes with their level, filters through the backend, edits and deletes
   instance = mount(LibraryNotes, { target: document.body, props: { query: "drop", onQuery } });
   await settle();
   expect(callMock).toHaveBeenCalledWith("notes_list", { args: { query: "drop", limit: 50 } });
-  expect([...document.querySelectorAll("li header strong")].map(node => node.textContent)).toEqual(["Marea — Fred again..", "Night drive"]);
-  expect([...document.querySelectorAll(".kind")].map(node => node.textContent)).toEqual(["This track", "Playlist"]);
+  expect([...document.querySelectorAll(".library-notes .phone-row-title")].map(node => node.textContent)).toEqual(["Marea — Fred again..", "Night drive"]);
+  expect([...document.querySelectorAll(".library-notes .phone-row-subtext")].map(node => node.textContent)).toEqual(["This track", "Playlist"]);
   expect(document.querySelector("li .note-body strong")?.textContent).toBe("great");
 
   [...document.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Note type"] button')].find(b => b.textContent === "Albums")!.click();
@@ -32,17 +32,22 @@ it("lists notes with their level, filters through the backend, edits and deletes
 
   const opened = vi.fn();
   window.addEventListener(OPEN_NOTE_EDITOR, opened);
-  document.querySelector<HTMLButtonElement>(".actions button")!.click();
+  const act = async (name: string) => {
+    document.querySelector<HTMLButtonElement>(".phone-row-menu")!.click(); await tick();
+    [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent?.trim() === name)!.click();
+  };
+  document.querySelector<HTMLButtonElement>(".phone-row-main")!.click();
+  await act("Edit");
+  expect(opened.mock.calls).toHaveLength(2);
   expect(opened.mock.calls[0]![0].detail.target).toMatchObject({ kind: "track", args: { targetKey: "key-n1" } });
   window.removeEventListener(OPEN_NOTE_EDITOR, opened);
 
-  const remove = document.querySelector<HTMLButtonElement>(".actions .danger")!;
-  remove.click(); await tick();
-  expect(document.querySelectorAll("li")).toHaveLength(1);
+  await act("Delete"); await tick();
+  expect(document.querySelectorAll(".library-notes .phone-row")).toHaveLength(1);
   expect(callMock).not.toHaveBeenCalledWith("notes_delete", expect.anything());
   undoRemoval(); await tick();
-  expect(document.querySelectorAll("li")).toHaveLength(2);
-  document.querySelector<HTMLButtonElement>(".actions .danger")!.click();
+  expect(document.querySelectorAll(".library-notes .phone-row")).toHaveLength(2);
+  await act("Delete");
   await commitRemoval(); await settle();
   expect(callMock).toHaveBeenCalledWith("notes_delete", { args: { kind: "track", targetKey: "key-n1" } });
 });
