@@ -14,6 +14,7 @@ import ListStatusLine from "./ListStatusLine.svelte";
   import ListRow from "./ListRow.svelte";
   import { libraryOriginLabel, matchesLibraryCopySource } from "./lib/library";
   import ActionMenu from "./ActionMenu.svelte";
+  import ListCount from "./ListCount.svelte";
   import BookmarkEditDialog from "./BookmarkEditDialog.svelte";
   import type { SeekBookmarkMarker } from "./lib/track-bookmarks";
   import { formatSeekTime } from "./lib/seek-preview";
@@ -137,7 +138,7 @@ import ListStatusLine from "./ListStatusLine.svelte";
   <div class="controls">
     <ListHeader dock bind:value={() => query, onQuery} ariaLabel="Filter bookmarks" listName="bookmarks" spec={filterSpec} bind:filter={filterState} sourceControls={onEntitySource ? entitySourcePicker : undefined} resultCount={items.length || !(loading || error) ? visible.length : undefined} noun="bookmark" trailing={mobileListActions}
       activeCount={Number(Boolean(onEntitySource && entitySource))} />
-    {#if (items.length || !(loading || error)) && (!phone || query || items.length !== total)}<small>{visible.length === items.length ? `${items.length} of ${total}` : `${visible.length} shown · ${items.length} of ${total} loaded`} bookmarks</small>{/if}
+    {#if (items.length || !(loading || error)) && (!phone || query || items.length !== total)}{#if visible.length === items.length}<ListCount shown={items.length} {total} noun="bookmark" />{:else}<small>{visible.length} shown · {items.length} of {total} loaded bookmarks</small>{/if}{/if}
   </div>
   <ListStatusLine spec={filterSpec} bind:filter={filterState} shown={visible.length} total={items.length} noun="bookmark" />
   {#if error}<PageError message={error} onRetry={() => void load(query)} />{/if}
