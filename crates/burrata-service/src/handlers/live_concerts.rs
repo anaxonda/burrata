@@ -236,8 +236,16 @@ async fn show(
         }
     }
     let store = ctx.store.clone();
+    // Read before leaving this call's thread, which takes who is calling with it.
+    let guest = burrata_store::storage::is_guest_call();
     tokio::task::spawn_blocking(move || {
         store.cache_missing_tracks(&tracks)?;
+        // Guests read concert listings from their own list, filled by what they opened.
+        if guest {
+            for track in &tracks {
+                store.remember_guest_concert_track(track)?;
+            }
+        }
         // The songs were saved when the concert opened, before their names were known.
         for track in &tracks {
             if track.provenance["concert"]["titleSource"].is_object()

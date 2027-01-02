@@ -167,6 +167,24 @@ pub fn library_track(detail: &ShowDetails, source: &Source, index: usize) -> Opt
     })
 }
 
+/// The song as the archive itself describes it, with nothing from this library.
+pub async fn public_track(relisten: &Relisten, provider_id: &str) -> Option<Track> {
+    let identity = Identity::parse(provider_id)?;
+    let detail = relisten
+        .load_show(&identity.artist_id, &identity.show_id)
+        .await
+        .ok()?;
+    let source = detail
+        .sources
+        .iter()
+        .find(|source| source.id == identity.source_id)?;
+    let index = source
+        .tracks
+        .iter()
+        .position(|song| song.id == identity.track_id)?;
+    library_track(&detail, source, index)
+}
+
 /// One request without following redirects: the status and where it points.
 pub type Hop = Arc<
     dyn Fn(Url) -> BoxFuture<'static, Result<(u16, Option<String>), &'static str>> + Send + Sync,

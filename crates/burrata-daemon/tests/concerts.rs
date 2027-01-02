@@ -145,6 +145,10 @@ async fn a_tape_song_keeps_its_identity_and_plays_only_from_its_tape() {
     assert_eq!(track.provenance["concert"]["sourceId"], TAPE);
     assert_eq!(track.provenance["downloadable"], false);
 
+    // Guests read their own list, filled when one of them opens the concert.
+    GUEST_CALLER
+        .scope(GuestSearchScope::default(), open_show(ctx))
+        .await;
     // Liked, in a playlist, in the saved queue and read for history: the same song.
     let public = ctx.store.public_catalog_track(&track.id).unwrap().unwrap();
     assert_eq!(
@@ -658,6 +662,48 @@ async fn a_concert_song_is_never_downloaded() {
     assert_eq!(zip["state"], "failed", "{zip}");
     // Refused before any lookup of the tape's files.
     assert!(ASKED.lock().unwrap().is_empty(), "{:?}", ASKED.lock());
+    shared.host.stop().await;
+    shared.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_gets_the_same_answer_whatever_the_owner_has_opened() {
+    let shared = shared().await;
+    let ctx = &shared.daemon.service.ctx;
+    let cookie = shared.guest().await;
+    // A song the owner will open and one a guest only asks to see.
+    let (seen, played) = (song_id(TAPE, 11), song_id(TAPE, 12));
+    let visible = || async {
+        shared
+            .post(&cookie, "/v1/web/records/visible")
+            .json(&json!({"trackIds": [seen.replace("%3A", ":")]}))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let stream = |id: String| {
+        let request = shared.get(&cookie, &format!("/v1/stream/{id}"));
+        async move { request.send().await.unwrap().status().as_u16() }
+    };
+    let before = visible().await;
+    // Never opened by anyone here: a public concert song still plays. Its file server
+    // sends the player away in this fixture, so nothing is fetched.
+    let first = stream(played.clone()).await;
+    assert_ne!(first, 403);
+
+    let result = open_show(ctx).await;
+    let track: Track =
+        serde_json::from_value(result["sources"][0]["tracks"][0]["track"].clone()).unwrap();
+    let mut edited = track.clone();
+    edited.title = "My private name".into();
+    ctx.store.cache_track(&edited).unwrap();
+    ctx.store.set_favorite(&edited, true).unwrap();
+
+    assert_eq!(visible().await, before, "the owner's catalog shows through");
+    assert_eq!(stream(played.clone()).await, first);
     shared.host.stop().await;
     shared.daemon.shutdown().await;
 }
