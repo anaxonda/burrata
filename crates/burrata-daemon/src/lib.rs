@@ -23,6 +23,7 @@ pub mod discovery;
 pub mod dns;
 pub mod embedded;
 pub mod guest_access;
+pub mod guest_activity;
 pub mod hooks;
 pub mod hosts;
 pub mod http;

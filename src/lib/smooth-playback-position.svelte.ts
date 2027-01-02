@@ -1,4 +1,5 @@
 import { pageVisibility } from "./page-visibility.svelte";
+import { windowIdle } from "./window-idle.svelte";
 
 /** Animate only the seek control, keeping backend updates and app state unchanged. */
 export function smoothPlaybackPosition(read: () => { position: number; duration: number; playing: boolean; identity: unknown }) {
@@ -7,6 +8,8 @@ export function smoothPlaybackPosition(read: () => { position: number; duration:
     const { position, duration, playing, identity } = read();
     void identity;
     const anchor = Number.isFinite(position) ? Math.max(0, Math.min(duration || 0, position)) : 0;
+    // A window nobody uses shows whole seconds.
+    if (windowIdle.idle) { value = Math.floor(anchor); return; }
     value = anchor;
     if (!playing || duration <= 0 || pageVisibility.hidden) return;
     const started = performance.now();
