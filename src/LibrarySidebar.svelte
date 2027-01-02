@@ -541,7 +541,7 @@
         {#if matchesPlaylist(playlistNames[downloadsId], collections.find(item=>item.id===downloadsId)?.name, "Downloads")}<button class="playlist-card" data-kind="history" class:active={activeCollectionId===downloadsId || view === "downloads"} onclick={()=>{onPlaylist(downloadsId);closeDrawer();}} oncontextmenu={(event)=>{event.preventDefault();onPlaylistContext?.(downloadsId,event);}}><span class="playlist-glyph" aria-hidden="true">↓</span><span class="playlist-copy"><strong>{playlistNames[downloadsId]??collections.find(item=>item.id===downloadsId)?.name??"Downloads"}</strong><small>{collections.find(item=>item.id===downloadsId)?.trackCount??0} tracks</small></span>{#if activeJobs>0}<span class="jobs-count" aria-label={`${activeJobs} active download jobs`}>{activeJobs}</span>{/if}</button>{/if}
         <!-- A long list draws only the rows near the visible part; each row is a picture and several elements. -->
         {#if filteredPersonalCollections.length > WINDOWED_PLAYLISTS}
-          <VirtualResults items={filteredPersonalCollections} itemKey={(item) => item.id} estimateHeight={() => phoneRows ? 60 : 49} scrollKey="library-sidebar" regionKey="playlists" scrollRootSelector=".library-scroll" ariaLabel="Your playlists">
+          <VirtualResults items={filteredPersonalCollections} itemKey={(item) => item.id} estimateHeight={() => phoneRows ? 60 : 49} scrollKey="library-sidebar" regionKey="playlists" scrollRootSelector=".library-scroll" ariaLabel="Your playlists" asList>
             {#snippet children(collection)}{@render personalCard(collection)}{/snippet}
           </VirtualResults>
         {:else}

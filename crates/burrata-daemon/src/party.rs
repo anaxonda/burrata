@@ -1793,11 +1793,21 @@ impl Party {
         if CALLER.try_with(Device::is_party_guest).unwrap_or(false) {
             hide_temporary_station(value);
         }
-        // Every guest gets the listed fields only, whatever the library setting.
+        // Every guest gets the listed fields only, whatever the library setting,
+        // and of the matching only that another version is playing.
+        let notice = [
+            &value["candidate"]["sourceMetadata"]["matching"],
+            &value["quality"]["matching"],
+        ]
+        .into_iter()
+        .find_map(burrata_core::other_version::guest_notice);
         let Some(object) = value.as_object_mut() else {
             return;
         };
         object.retain(|key, _| GUEST_PLAYBACK_FIELDS.contains(&key.as_str()));
+        if let Some(notice) = notice {
+            object.insert("quality".into(), json!({"matching": notice}));
+        }
         // Saved music decides whether a party also sees queue rows as they are.
         let settings = current_settings(ctx);
         if !CALLER.try_with(Device::is_party_guest).unwrap_or(false)

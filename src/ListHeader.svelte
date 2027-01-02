@@ -12,13 +12,15 @@
   import { dismissable } from "./lib/dismiss";
   import { sortLabel } from "./lib/list-filters";
   import { activeCount as specActiveCount, countLabel as formatCount, saveState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
-  let { spec, filter = $bindable(), resultCount, noun = "track", onFilterChange, value = $bindable(""), listName, options, sourceControls, trailing, activeCount = 0, ariaLabel, oninput, onOptionsOpen, onClear, dock = false, totalCount, compact = false, sortName, actions, lead, sortText = false }: {
+  let { spec, filter = $bindable(), resultCount, noun = "track", onFilterChange, value = $bindable(""), listName, options, sourceControls, trailing, activeCount = 0, ariaLabel, oninput, onOptionsOpen, onClear, dock = false, totalCount, compact = false, sortName, actions, lead, sortText = false, fieldInPanel = false }: {
     /** Phone: this takes the place of the text field, which then opens with the filter options. */
     lead?: Snippet;
     /** Write the current order beside the sort icon. */
     sortText?: boolean;
     /** Dialogs and small sections: only the sort and filter buttons, no text field. `ariaLabel` then names the filter button. */
     compact?: boolean;
+    /** With `compact`: the text field is the first thing in the filter panel. */
+    fieldInPanel?: boolean;
     /** Accessible name of the sort button's menu when "Sort" alone is ambiguous. */
     sortName?: string;
     /** Page actions that stay visible between the field and the sort button. */
@@ -56,10 +58,11 @@
   // With sort in its own toolbar control, the options button only stays when the panel has something else to show.
   const panelHasMore = $derived(Boolean(spec && (spec.show?.length || spec.sources?.length || spec.types?.length || spec.length || spec.views?.length || spec.groups?.length || spec.extras?.length || sourceControls || spec.gridCards)));
   const leading = $derived(Boolean(phone && lead && !compact));
-  const hasOptions = $derived(Boolean(leading || options || (spec && filter && (!hasSort || panelHasMore))));
+  const panelField = $derived(leading || compact && fieldInPanel);
+  const hasOptions = $derived(Boolean(panelField || options || (spec && filter && (!hasSort || panelHasMore))));
   // With sort in its own control the panel only filters; page-supplied `options` may still hold both.
   const panelName = $derived(spec && filter ? "Filter" : "Sort and filter");
-  const badge = $derived((leading && value.trim() ? 1 : 0) + activeCount + (spec && filter ? specActiveCount(spec, filter) : 0));
+  const badge = $derived((panelField && value.trim() ? 1 : 0) + activeCount + (spec && filter ? specActiveCount(spec, filter) : 0));
   function filterChanged(next: ListFilterState) { if (spec) saveState(spec, next); onFilterChange?.(next); }
   let open = $state(false);
   // With an apply step the panel edits this copy, taken each time it opens.
@@ -270,7 +273,7 @@
 {/snippet}
 
 {#snippet filterControls()}
-  {#if leading}<div class="list-header-sheet-field">{@render field()}</div>{/if}
+  {#if panelField}<div class="list-header-sheet-field">{@render field()}</div>{/if}
   {#if spec && filter}
     <div class="list-option-controls"><FilterPanel noDefaults={compact} {spec} {sourceControls} hideSort={hasSort} bind:filter={() => spec.apply ? draft ?? filter! : filter!, next => { if (spec.apply) draft = next; else filter = next; }} count={shownCount} {noun} onchange={spec.apply ? undefined : filterChanged} onApply={spec.apply ? applyDraft : undefined} externalActive={activeCount > 0} onExternalReset={onClear} /></div>
   {:else if options}
@@ -288,9 +291,10 @@
   {/if}
   {#if hasOptions}
     <span class="list-header-tools">
-      <button type="button" class="icon-button list-header-options" class:active={shownActive > 0} aria-label={compact ? shownAria ?? panelName : panelName} aria-describedby={shownActive > 0 ? countDescriptionId : undefined} aria-haspopup="dialog" aria-expanded={open} bind:this={trigger} onclick={openPanel}>
+      <button type="button" class="icon-button list-header-options" class:active={shownActive > 0} aria-label={compact && !fieldInPanel ? shownAria ?? panelName : panelName} aria-describedby={shownActive > 0 ? countDescriptionId : undefined} aria-haspopup="dialog" aria-expanded={open} bind:this={trigger} onclick={() => { open = !open; if (open) onOptionsOpen?.(); }}>
         <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4" /></svg>
       </button>
+      {#if compact && shownActive > 0}<span class="list-header-badge" aria-hidden="true">{shownActive}</span>{/if}
       {#if shownActive > 0}<span class="sr-only" id={countDescriptionId}>{shownActive} active {shownActive === 1 ? "filter" : "filters"}</span>{/if}
       {#if !phone}
         <div class="list-header-popover" class:floating bind:this={popover} popover="manual" role="dialog" aria-label={panelName} hidden={!open}
@@ -334,6 +338,7 @@
   .list-header-options { --btn-height: 44px; position: relative; height: 44px; }
   .list-header-options[aria-expanded="true"] { background: var(--button-down); }
   .list-header-options.active { color: var(--accent); border-color: var(--accent); }
+  .list-header-badge { position: absolute; top: -5px; right: -5px; display: grid; place-items: center; min-width: 18px; height: 18px; border-radius: 9px; background: var(--accent); color: var(--accent-ink); font-size: 11px; font-weight: 700; pointer-events: none; }
   .list-header-popover[hidden] { display: none; }
   .list-header-popover { position: absolute; z-index: 30; top: 100%; right: 0; display: flex; flex-direction: column; gap: 8px; width: min(22rem, calc(100vw - 16px)); max-height: min(32rem, calc(100dvh - 16px)); padding: 10px; box-sizing: border-box; background: var(--panel, #1b1d20); color: var(--text); border: 1px solid var(--border, #383d43); border-radius: var(--preset-corner, 8px); }
   .list-header-popover.floating { position: fixed; inset: auto; margin: 0; overflow: hidden; }

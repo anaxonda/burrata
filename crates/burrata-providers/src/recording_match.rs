@@ -15,9 +15,9 @@ fn observe(phase: MatchPhase, action: &mut dyn FnMut()) {
 
 pub use burrata_core::recording_match::{
     alternative_rank, candidate_has_version_marker, candidate_is_official_or_verified_artist,
-    native_catalog_annotation_source, request_has_version_marker, runtime_close,
-    same_retrieval_title, search_plausibility_penalty, semantic_version,
-    soundcloud_purchase_release_id, verified_soulseek_folder_artist,
+    classical_release_confirmed, classical_release_decides, native_catalog_annotation_source,
+    request_has_version_marker, runtime_close, same_retrieval_title, search_plausibility_penalty,
+    semantic_version, soundcloud_purchase_release_id, verified_soulseek_folder_artist,
     youtube_presenter_inspection_hint, youtube_title_performer_inspection_hint, EVALUATOR_VERSION,
 };
 pub use burrata_core::recording_match::{

@@ -768,3 +768,164 @@ fn pop_request_with_a_credited_featured_artist_control() {
     let assessment = assess(&track, &wrong, MatchLevel::Balanced, MatchStage::Resolved);
     assert_ne!(assessment.action, MatchAction::Accept, "{assessment:?}");
 }
+
+/// The owner's failed playback of 1 January 2027: the request, and the 21
+/// YouTube and 2 SoundCloud captions the search returned. The flag says
+/// whether the source's artist data named the requested performer.
+const BALLADE: &str = "Ballade n° 3 en la bémol majeur op. 47";
+const BALLADE_SECONDS: f64 = 459.973;
+#[rustfmt::skip]
+const BALLADE_RESULTS: [(&str, f64, bool); 23] = [
+    ("Chopin: Ballade no. 3 en la bémol majeur op. 47 - Claudio Arrau", 480.0, false),
+    ("Chopin Ballade No. 3 In A flat major, Op. 47 - Claudio Arrau", 470.0, false),
+    ("Chopin | Ballade N°3, Op.47 | Claudio Arrau (1984)", 486.0, false),
+    ("Chopin Ballade No. 3 in A flat major, Op. 47 - Claudio Arrau", 481.0, false),
+    ("Frédéric Chopin (1810-1849) : Ballade No.3 in A flat major Op.47 - Claudio Arrau (p) 1939", 415.0, false),
+    ("Arrau plays Chopin - Ballade Nº3 in A-flat major, Op. 47", 480.0, false),
+    ("Chopin, Ballade N°3 Op.47 - Simon Bürki", 459.0, false),
+    ("Arrau plays Chopin - Ballade Nº3 in A-flat major, Op. 47", 838.0, false),
+    ("Arrau plays Chopin - Ballade Nº3 in A-flat major, Op. 47", 838.0, false),
+    ("Arrau plays Chopin - Ballade Nº3 in A-flat major, Op. 47", 838.0, false),
+    ("Arrau plays Chopin - Ballade Nº3 in A-flat major, Op. 47", 838.0, false),
+    ("Arrau plays Chopin Ballade No. 3 in A flat major (1939)", 409.0, false),
+    ("Chopin, Ballade no. 3: Arrau, 1939", 408.0, false),
+    ("Chopin: Ballade No. 3 in A-Flat Major, Op. 47", 463.0, true),
+    ("Chopin - Ballade No.3 in A flat Major Op.47", 448.0, false),
+    ("Chopin - Ballade No.3 Op.47 in A flat Major", 463.0, false),
+    ("Chopin - Ballade No. 3 in A-flat major, Op. 47", 466.0, false),
+    ("Ballade No. 3 in A-Flat Major, Op. 47", 412.0, true),
+    ("Ballade No. 3 in A-Flat Major, Op. 47", 409.0, true),
+    ("Ballade No. 3 in A-Flat Major, Op. 47", 444.0, false),
+    ("Krystian Zimerman - Chopin - Ballade No. 3 in A flat major, Op. 47", 423.0, false),
+    ("CHOPIN - Ballade n° 3 en La bémol majeur, op. 47 - Philippe Bianconi", 462.41, false),
+    ("03 - Ballade n°3 en la bémol majeur op.47 - Ivan Moravec", 474.14, false),
+];
+
+fn ballade_candidate(title: &str, duration: f64, named: bool) -> Candidate {
+    let mut candidate = Candidate {
+        id: "youtube:abcdefghijk".into(),
+        provider: "youtube".into(),
+        url: "https://www.youtube.com/watch?v=abcdefghijk".into(),
+        title: title.into(),
+        duration_seconds: Some(duration),
+        ..Candidate::default()
+    };
+    if named {
+        candidate.source_metadata = youtube(title, &["Claudio Arrau"], duration).source_metadata;
+    }
+    candidate
+}
+
+const BALLADE_ALBUM: &str = "Préludes op. 28 / Ballades nos 3 et 4";
+
+fn ballade_request() -> Track {
+    Track {
+        album: Some(BALLADE_ALBUM.into()),
+        ..request(BALLADE, "Claudio Arrau", BALLADE_SECONDS)
+    }
+}
+
+/// Fresh extractor metadata of an official Claudio Arrau upload.
+fn arrau_upload(id: &str, duration: f64, album: &str) -> Candidate {
+    let title = if id == "fSktNZySyDE" {
+        "Ballade No. 3 in A-Flat Major, Op. 47 (Allegretto)"
+    } else {
+        "Ballade No. 3 in A-Flat Major, Op. 47"
+    };
+    let mut candidate = topic_upload(id, title, "Release - Topic", duration);
+    let meta = candidate.source_metadata.as_mut().unwrap();
+    meta["provider"] = json!("youtube");
+    meta["sourceMetadataOrigin"] = json!("ytDlpFullInfo");
+    meta["artists"] = json!(["Claudio Arrau"]);
+    meta["artistCount"] = json!(1);
+    meta["album"] = json!(album);
+    candidate
+}
+
+fn owner_settings() -> [(MatchLevel, FlexibleMatchingOptions); 3] {
+    let everything = FlexibleMatchingOptions {
+        allow_other_performances: true,
+        allow_different_lengths: true,
+        max_shorter_by_seconds: 45,
+        max_longer_by_seconds: 45,
+        ..FlexibleMatchingOptions::default()
+    };
+    [
+        (MatchLevel::Balanced, FlexibleMatchingOptions::default()),
+        (MatchLevel::Flexible, FlexibleMatchingOptions::default()),
+        (MatchLevel::Flexible, everything),
+    ]
+}
+
+#[test]
+fn owner_ballade_captions_name_the_work_unless_another_performer_is_named() {
+    let track = ballade_request();
+    // Rows (1-based) naming a stranger, or lacking both opus and full key.
+    let stays_conflict = [3, 7, 13, 21, 22, 23];
+    for (index, (title, duration, named)) in BALLADE_RESULTS.into_iter().enumerate() {
+        let candidate = ballade_candidate(title, duration, named);
+        for (level, options) in owner_settings() {
+            for stage in [MatchStage::Search, MatchStage::Resolved] {
+                let a = assess_with_options(&track, &candidate, level, stage, &options);
+                assert_eq!(
+                    a.dimensions.title == Comparison::Conflict,
+                    stays_conflict.contains(&(index + 1)),
+                    "row {}: {title}: {a:?}",
+                    index + 1
+                );
+                // No flat row names a release, so none is the recording.
+                assert!(
+                    stage == MatchStage::Search || a.action != MatchAction::Accept,
+                    "row {}: {title}: {a:?}",
+                    index + 1
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn owner_ballade_plays_the_upload_from_the_requested_release() {
+    let track = ballade_request();
+    let correct = arrau_upload(
+        "fSktNZySyDE",
+        460.0,
+        "Chopin: 24 Preludes Op. 28, Ballades Nos. 3 & 4 (Les indispensables de Diapason)",
+    );
+    for (level, options) in owner_settings() {
+        let a = assess_with_options(&track, &correct, level, MatchStage::Resolved, &options);
+        assert_eq!(a.action, MatchAction::Accept, "{level:?}: {a:?}");
+    }
+}
+
+#[test]
+fn owner_ballade_without_the_requested_release_plays_nothing_by_itself() {
+    let track = ballade_request();
+    for (id, duration, album) in [
+        ("YV4vtD8pAz4", 463.0, "Chopin: 4 Ballades; 4 Scherzi"),
+        ("hDWUYl9TtG4", 459.0, "Piano Recitals 1954, 1960 & 1963"),
+        ("-or-7URhiy8", 466.0, "Chopin: Ballades"),
+        ("27-LPGwjtuc", 469.0, "Arrau Plays Chopin"),
+        ("e0n6AYqJesw", 480.0, "The Chopin Recordings"),
+        ("fwLH0nYGdCw", 412.0, "Early Recordings"),
+        ("G5qE35uP36Q", 409.0, "Arrau 1939"),
+    ] {
+        let candidate = arrau_upload(id, duration, album);
+        for (level, options) in owner_settings() {
+            let search =
+                assess_with_options(&track, &candidate, level, MatchStage::Search, &options);
+            assert_eq!(search.dimensions.title, Comparison::Agree, "{id}");
+            let a = assess_with_options(&track, &candidate, level, MatchStage::Resolved, &options);
+            assert_ne!(a.action, MatchAction::Accept, "{id}: {a:?}");
+            if duration < 470.0 && duration > 450.0 {
+                // A reviewable choice, not a refusal.
+                assert_eq!(a.action, MatchAction::Inspect, "{id}: {a:?}");
+                assert!(a.reasons.contains(&MatchReason::ReleaseUnconfirmed), "{id}");
+                assert!(
+                    crate::other_version::other_version(&track, &candidate, &a).is_some(),
+                    "{id}: {a:?}"
+                );
+            }
+        }
+    }
+}

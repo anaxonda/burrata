@@ -88,7 +88,9 @@ it("decides for every endless animation whether it keeps running", () => {
   const endless = files.filter(name => /\.(svelte|css)$/.test(name)).flatMap(name => styles(name).split("}")
     .filter(rule => /animation: ?[^;]*infinite/.test(rule)).map(rule => rule.slice(0, rule.lastIndexOf("{")).trim()));
   expect(endless.length).toBeGreaterThan(6);
-  const deliberatelyStopped = /\.eq-bar|table-playback-state/;
+  expect(source("player.css")).toMatch(/html\.animations-off[^{]*\.play-button\.fading[^{]*\{ opacity:\.55; \}/);
+  // The fading play button stays dimmed instead (player.css).
+  const deliberatelyStopped = /\.eq-bar|table-playback-state|play-button\.fading/;
   const kept = [...css.matchAll(/:not\(([^)]*)\)/g)].flatMap(match => match[1]!.split(",").map(name => name.trim()));
   for (const selector of endless) expect(deliberatelyStopped.test(selector) || kept.some(name => selector.includes(name)), selector).toBe(true);
 });

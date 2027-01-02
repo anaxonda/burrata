@@ -43,6 +43,14 @@ async function menuItem(target: HTMLElement, section: string, label: string) {
 }
 
 describe("PlaylistSections", () => {
+  it("leaves moving to the row's menu on phones and shows the same ⋯ as other rows", async () => {
+    const { target, onPlaylistContext } = render({ rowMenu: true, moveInMenu: true });
+    await settle();
+    expect(target.querySelector("select")).toBeNull();
+    target.querySelector<HTMLButtonElement>('[aria-label="More actions for House Set"]')!.click();
+    expect(onPlaylistContext).toHaveBeenCalledWith("p1", expect.anything());
+  });
+
   it("renders unassigned and assigned playlists once with playlist creation in each section", async () => {
     const { target, onCreatePlaylist } = render();
     await settle();

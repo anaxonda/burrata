@@ -13,8 +13,8 @@ describe("FlexibleMatchingSettings", () => {
     document.body.append(target);
     const component = mount(FlexibleMatchingSettings, {target, props:{onchange, onNoticeDismiss, noticePending:true}}); await tick();
     const boxes = [...target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
-    expect(boxes.map(box => box.checked)).toEqual([true,false,false,false,false,false]);
-    boxes[2].click();
+    expect(boxes.map(box => box.checked)).toEqual([true,false,false,false,false]);
+    boxes[1].click();
     expect(onchange).toHaveBeenCalledWith({...DEFAULT_FLEXIBLE_MATCHING,allowOtherMixes:true});
     [...target.querySelectorAll("button")].find(button => button.textContent === "Got it")!.click();
     expect(onNoticeDismiss).toHaveBeenCalledOnce();
@@ -63,7 +63,7 @@ describe("FlexibleMatchingSettings", () => {
 
     const persistedChange = vi.fn();
     const remounted = mount(FlexibleMatchingSettings, {target, props:{onchange:persistedChange,value:{version:1,allowOtherReleases:true,allowOtherPerformances:false,allowOtherMixes:false,allowOtherArtists:false,allowDifferentLengths:true,maxShorterBySeconds:75,maxLongerBySeconds:30}}}); await tick();
-    const allowDifferent = [...target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')][4];
+    const allowDifferent = [...target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')][3];
     allowDifferent.click(); await tick();
     expect(persistedChange).toHaveBeenLastCalledWith(expect.objectContaining({allowDifferentLengths:false,maxShorterBySeconds:75,maxLongerBySeconds:30}));
 

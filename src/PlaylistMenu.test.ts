@@ -60,6 +60,24 @@ describe("PlaylistMenu", () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
+  it("moves a playlist to another section from its menu", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+    originalShowModal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "showModal");
+    Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value(this: HTMLDialogElement) { this.setAttribute("open", ""); } });
+    const target = document.createElement("div"); document.body.append(target);
+    const onMove = vi.fn(), onClose = vi.fn();
+    const instance = mount(PlaylistMenu, { target, props: { name: "Evening set", anchor: { x: 40, y: 40 }, onClose,
+      sectionMove: { current: "late", sections: [{ id: "late", name: "Late Night" }, { id: "gym", name: "Gym" }], onMove } } as never });
+    cleanup = () => unmount(instance);
+    await tick();
+    const button = (label: string) => [...target.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent?.trim() === label)!;
+    button("Move to section").click(); await tick();
+    expect(button("Late Night").getAttribute("aria-pressed")).toBe("true");
+    button("Unsorted").click();
+    expect(onMove).toHaveBeenCalledWith(null);
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it("uses contained dialog focus, restores the opener on unmount, and closes on Escape", async () => {
     originalShowModal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "showModal");
     const showModal = vi.fn(function (this: HTMLDialogElement) { this.setAttribute("open", ""); });
