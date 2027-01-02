@@ -113,20 +113,21 @@ impl Companion {
 
     /// Tell the player when an extension comes or goes, so that it offers what can be done.
     async fn report(self: Arc<Self>) {
-        let mut told = false;
+        // What was last said, and to which player.
+        let mut told = (0, false);
         loop {
             let connected = self
                 .bridge
                 .as_ref()
                 .is_some_and(|bridge| bridge.provider_operations_supported());
-            if connected != told
+            if (self.player.generation(), connected) != told
                 && self
                     .player
                     .call("window_companion", json!({"connected": connected}))
                     .await
                     .is_ok()
             {
-                told = connected;
+                told = (self.player.generation(), connected);
             }
             tokio::time::sleep(Duration::from_secs(3)).await;
         }

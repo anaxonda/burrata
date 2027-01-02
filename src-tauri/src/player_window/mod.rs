@@ -9,7 +9,9 @@ mod adapted;
 mod companion;
 mod forwarded;
 mod native;
+mod player;
 pub(crate) use companion::accept_youtube_handoff;
+use player::Player;
 
 use burrata_service::{discovery, local_credential::LocalCredential};
 use futures_util::StreamExt as _;
@@ -20,15 +22,17 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tauri::{Emitter as _, Manager as _};
+use tauri::{Emitter as _, Listener as _, Manager as _};
 
 /// Tells the player where this build's bundled helpers are.
 pub(crate) const RESOURCES_VARIABLE: &str = "BURRATA_PLAYER_RESOURCES";
-const DISCOVERY_FILE: &str = "automation.json";
-const START_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The argument that keeps everything in one program.
+const SINGLE_PROGRAM: &str = "--single-program";
 
 pub(crate) fn wanted() -> bool {
     std::env::var("BURRATA_SEPARATE_PLAYER").is_ok_and(|value| value == "1")
+        && !std::env::args().any(|argument| argument == SINGLE_PROGRAM)
 }
 
 /// The one place that says which program the player is.
@@ -61,129 +65,40 @@ fn player_command(profile: &Path, resources: &Path) -> std::io::Result<Command> 
     Ok(command)
 }
 
-struct Link {
-    /// `http://127.0.0.1:port`.
-    base: String,
-    window: LocalCredential,
-}
-
-struct Player {
-    profile: PathBuf,
-    resources: PathBuf,
-    http: reqwest::Client,
-    link: tokio::sync::OnceCell<Link>,
-}
-
-impl Player {
-    /// The running player of this library, or a new one.
-    async fn link(&self) -> Result<&Link, String> {
-        self.link.get_or_try_init(|| self.attach()).await
-    }
-
-    async fn answering(&self) -> Option<Link> {
-        let (base, window) = discovery::read_window(&self.profile)?;
-        let reply = self
-            .http
-            .get(format!("{base}/v1/window/tools"))
-            .bearer_auth(window.expose())
-            .timeout(Duration::from_secs(2))
-            .send()
-            .await
-            .ok()?;
-        reply.status().is_success().then_some(Link { base, window })
-    }
-
-    async fn attach(&self) -> Result<Link, String> {
-        if let Some(link) = self.answering().await {
-            return Ok(link);
-        }
-        let failed = |error: std::io::Error| format!("Could not start the player: {error}");
-        // Beside the library, not in it: a player that refuses must leave it unchanged.
-        let log = burrata_core::safe_file::open_log(&self.profile.with_extension("player.log"))
-            .map_err(failed)?;
-        let mut command = player_command(&self.profile, &self.resources).map_err(failed)?;
-        command
-            .stdin(Stdio::null())
-            .stdout(log.try_clone().map_err(failed)?)
-            .stderr(log);
-        let mut child = command.spawn().map_err(failed)?;
-        let started = Instant::now();
-        while started.elapsed() < START_TIMEOUT {
-            if let Some(link) = self.answering().await {
-                // Collect it when it ends, however long that takes.
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                return Ok(link);
-            }
-            if let Ok(Some(status)) = child.try_wait() {
-                return Err(format!("The player stopped while starting ({status})"));
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        Err("The player did not answer in time".into())
-    }
-
-    async fn call(&self, tool: &str, arguments: Value) -> Result<Value, String> {
-        let link = self.link().await?;
-        let reply: Value = self
-            .http
-            .post(format!("{}/v1/window/call", link.base))
-            .bearer_auth(link.window.expose())
-            .json(&json!({"name": tool, "arguments": arguments}))
-            .send()
-            .await
-            .map_err(|_| "The player does not answer".to_owned())?
-            .json()
-            .await
-            .map_err(|_| "The player sent an answer that cannot be read".to_owned())?;
-        outcome(reply)
-    }
-
-    /// Pass the player's events to the page, for as long as the window runs.
-    async fn relay_events(&self, app: &tauri::AppHandle) {
-        let Ok(link) = self.link().await else {
-            return;
-        };
-        loop {
-            let reply = self
-                .http
-                .get(format!("{}/v1/window/events", link.base))
-                .bearer_auth(link.window.expose())
-                .send()
-                .await;
-            if let Ok(reply) = reply {
-                let mut chunks = reply.bytes_stream();
-                let mut buffer = Vec::new();
-                while let Some(Ok(chunk)) = chunks.next().await {
-                    buffer.extend_from_slice(&chunk);
-                    while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
-                        let line: Vec<u8> = buffer.drain(..=end).collect();
-                        if let Some((name, payload)) = event(&line) {
-                            deliver(app, &name, payload);
-                        }
+/// The page's answer to the failure screen.
+fn chosen(app: &tauri::AppHandle, choice: &str) {
+    let Some(player) = app
+        .try_state::<Arc<Player>>()
+        .map(|state| state.inner().clone())
+    else {
+        return;
+    };
+    match choice {
+        "retry" => {
+            player.retry();
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                // What the page asked at its start failed: let it ask again.
+                if player.link().await.is_ok() {
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.eval("location.reload()");
                     }
                 }
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            });
         }
-    }
-
-    /// Ask the player to end; it was started so that its owner may.
-    async fn quit(&self) {
-        let (Some(link), Some(token)) = (
-            self.link.get(),
-            discovery::read_token(&self.profile, DISCOVERY_FILE),
-        ) else {
-            return;
-        };
-        let _ = self
-            .http
-            .post(format!("{}/automation/quit", link.base))
-            .bearer_auth(token)
-            .timeout(Duration::from_secs(2))
-            .send()
-            .await;
+        "single-program" => {
+            let started = std::env::current_exe().and_then(|program| {
+                // Or the new program would only hand over to this one and leave.
+                tauri_plugin_single_instance::destroy(app);
+                Command::new(program).arg(SINGLE_PROGRAM).spawn()
+            });
+            match started {
+                Ok(_) => app.exit(0),
+                Err(error) => log::warn!("Could not open Burrata again: {error}"),
+            }
+        }
+        "quit" => app.exit(0),
+        _ => {}
     }
 }
 
@@ -367,14 +282,10 @@ pub(crate) fn run(context: tauri::Context) {
                 None => app.path().app_data_dir()?,
             };
             std::fs::create_dir_all(&profile)?;
-            let player = Arc::new(Player {
-                profile: std::fs::canonicalize(&profile)?,
-                resources: crate::release_resource_root(app.handle())
-                    .map_err(std::io::Error::other)?,
-                // The player is on this computer: never through a proxy.
-                http: reqwest::Client::builder().no_proxy().build()?,
-                link: Default::default(),
-            });
+            let player = Arc::new(Player::new(
+                std::fs::canonicalize(&profile)?,
+                crate::release_resource_root(app.handle()).map_err(std::io::Error::other)?,
+            )?);
             app.manage(player.clone());
             // The player names pictures by their file; the page may read that folder alone.
             let pictures = player.profile.join("artwork");
@@ -426,7 +337,29 @@ pub(crate) fn run(context: tauri::Context) {
             check.set_persisted_profile(player.profile.join("monochrome-check"));
             app.manage(check);
             let handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move { player.relay_events(&handle).await });
+            app.listen_any("player-failure-choice", move |event| {
+                let choice: String = serde_json::from_str(event.payload()).unwrap_or_default();
+                chosen(&handle, &choice);
+            });
+            let (handle, shown) = (app.handle().clone(), player.clone());
+            // Said again and again: the page may not be listening yet.
+            tauri::async_runtime::spawn(async move {
+                let mut said = None;
+                loop {
+                    let failure = shown.failure();
+                    if failure.is_some() || said != failure {
+                        let _ = handle.emit("player-failure", &failure);
+                    }
+                    said = failure;
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            });
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                player
+                    .follow(|name, payload| deliver(&handle, name, payload))
+                    .await
+            });
             Ok(())
         })
         .invoke_handler(move |invoke| {
