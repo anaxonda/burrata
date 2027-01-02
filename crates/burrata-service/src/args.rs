@@ -154,9 +154,9 @@ pub fn release_arg(a: &Value) -> Result<ArtistReleaseRef, CommandError> {
         serde_json::from_value(value).map_err(|e| CommandError::invalid_argument(e.to_string()))?;
     if !matches!(
         release.release.provider.as_str(),
-        "musicbrainz" | "discogs" | "youtube-music" | "bandcamp" | "monochrome"
+        "musicbrainz" | "discogs" | "youtube-music" | "bandcamp" | "monochrome" | "archive78"
     ) || release.release.id.is_empty()
-        || release.release.id.len() > 128
+        || release.release.id.len() > 200
         || release.title.trim().is_empty()
         || release.title.chars().count() > 500
     {

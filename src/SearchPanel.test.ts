@@ -276,7 +276,7 @@ describe("SearchPanel", () => {
       const searchSource = vi.fn(async ({ sourceIds: [sourceId] }: { sourceIds: string[] }) => {
         if (sourceId === "deezer") await late.promise;
         else if (failing) throw new Error("archive.org is unavailable");
-        return { complete: true, results: [row(sourceId!)] };
+        return { complete: true, results: [row(sourceId!)], nextCursor: sourceId === "archive78" ? "2" : null };
       });
       const target = render({ initialSources: undefined, guest: true, hideLibrary: true, query: "Song", availableSources: sources, searchSource });
       await settle();
@@ -285,6 +285,7 @@ describe("SearchPanel", () => {
       expect(rows).toHaveLength(failing ? 1 : 2);
       expect(rows[0]).toContain("deezer band");
       expect(target.textContent).not.toContain("archive.org is unavailable");
+      expect(target.textContent?.includes("All 78 rpm records")).toBe(!failing);
       destroy?.(); destroy = undefined; document.body.innerHTML = ""; storage.clear();
     }
   });

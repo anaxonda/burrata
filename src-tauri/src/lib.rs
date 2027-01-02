@@ -2502,7 +2502,7 @@ async fn artist_catalog_credentials(
 ) -> Result<artists::ArtistCredentials> {
     if matches!(
         provider,
-        youtube_music::catalog::PROVIDER | bandcamp_artist_catalog::PROVIDER
+        youtube_music::catalog::PROVIDER | bandcamp_artist_catalog::PROVIDER | "archive78"
     ) {
         return Ok(artists::ArtistCredentials::default());
     }

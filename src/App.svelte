@@ -2876,7 +2876,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function loadSearchAlbumTracks(release: ArtistReleaseRef, artistHint?: ArtistRef | null) {
     let artist = release.credits.find(credit => credit.artist && canOpenGuestCatalogProvider(credit.artist.provider))?.artist ?? artistHint;
     if (artist && !canOpenGuestCatalogProvider(artist.provider)) artist = undefined;
-    if (hostTools && !artist && !["discogs", "bandcamp", "youtube-music", "spotify", "monochrome"].includes(release.release.provider)) {
+    if (hostTools && !artist && !["discogs", "bandcamp", "youtube-music", "spotify", "monochrome", "archive78"].includes(release.release.provider)) {
       const name = release.credits.find(credit => credit.name.trim())?.name.trim();
       if (name && name.length <= 120) {
         const found = await searchArtists(name, 1);

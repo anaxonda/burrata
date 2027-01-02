@@ -97,6 +97,8 @@
   const RECORDS_SOURCE = "archive78";
   const RECORDS_IN_ALL = 5;
   const RECORDS_ALL_DEADLINE_MS = 2500;
+  /** The search whose records All cut short: a last row then opens the source itself. */
+  let recordsCut = $state("");
   const PREF_KEY = "burrata.discovery.search-scope.v2";
   const OLD_PREF_KEY = "burrata.discovery.sources.v1";
   const CONTINUE_PREF_KEY = "burrata.discovery.continue-search.v1";
@@ -1049,7 +1051,10 @@
       const expired = new AbortController();
       const asked = searchSource ? searchSource(args) : reads.read<SearchPage>("search_source", args, expired.signal);
       return withDeadline(asked, RECORDS_ALL_DEADLINE_MS, SOURCE_TIMED_OUT, () => expired.abort()).then(
-        page => ({ ...page, results: page.results?.slice(0, RECORDS_IN_ALL), nextCursor: null, complete: true, warnings: [] }),
+        page => {
+          recordsCut = page.nextCursor || (page.results?.length ?? 0) > RECORDS_IN_ALL ? query : "";
+          return { ...page, results: page.results?.slice(0, RECORDS_IN_ALL), nextCursor: null, complete: true, warnings: [] };
+        },
         () => ({ sourceId, results: [], complete: true }),
       );
     }
@@ -3068,6 +3073,9 @@
     <div class="search-tail" aria-hidden="true" use:autoPage={automaticSearchPage}></div>
     {#if submitted && sourcesWithMore.length && !(groupedBySource && kind !== "all")}
       <button type="button" class="load-more more-results" disabled={loadingResults || collectingSearch} onclick={() => { for (const { id } of sourcesWithMore) void runSearch(id); }}>Load more results</button>
+    {/if}
+    {#if sourceChoice === "all" && submitted && recordsCut === submitted && (kind === "all" || kind === "tracks") && rowsBySource[RECORDS_SOURCE]?.length}
+      <button type="button" class="load-more more-results" onclick={() => selectSources([RECORDS_SOURCE])}>All 78 rpm records</button>
     {/if}
   </div>
   </div>

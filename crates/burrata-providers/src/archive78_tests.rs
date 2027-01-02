@@ -102,3 +102,56 @@ async fn a_restricted_or_foreign_item_does_not_play() {
         assert_eq!(result.err(), Some(GONE));
     }
 }
+
+fn side(identifier: &str, title: &str, matrix: &str) -> Value {
+    let mut item = doc(identifier, title, matrix);
+    item["collection"] = json!(["georgeblood"]);
+    item
+}
+
+async fn record_of(own: Value, found: Vec<Value>) -> Vec<String> {
+    let fetch: Fetch = Arc::new(move |url| {
+        let answer = if url.path().starts_with("/metadata/") {
+            json!({"metadata": own.clone()})
+        } else {
+            json!({"response": {"docs": found.clone()}})
+        };
+        Box::pin(async move { Ok(answer) })
+    });
+    record(&fetch, "78_night-drive_gbia0000007b")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|track| track.title)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_record_has_its_other_side_only_when_there_is_no_doubt() {
+    let own = side("78_night-drive_gbia0000007b", "Night Drive", "W2");
+    // The other letter of the same disc, ahead of another song with that number.
+    let sure = vec![
+        side("78_high-noon_gbia0000009a", "High Noon", "W9"),
+        side("78_low-tide_gbia0000007a", "Low Tide", "W1"),
+        own.clone(),
+    ];
+    assert_eq!(
+        record_of(own.clone(), sure).await,
+        ["Low Tide", "Night Drive"]
+    );
+    // Two transfers of one song are still that song.
+    let copies = vec![
+        side("78_low-tide_gbia0000001a", "Low Tide", "W1"),
+        side("78_low-tide_gbia0000002a", "Low Tide", "W1"),
+    ];
+    assert_eq!(
+        record_of(own.clone(), copies).await,
+        ["Low Tide", "Night Drive"]
+    );
+    // Two songs claim the other side: a one-song record.
+    let doubtful = vec![
+        side("78_low-tide_gbia0000001a", "Low Tide", "W1"),
+        side("78_high-noon_gbia0000002a", "High Noon", "W9"),
+    ];
+    assert_eq!(record_of(own.clone(), doubtful).await, ["Night Drive"]);
+}

@@ -85,15 +85,16 @@ fn search_url(query: &str, page: u32, limit: usize) -> Option<Url> {
     if words.is_empty() {
         return None;
     }
+    search_request(&format!("({})", words.join(" AND ")), page, limit)
+}
+
+fn search_request(terms: &str, page: u32, limit: usize) -> Option<Url> {
     let mut url = Url::parse("https://archive.org/advancedsearch.php").ok()?;
     {
         let mut pairs = url.query_pairs_mut();
         pairs.append_pair(
             "q",
-            &format!(
-                "collection:{COLLECTION} AND NOT access-restricted-item:true AND ({})",
-                words.join(" AND ")
-            ),
+            &format!("collection:{COLLECTION} AND NOT access-restricted-item:true AND {terms}"),
         );
         for field in [
             "identifier",
@@ -235,6 +236,95 @@ pub async fn search(
     let found = answer["response"]["numFound"].as_u64().unwrap_or(0);
     let more = u64::from(page) * (limit as u64) < found && page < 100;
     Ok((tracks(&answer), more.then(|| (page + 1).to_string())))
+}
+
+/// The digits shared by the two sides of one disc: "…_gbia0200392a".
+fn disc(identifier: &str) -> Option<&str> {
+    let (_, number) = identifier.rsplit_once("_gbia")?;
+    number.strip_suffix(['a', 'b'])
+}
+
+/// Where to look for the other side: the same label and catalogue number.
+/// Both are quoted, and stripped of anything that could end the quote.
+fn other_side_url(side: &RecordSide) -> Option<Url> {
+    let quoted = |text: &str| {
+        let text = text.replace(['"', '\\'], " ");
+        (!text.trim().is_empty()).then(|| text.trim().to_owned())
+    };
+    let label = quoted(side.label.as_deref()?)?;
+    let number = quoted(side.catalogue_number.as_deref()?)?;
+    search_request(
+        &format!("publisher:\"{label}\" AND description:\"Catalog number: {number}\""),
+        1,
+        50,
+    )
+}
+
+/// The other side of a disc, only when there is no doubt which it is: the
+/// other letter of the same disc number, or else a single song under the same
+/// label and number by the same performer.
+fn other_side<'a>(
+    identifier: &str,
+    side: &RecordSide,
+    docs: &'a [Value],
+) -> Option<(&'a str, RecordSide)> {
+    let same = |a: &Option<String>, b: &Option<String>| {
+        a.as_ref()
+            .zip(b.as_ref())
+            .is_some_and(|(a, b)| a.to_lowercase() == b.to_lowercase())
+    };
+    let own = side.side?;
+    let mut found = docs
+        .iter()
+        .filter_map(side_of)
+        .filter(|(_, other)| {
+            other.side.is_some_and(|other| other != own)
+                && same(&other.label, &side.label)
+                && same(&other.catalogue_number, &side.catalogue_number)
+        })
+        .collect::<Vec<_>>();
+    if let Some(at) = found
+        .iter()
+        .position(|(other, _)| disc(identifier).is_some() && disc(other) == disc(identifier))
+    {
+        return Some(found.swap_remove(at));
+    }
+    found.retain(|(_, other)| same(&other.performer, &side.performer));
+    let (_, first) = found.first()?;
+    let one_song = found.iter().all(|(_, other)| {
+        same(&other.title, &first.title) && (other.matrix_number == first.matrix_number)
+    });
+    one_song.then(|| found.swap_remove(0))
+}
+
+/// A record as a release of its sides, side A first. A record whose other side
+/// is not certain, or cannot be looked up, has only the side asked for.
+pub async fn record(fetch: &Fetch, identifier: &str) -> Result<Vec<Track>, &'static str> {
+    if !valid_identifier(identifier) {
+        return Err(GONE);
+    }
+    let url =
+        Url::parse(&format!("https://archive.org/metadata/{identifier}")).map_err(|_| GONE)?;
+    let item = fetch_twice(fetch, url).await?;
+    let metadata = &item["metadata"];
+    if !strings(&metadata["collection"]).contains(&COLLECTION)
+        || metadata["access-restricted-item"] == "true"
+    {
+        return Err(GONE);
+    }
+    let (_, side) = side_of(metadata).ok_or(GONE)?;
+    let mut tracks = vec![track(identifier, &side).ok_or(GONE)?];
+    if let Some(url) = other_side_url(&side) {
+        if let Ok(answer) = fetch_twice(fetch, url).await {
+            let docs = answer["response"]["docs"].as_array();
+            tracks.extend(
+                docs.and_then(|docs| other_side(identifier, &side, docs))
+                    .and_then(|(identifier, side)| track(identifier, &side)),
+            );
+        }
+    }
+    tracks.sort_by_key(|track| track.track_number);
+    Ok(tracks)
 }
 
 pub struct RecordAudio {
