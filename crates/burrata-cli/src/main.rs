@@ -17,6 +17,7 @@ use std::time::Duration;
 mod api_version;
 mod background;
 mod concerts;
+mod detached;
 mod owned_daemon;
 mod playback;
 mod terminal;

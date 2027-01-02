@@ -1,13 +1,15 @@
 //! `burrata-cli start` and `stop`: the daemon on the existing library, left
 //! running without a window (`docs/specs/profile-ownership.md`).
-use super::{default_data_dir, http, owned_daemon, resolve_endpoint, CliError, Endpoint, Globals};
+use super::{
+    default_data_dir, detached, http, owned_daemon, resolve_endpoint, CliError, Endpoint, Globals,
+};
 use hmac::{Hmac, Mac};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// Nothing playing, downloading or asking for this long: the daemon quits.
@@ -187,22 +189,21 @@ pub(super) fn start(options: &Start, g: &Globals) -> Result<(), CliError> {
     if from > LOG_LIMIT && !held(&dir) && log.set_len(0).is_ok() {
         from = 0;
     }
-    let mut command = Command::new(executable);
-    command
-        .env_remove("BURRATA_DATA_DIR")
-        .arg("--data-dir")
-        .arg(&dir)
-        .args(["--listen", "127.0.0.1:0", "--loopback-only"])
-        .args(["--quit-when-idle", QUIT_WHEN_IDLE_SECONDS])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(log);
+    let mut args: Vec<&OsStr> = vec!["--data-dir".as_ref(), dir.as_os_str()];
+    args.extend(
+        [
+            "--listen",
+            "127.0.0.1:0",
+            "--loopback-only",
+            "--quit-when-idle",
+            QUIT_WHEN_IDLE_SECONDS,
+        ]
+        .map(OsStr::new),
+    );
     if !options.audio {
-        command.arg("--no-speakers");
+        args.push("--no-speakers".as_ref());
     }
-    detach(&mut command);
-    let mut child = command
-        .spawn()
+    let mut child = detached::spawn(&executable, &args, log)
         .map_err(|error| failed("start the daemon", error))?;
     let started = Instant::now();
     while started.elapsed() < START_TIMEOUT {
@@ -210,7 +211,7 @@ pub(super) fn start(options: &Start, g: &Globals) -> Result<(), CliError> {
             println!("Burrata is running in the background. Stop it with: burrata-cli stop");
             return Ok(());
         }
-        if let Ok(Some(_)) = child.try_wait() {
+        if child.exited() {
             return Err(CliError::Unreachable(format!(
                 "the daemon did not start: {}",
                 last_line(&log_path, from)
@@ -222,42 +223,6 @@ pub(super) fn start(options: &Start, g: &Globals) -> Result<(), CliError> {
         "the daemon has not answered yet; see {}",
         log_path.display()
     )))
-}
-
-/// Its own group, so Ctrl-C or a closed terminal does not stop the music.
-fn detach(command: &mut Command) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        keep_own_output();
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
-    }
-}
-
-/// Windows hands a child every inheritable handle, named as its output or not:
-/// a daemon holding this program's pipe would keep `burrata-cli start | ...`
-/// waiting until the daemon quits.
-#[cfg(windows)]
-fn keep_own_output() {
-    const HANDLE_FLAG_INHERIT: u32 = 1;
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
-        fn SetHandleInformation(handle: *mut std::ffi::c_void, mask: u32, flags: u32) -> i32;
-    }
-    // STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE.
-    for which in [-10i32, -11, -12] {
-        // SAFETY: plain calls on this process's own handles; a handle that
-        // is not there makes the second call fail and do nothing.
-        unsafe { SetHandleInformation(GetStdHandle(which as u32), HANDLE_FLAG_INHERIT, 0) };
-    }
 }
 
 fn last_line(log: &Path, from: u64) -> String {
