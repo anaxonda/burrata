@@ -5727,6 +5727,7 @@ pub(crate) mod tests {
                     headers: Vec::new(),
                     decoder_hint: None,
                     cenc: None,
+                    transport: Default::default(),
                 },
                 position: 0.0,
                 end: None,
