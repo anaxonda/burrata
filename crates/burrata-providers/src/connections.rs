@@ -80,6 +80,14 @@ pub fn reset_profile_credentials(
     )
 }
 
+/// [`reset_profile_credentials`] for a host whose secrets are in its own store.
+pub fn reset_credentials_in(
+    store: &Store,
+    credentials: &dyn CredentialStore,
+) -> Result<Vec<String>, String> {
+    reset_credentials(store, Some(credentials))
+}
+
 fn reset_credentials(
     store: &Store,
     keyring: Option<&dyn CredentialStore>,

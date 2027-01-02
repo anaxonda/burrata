@@ -479,3 +479,44 @@ async fn a_port_in_use_fails_before_the_library_is_touched() {
         .is_err_and(|error| error.contains("cannot listen")));
     assert!(!dir.path().join("burrata.sqlite").exists());
 }
+
+/// A staged factory reset keeps its backup reservation and the library frozen: stopping must not
+/// wait for either, and a server's next start finishes the reset.
+#[tokio::test]
+async fn a_server_stops_after_a_factory_reset_and_finishes_it_at_the_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("server");
+    let config = || {
+        let mut config = burrata_daemon::DaemonConfig::new(data.clone());
+        config.listen = "127.0.0.1:0".parse().unwrap();
+        config.start_playback = false;
+        config.secrets_file = Some(dir.path().join("secrets.enc"));
+        config
+    };
+    let running = burrata_daemon::start(config()).await.unwrap();
+    let ctx = &running.service.ctx;
+    ctx.store
+        .set_json_preference("kept.until.reset", &serde_json::json!(true))
+        .unwrap();
+    let permit = ctx.store.try_restore_permit().unwrap();
+    ctx.backups
+        .as_ref()
+        .unwrap()
+        .manager
+        .stage_factory_reset(&[])
+        .unwrap();
+    std::mem::forget(permit);
+    let stopped = tokio::time::timeout(Duration::from_secs(30), running.shutdown()).await;
+    assert_eq!(stopped, Ok(true));
+
+    let next = burrata_daemon::start(config()).await.unwrap();
+    assert!(!burrata_engine::factory_reset::pending(&data).unwrap());
+    assert!(next
+        .service
+        .ctx
+        .store
+        .get_json_preference("kept.until.reset")
+        .unwrap()
+        .is_none());
+    assert!(next.shutdown().await);
+}

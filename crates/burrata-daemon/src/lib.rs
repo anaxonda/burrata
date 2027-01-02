@@ -354,6 +354,9 @@ impl FileConfig {
     }
 }
 
+/// How long a stopping daemon waits for a backup or restore.
+const BACKUP_GRACE: Duration = Duration::from_secs(60);
+
 pub struct RunningDaemon {
     youtube_support: burrata_providers::youtube_support::YouTubeSupportManager,
     /// The loopback HTTP listener (discovery files, the local CLI).
@@ -397,8 +400,9 @@ pub struct RunningDaemon {
 
 impl RunningDaemon {
     /// Stop accepting calls, give streams [`SHUTDOWN_GRACE`], remove the
-    /// discovery files this process wrote.
-    pub async fn shutdown(self) {
+    /// discovery files this process wrote. `false`: a backup or restore did not end within
+    /// [`BACKUP_GRACE`]; end the process now, which releases the profile.
+    pub async fn shutdown(self) -> bool {
         self.service.stream.close();
         self.service.writers.send_replace(true);
         let _ = self.shutdown.send(true);
@@ -439,8 +443,15 @@ impl RunningDaemon {
         // still moves staged files or rewrites job rows.
         self.service.ctx.shutdown_workers().await;
         self.service.writers.closed().await;
+        let mut drained = true;
         if let Some(backups) = &self.service.ctx.backups {
-            backups.manager.shutdown().await;
+            drained = backups.manager.shutdown(BACKUP_GRACE).await;
+            if !drained {
+                eprintln!(
+                    "burrata-daemon: a backup or restore has not ended after {} s; stopping anyway",
+                    BACKUP_GRACE.as_secs()
+                );
+            }
         }
         // Persist the queue and position (writes are otherwise coalesced).
         if let Some(playback) = &self.service.ctx.playback {
@@ -455,7 +466,10 @@ impl RunningDaemon {
             discovery::remove(&self.data_dir, &self.tokens);
         }
         let _ = std::fs::remove_file(self.data_dir.join(profile_lock::LISTENER_FILE));
-        self._lock.retire();
+        if drained {
+            self._lock.retire();
+        }
+        drained
     }
 
     /// Whether anything still wants this daemon: sound, running work, or a request within `quiet`.
@@ -625,6 +639,15 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         .map_err(|error| error.to_string())?;
     let desktop = examine()? == profile_lock::Library::Desktop;
     burrata_store::sqlite_tmp::init(&data_dir);
+    // A server finishes its own factory reset; the app's library was refused above.
+    let reset = (!desktop)
+        .then(|| {
+            burrata_engine::factory_reset::prepare_startup(
+                &data_dir,
+                burrata_engine::backup_manager::pending_restore_exists(&data_dir)?,
+            )
+        })
+        .transpose()?;
 
     // A restore staged by `restore_backup` is applied now, before anything
     // opens the databases, and cleaned up once they are open.
@@ -927,6 +950,16 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             credentials.clone(),
         ))
     };
+    if let Some(burrata_engine::factory_reset::Startup::ApplyCredentials { quarantine }) = reset {
+        let mut warnings =
+            burrata_providers::connections::reset_credentials_in(&store, credentials.as_ref())?;
+        warnings.extend(burrata_service::media_server::reset_profile_credentials(
+            &data_dir,
+            &quarantine,
+            media_secrets.as_ref(),
+        ));
+        burrata_engine::factory_reset::finish(&data_dir, warnings)?;
+    }
     let subsonic = burrata_service::media_server::Service::new(
         store.clone(),
         &data_dir,

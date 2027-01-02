@@ -1824,21 +1824,30 @@ impl BackupManager {
         Ok(schedule)
     }
 
-    /// Start no further job, and wait for the backup or restore that runs. A stopping host
-    /// calls this before it gives up the profile.
-    pub async fn shutdown(&self) {
-        {
-            let _active = self
+    /// Start no further job, cancel the running one where that is safe (a restore past its
+    /// commit refuses) and wait at most `limit` for its worker. `false`: it still runs, so
+    /// the caller ends the process without giving up the profile first.
+    pub async fn shutdown(&self, limit: std::time::Duration) -> bool {
+        let running = {
+            let active = self
                 .active_job
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.closed.store(true, Ordering::Release);
+            active.clone()
+        };
+        if let Some(job) = &running {
+            let _ = self.cancel(job);
         }
-        while self.active_job.lock().is_ok_and(|active| active.is_some())
-            || Arc::strong_count(&self.workers) > 1
-        {
+        let started = std::time::Instant::now();
+        // A staged factory reset keeps the reservation until the restart; it has no worker.
+        while Arc::strong_count(&self.workers) > 1 {
+            if started.elapsed() >= limit {
+                return false;
+            }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
+        true
     }
 
     /// Whether automatic backups run in this host.
@@ -4060,7 +4069,7 @@ mod tests {
     use rusqlite::Connection;
 
     #[tokio::test]
-    async fn a_stopping_host_waits_for_the_running_backup_and_admits_no_more() {
+    async fn a_stopping_host_waits_a_while_for_a_running_worker_and_admits_no_more() {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
             Store::open(
@@ -4072,19 +4081,17 @@ mod tests {
         let history =
             Arc::new(PlaybackHistory::open(&dir.path().join("playback-history.sqlite")).unwrap());
         let manager = Arc::new(BackupManager::new(dir.path().into(), store, history));
-        manager.reserve_job("job").unwrap();
+        let second = std::time::Duration::from_secs(1);
+        // A reservation without a worker (a staged factory reset) holds nothing up.
+        manager.reserve_job("factory-reset").unwrap();
         let worker = manager.workers.clone();
-        let stopping = tokio::spawn({
-            let manager = manager.clone();
-            async move { manager.shutdown().await }
-        });
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-        assert!(!stopping.is_finished(), "the job is not released");
-        manager.release_job("job");
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-        assert!(!stopping.is_finished(), "the worker has not ended");
+        assert!(
+            !manager.shutdown(second / 10).await,
+            "the worker has not ended"
+        );
         drop(worker);
-        stopping.await.unwrap();
+        assert!(manager.shutdown(second).await);
+        manager.release_job("factory-reset");
         assert!(manager.reserve_job("next").is_err());
     }
 

@@ -488,7 +488,15 @@ async fn run_with_runtime() -> ExitCode {
     } else {
         eprintln!("burrata-daemon: shutting down");
     }
-    daemon.shutdown().await;
+    if !daemon.shutdown().await {
+        // Returning would wait for the worker; ending the process releases the profile
+        // together with it.
+        std::process::exit(if restarting {
+            burrata_daemon::backups::RESTART_EXIT_CODE.into()
+        } else {
+            0
+        });
+    }
     if restarting {
         ExitCode::from(burrata_daemon::backups::RESTART_EXIT_CODE)
     } else {
