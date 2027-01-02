@@ -11299,7 +11299,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       : view === "charts" ? (activeBrowserImport ? (sidebarLayout.names?.[activeBrowserImport.collectionId] ?? playlistTitle(activeBrowserImport.title, activeBrowserImport.provider)) : chart?.title ?? "Top 100")
       : view === "collections" ? (namedCollections.find(item => item.id === collectionId)?.name ?? (collectionId === DOWNLOADS_PLAYLIST_ID ? "Downloads" : "Playlists"))
       : view === "favorites" ? (sidebarLayout.names?.favorites ?? "Liked Songs")
-      : view === "history" ? (sidebarLayout.names?.history ?? "Listening history")
+      : view === "history" ? (sidebarLayout.names?.history ?? "History")
       // A phone category page names itself in the header ("← Playback"); there is no second big heading under "Settings".
       : view === "settings" && phone && !settingsHome ? (settingsCategories.find(category => category.id === settingsCategory)?.label ?? "Settings")
       : view[0].toUpperCase() + view.slice(1)
@@ -12706,7 +12706,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   function playlistMirrorCollections(): Collection[] {
     const byId = new Map(collections.map((collection) => [collection.id, collection]));
     byId.set("favorites", { id: "favorites", name: "Liked Songs", trackCount: favoriteTrackIds.length });
-    byId.set("history", { id: "history", name: "Listening history", trackCount: 0 });
+    byId.set("history", { id: "history", name: "History", trackCount: 0 });
     return [...byId.values()];
   }
   async function showAllImportDates() {
@@ -16126,7 +16126,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             onPlay={() => playHistoryList(false)}
             onShuffle={() => playHistoryList(true)}
             moreLabel="More history actions" onMore={button => { const r = button.getBoundingClientRect(); historyMenuAnchor = { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; }} />{#if historyItems.length || !(historyBusy || historyError)}<small class="history-count">{historyTotal.toLocaleString("en-US")} {historyTotal === 1 ? "play" : "plays"}</small>{/if}</div>{/if}
-        {#if historyMenuAnchor}<ActionSheet label="History actions" title="Listening history" anchorRect={historyMenuAnchor} onClose={() => historyMenuAnchor = null} groups={[
+        {#if historyMenuAnchor}<ActionSheet label="History actions" title="History" anchorRect={historyMenuAnchor} onClose={() => historyMenuAnchor = null} groups={[
           ...(hostTools ? [{ id: "download" as const, title: "Download and share", entries: [{ id: "export-history", label: "Export history…", icon: "download" as const, destructive: false, primary: false, disabled: false, run: () => { showPortableHistory = true; } }] }] : []),
           { id: "remove", title: "Remove", entries: [{ id: "clear-history", label: "Clear history", icon: "remove", destructive: true, primary: false, disabled: !(historyStored ?? historyItems.length) || !supports("clear_playback_history"), run: clearListeningHistory }] },
         ]} />{/if}
