@@ -1,32 +1,4 @@
 use super::*;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-
-/// SQLite virtual-machine steps, in thousands, that `work` costs on every
-/// connection of the store: rows looked at, without timing noise.
-fn steps(store: &Store, work: impl FnOnce()) -> u64 {
-    let count = Arc::new(AtomicU64::new(0));
-    let watch = |handler: Option<Arc<AtomicU64>>| {
-        let connections = std::iter::once(&store.connection).chain(store.read_connections.iter());
-        for connection in connections {
-            let connection = connection.lock().unwrap();
-            match handler.clone() {
-                Some(count) => connection.progress_handler(
-                    100,
-                    Some(move || {
-                        count.fetch_add(1, Ordering::Relaxed);
-                        false
-                    }),
-                ),
-                None => connection.progress_handler(0, None::<fn() -> bool>),
-            }
-        }
-    };
-    watch(Some(count.clone()));
-    work();
-    watch(None);
-    count.load(Ordering::Relaxed)
-}
 
 /// A library of `files` saved files that are all missing from disk (the dear
 /// case: every read also looks for a shared copy) and one playlist of ten.
@@ -73,12 +45,12 @@ fn reading_the_next_playlist_song_does_not_grow_with_the_library() {
             assert!(found.unwrap().is_some());
         };
         next(); // Keys for newly saved files are worked out once.
-        steps(&store, next)
+        store.steps_for_test(next)
     };
     let (small, large) = (cost(100), cost(2_000));
     assert!(
         large <= small * 2 + 10,
-        "{small} thousand steps with 100 files, {large} with 2,000"
+        "{small} hundred steps with 100 files, {large} with 2,000"
     );
 }
 
@@ -187,7 +159,7 @@ fn a_file_without_its_recording_costs_reads_nothing_and_is_keyed_when_it_appears
 
     // Another writer holds the lock: a read that tried to write would fail.
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let cost = steps(&store, || {
+    let cost = store.steps_for_test(|| {
         let conn = store.lock_connection().unwrap();
         for _ in 0..100 {
             local_matches::ensure_asset_keys(&conn).unwrap();
@@ -236,4 +208,110 @@ fn a_whole_pass_over_many_files_keys_every_one() {
     .unwrap();
     local_matches::ensure_asset_keys(&conn).unwrap();
     assert_eq!((hidden(&conn), waiting(&conn)), (0, 0));
+}
+
+#[test]
+fn a_commit_during_a_list_rebuild_neither_fails_it_nor_is_forgotten() {
+    let (directory, store) = library(20);
+    let path = directory.path().join("library.sqlite");
+    store.refresh_library_entities_if_dirty().unwrap();
+    let title = move |title: &str| {
+        let other = Connection::open(&path).unwrap();
+        other
+            .execute(
+                "UPDATE recordings SET manual_metadata=json_object('title',?1)
+                 WHERE id=(SELECT recording_id FROM local_assets WHERE id='asset-00000')",
+                [title],
+            )
+            .unwrap();
+    };
+    title("Before");
+    let during = title.clone();
+    super::library::between_read_and_write(move || during("During"));
+    store.refresh_library_entities_if_dirty().unwrap();
+    assert_eq!(
+        store.library_entities_change().unwrap(),
+        1,
+        "the later change is the user's and is still to be shown"
+    );
+    store.refresh_library_entities_if_dirty().unwrap();
+    assert!(!store.library_entities_dirty().unwrap());
+}
+
+#[test]
+fn enrichment_marks_the_lists_apart_from_the_users_own_changes() {
+    let (_directory, store) = library(3);
+    store.refresh_library_entities_if_dirty().unwrap();
+    assert_eq!(store.library_entities_change().unwrap(), 0);
+    let found = burrata_core::playlist_enrichment::EnrichmentFields {
+        album: Some("Found album".into()),
+        ..Default::default()
+    };
+    let source = serde_json::json!({"source": "test"});
+    let filled = store
+        .apply_playlist_enrichment("manual:song-00000", &found, &source)
+        .unwrap();
+    assert!(!filled.is_empty());
+    assert_eq!(store.library_entities_change().unwrap(), 2);
+
+    // A change of the user's counts as one, and enrichment after it keeps it so.
+    store
+        .lock_connection()
+        .unwrap()
+        .execute("UPDATE library_entity_state SET dirty=1", [])
+        .unwrap();
+    store
+        .apply_playlist_enrichment("manual:song-00001", &found, &source)
+        .unwrap();
+    assert_eq!(store.library_entities_change().unwrap(), 1);
+}
+
+#[test]
+fn a_rebuild_that_read_the_users_change_no_longer_counts_it_as_waiting() {
+    let (directory, store) = library(20);
+    let path = directory.path().join("library.sqlite");
+    let enrichment = Store::open_for_test(&path).unwrap();
+    store.refresh_library_entities_if_dirty().unwrap();
+    let users_change = || {
+        store
+            .lock_connection()
+            .unwrap()
+            .execute("UPDATE library_entity_state SET dirty=1", [])
+            .unwrap();
+    };
+
+    // Enrichment commits while the user's change is being built: what is left
+    // is enrichment's own, and may wait.
+    users_change();
+    super::library::between_read_and_write(move || {
+        let found = burrata_core::playlist_enrichment::EnrichmentFields {
+            album: Some("Found album".into()),
+            ..Default::default()
+        };
+        let filled = enrichment
+            .apply_playlist_enrichment(
+                "manual:song-00001",
+                &found,
+                &serde_json::json!({"source": "test"}),
+            )
+            .unwrap();
+        assert!(!filled.is_empty());
+    });
+    store.refresh_library_entities_if_dirty().unwrap();
+    assert_eq!(store.library_entities_change().unwrap(), 2);
+
+    // A rebuild that fails has not shown the change.
+    users_change();
+    let breaker = Connection::open(&path).unwrap();
+    breaker
+        .execute_batch(
+            "CREATE TRIGGER breaks BEFORE INSERT ON library_entities
+             BEGIN SELECT RAISE(ABORT,'broken'); END",
+        )
+        .unwrap();
+    assert!(store.refresh_library_entities_if_dirty().is_err());
+    assert_eq!(store.library_entities_change().unwrap(), 1);
+    breaker.execute_batch("DROP TRIGGER breaks").unwrap();
+    store.refresh_library_entities_if_dirty().unwrap();
+    assert_eq!(store.library_entities_change().unwrap(), 0);
 }

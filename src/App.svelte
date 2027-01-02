@@ -44,6 +44,7 @@
   import { browserCompanionStatus } from "./lib/browser-companion-status";
   import HeartIcon from "./HeartIcon.svelte";
   import ListHeader from "./ListHeader.svelte";
+  import ListStatusLine from "./ListStatusLine.svelte";
   import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
   import { closeOnChoice, dismissDetails } from "./lib/dismiss";
   import { createGuestArtistSuggestions, createArtistSuggestionSearch, type ArtistSuggestionSource, type FederatedArtistSuggestion } from "./lib/federated-artist-suggestions";
@@ -780,7 +781,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { cachedPageTheme, setPageControls, setPageTheme, systemPrefersLight } from "./lib/page-tone";
   import { loadSidebarHidden, saveSidebarHidden, sidebarStorageChange } from "./lib/sidebar-visibility";
   import { loadInterfaceFont, saveInterfaceFont, type InterfaceFont } from "./lib/interface-font";
-  import { coverWash, isMonochromePreset, isRavePreset, loadPrintTheme, pageKind, sectionKind, palettePrefersLight, ravePaperColor, ravePaperFor, savePrintTheme, type PrintTheme } from "./lib/print-theme";
+  import { loadSectionColors, saveSectionColors, type SectionColors } from "./lib/section-colors";
+  import { APPEARANCE_PRESETS, coverWash, isMonochromePreset, isRavePreset, loadPrintTheme, pageKind, sectionKind, palettePrefersLight, ravePaperColor, ravePaperFor, savePrintTheme, type PrintTheme } from "./lib/print-theme";
   import { highResArtworkSources } from "./lib/artwork-url";
   import { createWaveformDemand } from "./lib/waveform-demand";
   import { coverTintKey, loadCoverTintMode, parseCoverTintMode, type CoverTintMode } from "./lib/cover-tint";
@@ -944,6 +946,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     restoreNavigationSnapshot:(key:string)=>Promise<void>;
     searchAddress:(value:string)=>void;
     selectDiscoveryKind:(kind:SearchKind)=>Promise<void>;
+    setDiscoveryDraft?:(value:string)=>void;
     discoveryKinds:()=>SearchKind[];
     inspectAutomationSearchUi:(offset?:number,limit?:number,expiresAtMs?:number)=>unknown;
     inspectAutomationSearchCards:(offset?:number,limit?:number,expiresAtMs?:number)=>unknown;
@@ -1493,6 +1496,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   function setInterfaceFont(choice: InterfaceFont) {
     interfaceFont = choice;
     saveInterfaceFont(choice);
+  }
+  let sectionColors = $state(loadSectionColors());
+  function setSectionColors(choice: SectionColors) {
+    sectionColors = choice;
+    saveSectionColors(choice);
   }
   const printPalette = $derived(printTheme.enabled ? printTheme.palette : null);
   const appearancePalette = $derived(printPalette ?? printTheme.preset ?? null);
@@ -2833,6 +2841,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!canOpenGuestCatalogProvider(release.release.provider)) return;
     if (remoteParty && !page.catalogPages) return;
     const stillAuthorized = albumOpeningScope();
+    // An album is shown by the search view, but opening one from the library must not move the phone's bottom tab.
+    const openedFrom = phoneViewTab ?? lastPhoneTab;
     rememberRoute();
     const isSearchView = () => view === "search";
     if (!isSearchView()) {
@@ -2844,6 +2854,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     clearSearchPanelInstance();
     const request=++searchReleaseRequest;
     searchRelease=release;searchReleaseTracks=[];searchReleaseError="";searchReleaseBusy=true;
+    lastPhoneTab = openedFrom;
     try {
       const rows = await readAlbumHandoff(preview, () => loadSearchAlbumTracks(release, artistHint));
       if(stillAuthorized()&&request===searchReleaseRequest&&view==="search"&&searchRelease?.sourceUrl===release.sourceUrl&&searchRelease.release.id===release.release.id)searchReleaseTracks=rows;
@@ -4435,13 +4446,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let ytUpdateBusy = $state(false);
   let ytUpdateProgress = $state<YoutubeUpdateProgress | null>(null);
   const settingsSummaries = $derived.by((): Partial<Record<SettingsCategory, string>> => {
+    // A preset or print look replaces the plain Dark or Light choice.
+    const themeName = printTheme.enabled ? "print" : APPEARANCE_PRESETS.find(preset => preset.value === printTheme.preset)?.label ?? settings.theme ?? "system";
     if (!hostTools) return {
-      general: `Theme ${settings.theme ?? "system"}`,
+      general: `Theme ${themeName}`,
       playback: [page.lyrics && "Lyrics", beatsAllowed && "Beats"].filter(Boolean).join(", "),
     };
     const on = (value: boolean | undefined, name: string) => `${name} ${value ? "on" : "off"}`;
     return {
-      general: `Theme ${settings.theme ?? "system"}`,
+      general: `Theme ${themeName}`,
       playback: [on(settings.crossfadeEnabled, "Crossfade"), `matching ${settings.matchingLevel === "flexible" ? "flexible" : "strict"}`].join(", "),
       library: settings.playlistMirroringEnabled ? "Playlist files kept in sync" : "Liked Songs, playlists, backup",
       // A server leaves host paths out of a remote device's settings: absent is not the same as unset.
@@ -11970,6 +11983,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const adjacentDiscoveryTypes = $derived(discoveryTypeItems(
     MUSIC_DISCOVERY_TYPES.filter(item => previousDiscoverySearch?.searchKinds?.includes(item.id) ?? true), discoveryDestinations,
   ));
+  function chooseAdjacentType(id: string) {
+    if (isDiscoveryDestination(id)) chooseDiscoveryDestination(id, adjacentDiscoveryDraft());
+    else void openSearchFromDiscovery(id as SearchKind, adjacentDiscoveryDraft());
+  }
   function adjacentDiscoveryDraft() {
     if (isLiveDiscovery(view) && liveDiscoveryAllowed && liveDiscovery?.scope === liveDiscoveryScope) {
       return liveArtistDraft(liveDiscovery.state, liveDiscovery.entry);
@@ -12109,7 +12126,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       action.run();
     };
   }
-  async function openSearchFromDiscovery(kind: SearchKind) {
+  async function openSearchFromDiscovery(kind: SearchKind, draft = "") {
     if (!discoveryDestinations.length || restoringRoute) return;
     const searchRoute = previousDiscoverySearch;
     if (searchRoute) {
@@ -12117,13 +12134,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       rememberRoute();
       if (!(await restoreRoute(searchRoute))) return;
     } else {
-      query = "";
+      query = draft;
       if (phone) phoneHome = false;
       await navigate("search");
     }
     if (view !== "search" || searchRelease) return;
     const panel = await waitForSearchPanelInstance();
     if (panel && panel === searchComponent && view === "search" && !searchRelease) await panel.selectDiscoveryKind(kind);
+    if (phone) panel?.setDiscoveryDraft?.(draft);
   }
   function openRadioStation(station: RadioStation) {
     if (!hostTools && !guestMayTune(station.id)) return;
@@ -13973,7 +13991,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     loadArtistProfile: loadArtistProfileArtwork,
     onTrackAlbum: (track: Track, fromLibrary?: boolean) => void openTrackAlbum(track),
     navigationSnapshotKey: searchNavigationSnapshotKey,
-    discoveryDestinations, onOpenDiscovery: chooseDiscoveryDestination,
+    discoveryDestinations, onOpenDiscovery: chooseDiscoveryDestination, onNavigate: rememberRoute,
     automationSearch, automationSearchCancelled,
     onAutomationSearchComplete: completeAutomationSearch,
     playingTrack, bufferingTrack: loadingPlaybackTrack,
@@ -14253,7 +14271,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return () => clearTimeout(timer);
   });
   // Concerts, Works and By place name no tab: they stay under the one they were opened from.
-  const phoneViewTab = $derived<PhoneTabId | null>(view === "places" && artistPlaces?.entry.source === "library" ? "library" : view === "search" || view === "radio" && radioFromSearch ? "search" : view === "settings" ? "settings"
+  const phoneViewTab = $derived<PhoneTabId | null>(view === "places" && artistPlaces?.entry.source === "library" ? "library" : view === "search" && !searchRelease || view === "radio" && radioFromSearch ? "search" : view === "settings" ? "settings"
     : ["library","directory-browser","radio","history","favorites","collections","downloads"].includes(view) ? "library" : null);
   const phoneRoot = $derived.by((): Section | null => {
     if (view === "history") return "history";
@@ -14333,10 +14351,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const phoneListOwnsNavigation = $derived(phone && !phoneHomeShown && !autotagReviewId && (
     phoneRoot === "playlists" || phoneRoot === "radio" ||
     (view === "library" && (!mediaServerScope || mediaServerStatus(mediaServerScope)?.visible)) || playlistHeroVisible ||
-    view === "artist" || view === "radio" || view === "history" || (view === "search" && Boolean(searchRelease)) || (view === "source-browser" && Boolean(remotePlaylistUrl))
+    view === "artist" || view === "radio" || view === "history" || (view === "search" && Boolean(searchRelease)) || (view === "source-browser" && Boolean(remotePlaylistUrl)) ||
+    // Concerts, Works and By place draw their own one row (PhoneSearchHeader), so no title row above it.
+    (discoveryDestinations.includes(view as DiscoveryDestination) && !(view === "places" && artistPlaces?.entry.source === "library"))
   ));
   const hideDesktopListTitle = $derived(!phone && (
-    view === "library" || view === "artist" || view === "radio" || view === "works" || view === "places" || isLiveDiscovery(view) ||
+    view === "library" || view === "artist" || view === "radio" ||
     (view === "source-browser" && Boolean(remotePlaylistUrl))
   ));
   /** Deletes the WHOLE listening history (not just the filtered view), after an explicit confirmation with the real total and an Export-first option. */
@@ -15131,7 +15151,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/if}
 {/snippet}
 <!-- Keep the compact rail and 280px pane minimums in sync with the 624px docking rule in desktop-layout.css. -->
-<div class:light={appearanceLight} data-theme={printTheme.preset} data-interface-font={interfaceFont === "theme" ? undefined : interfaceFont} style:--rave-paper={ravePaper ? ravePaperColor(ravePaper) : null} data-print-palette={printPalette} data-print-corners={printPalette ? printTheme.corners : null} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-small={phone && (isSmallPhone() || phoneNowPlaying && isShortPhone())} class:tabs-away={tabsAway} class:phone-np={phoneNowPlaying} class:np-idle={npControlsHidden} class:np-immersed={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} style:--np-idle-shift={npIdleLayout ? `${npIdleLayout.shift}px` : null} class:np-open={showFullNowPlaying} class:np-gridbar={npGridMode} class:np-across={npGridMode && npGridPlacement === "across"} class:np-side={npGridMode && !npNoLyrics && sideBySideActive(npSideLyrics, phone, screenWidth)} class:np-gbar={npGridMode && npGridPlacement === "bar"} class:np-gvtop={npGridMode && npGridPlacement === "full" && npGridVertical === "top"} class:np-gflow={npGridMode && (npGridPlacement === "bar" || (npGridPlacement === "full" && npGridVertical === "bottom"))} class:np-reveal={npRevealed} class:phone-art-full={phone && immersedNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:np-bar-away={npBarAway} class:phone-more={phone && phoneMoreOpen} class:server-offline={serverUnreachable} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - MAIN_PANE_KEEP_WIDTH}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
+<div class:light={appearanceLight} data-theme={printTheme.preset} data-interface-font={interfaceFont === "theme" ? undefined : interfaceFont} data-section-colors={sectionColors === "line" ? undefined : sectionColors} style:--rave-paper={ravePaper ? ravePaperColor(ravePaper) : null} data-print-palette={printPalette} data-print-corners={printPalette ? printTheme.corners : null} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-small={phone && (isSmallPhone() || phoneNowPlaying && isShortPhone())} class:tabs-away={tabsAway} class:phone-np={phoneNowPlaying} class:np-idle={npControlsHidden} class:np-immersed={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} style:--np-idle-shift={npIdleLayout ? `${npIdleLayout.shift}px` : null} class:np-open={showFullNowPlaying} class:np-gridbar={npGridMode} class:np-across={npGridMode && npGridPlacement === "across"} class:np-side={npGridMode && !npNoLyrics && sideBySideActive(npSideLyrics, phone, screenWidth)} class:np-gbar={npGridMode && npGridPlacement === "bar"} class:np-gvtop={npGridMode && npGridPlacement === "full" && npGridVertical === "top"} class:np-gflow={npGridMode && (npGridPlacement === "bar" || (npGridPlacement === "full" && npGridVertical === "bottom"))} class:np-reveal={npRevealed} class:phone-art-full={phone && immersedNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:np-bar-away={npBarAway} class:phone-more={phone && phoneMoreOpen} class:server-offline={serverUnreachable} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - MAIN_PANE_KEEP_WIDTH}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
   {#if remoteParty && webDevice.ended}
     <section class="party-ended">
       <h1 role="status" data-testid="guest-ended">{webDevice.ended}</h1>
@@ -15179,12 +15199,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#if hasPageOptions}<button type="button" class="icon-button mobile-list-navigation mobile-list-options" aria-label="Page options" aria-haspopup="dialog" onclick={openPageOptions}><MenuIcon name="more" /></button>{/if}
     {/snippet}
     {#snippet discoveryTabs(active: DiscoveryDestination)}
-      {#if discoveryDestinations.includes(active)}
+      <!-- A phone has no type bar: each page's one top row carries the type button (PhoneSearchHeader). -->
+      {#if !phone && discoveryDestinations.includes(active)}
         <Tabs class={active === "radio" ? "radio-discovery-types" : "live-discovery-types"} label="Result type" value={active}
-          items={adjacentDiscoveryTypes.map(item => ({ ...item, kind: sectionKind(item.id) }))} onchange={id => {
-            if (isDiscoveryDestination(id)) chooseDiscoveryDestination(id, adjacentDiscoveryDraft());
-            else void openSearchFromDiscovery(id as SearchKind);
-          }} />
+          items={adjacentDiscoveryTypes.map(item => ({ ...item, kind: sectionKind(item.id) }))} onchange={chooseAdjacentType} />
       {/if}
     {/snippet}
     {#snippet radioDiscoveryTabs()}{@render discoveryTabs("radio")}{/snippet}
@@ -15293,7 +15311,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {/if}
       </div>
       {/if}
-      {#if phone && view === "downloads" && !phoneHomeShown && !showQueue}<button type="button" class="phone-downloads-saved" onclick={() => void openPlaylist(DOWNLOADS_PLAYLIST_ID)}>Downloaded tracks <span aria-hidden="true">›</span></button>{/if}
       {#if phone && hasPageOptions && !showQueue && !phoneHomeShown && view !== "directory-browser" && view !== "artist"}
         <button type="button" aria-label="Page options" aria-haspopup="dialog" onclick={openPageOptions}><MenuIcon name="more" /></button>
       {/if}
@@ -15572,7 +15589,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {:else}
           <ArtworkGestureSettings />
         {/if}
-        <AppearanceSettings {hostTools} theme={settings.theme ?? "system"} {printTheme} onPrintTheme={setPrintTheme} {interfaceFont} onInterfaceFont={setInterfaceFont} desktopSidebar={phone ? undefined : { hidden: sidebarHidden, setHidden: hidden => void setSidebarHidden(hidden, "settings") }} display={fullscreenAction} onTheme={value => {
+        <AppearanceSettings {hostTools} theme={settings.theme ?? "system"} {printTheme} onPrintTheme={setPrintTheme} {interfaceFont} onInterfaceFont={setInterfaceFont} {sectionColors} onSectionColors={setSectionColors} desktopSidebar={phone ? undefined : { hidden: sidebarHidden, setHidden: hidden => void setSidebarHidden(hidden, "settings") }} display={fullscreenAction} onTheme={value => {
           settings.theme = value as Settings["theme"];
           if (hostTools) void saveSettingsFields(["theme"], "Appearance saved.");
         }}>
@@ -15986,7 +16003,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#if searchRelease}<ReleaseView mobileBack={phone ? mobilePartyBack : undefined} {getReleaseEditions} loadDiscogsHistory={discogsHistoryAllowed ? loadDiscogsHistory : undefined} {discogsHistoryScope} onOpenEdition={edition => void openSearchAlbum(edition)} onSaveCompleteAlbum={saveReleaseToLibrary} onSaveToLibrary={saveTracksToLibrary} bind:this={searchReleaseComponent} playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} release={searchRelease} tracks={searchReleaseTracks} loading={searchReleaseBusy} error={searchReleaseError} onAddAlbumToPlaylist={webDevice.canAddToPlaylist ? addAlbumToPlaylist : undefined} onPlayAlbum={playReleaseAlbum} onChooseSources={canManageAlbumSources && searchReleaseTracks.length ? () => openAlbumSources({ trackId: searchReleaseTracks[0]!.id }) : undefined} onQueueAlbum={(items,resource)=>queueArtistTracks(items,"append",resource)} onPlay={playArtistTrack} onQueue={queueArtistTracks} onDownload={(track)=>void openDownloadChooser(track)} onDownloadAlbum={(items,onReceipt)=>queueReleaseDownload(items,searchRelease!,onReceipt as ((receipt:AlbumBatchReceipt)=>void|Promise<void>)|undefined)} onSearchAlbumYouTube={() => { const release = searchRelease; if (release) void openRegularYouTubeSearch(youtubeSearchText(release.title, release.credits.map(credit => credit.name).join(" "))); }} onSearchAlbumSoulseek={() => openSoulseekAlbumSearch(searchRelease!)} soulseekSearchAvailable={soulseekAlbumSearchAvailable} onFavorite={(track)=>void favorite(track)} onArtist={(track)=>void discoverArtist(track)} onReleaseArtist={(name, artist) => artist ? discoverRelatedArtist(artist, name) : browseArtistProvider(name, "musicbrainz")} onPlaylist={(track)=>void addArtistTrack(track)} onAddSelectedToPlaylist={addTracksToPlaylist} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} />{:else}
 <LazyView loader={loadSearchPanel} label="search" componentProps={{ ...searchPanelProps, partyButton: phone ? partyButton : undefined }} onInstance={captureSearchPanelInstance} />{/if}
     {:else if view === "radio"}
-      <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadRadioView} label="radio" onInstance={captureRadioViewInstance} componentProps={{ ...radioViewProps, discoveryTabs: radioFromSearch && (!hostTools || ownerRadioDiscoveryOpen) ? radioDiscoveryTabs : undefined, mobileBack: phone ? mobileListBack : undefined, mobileOptions: phone ? mobileRadioOptions : undefined }} />
+      <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadRadioView} label="radio" onInstance={captureRadioViewInstance} componentProps={{ ...radioViewProps, discoveryTabs: radioFromSearch && (!hostTools || ownerRadioDiscoveryOpen) ? radioDiscoveryTabs : undefined, phoneNav: phone && radioFromSearch && (!hostTools || ownerRadioDiscoveryOpen) && discoveryDestinations.includes("radio") ? { back: mobileListBack, party: mobileRadioOptions, types: adjacentDiscoveryTypes, type: "radio", onType: chooseAdjacentType } : undefined, mobileBack: phone ? mobileListBack : undefined, mobileOptions: phone ? mobileRadioOptions : undefined }} />
     {:else if view === "places" && artistPlaces && currentArtistPlaces(artistPlaces)}
       {@const active = artistPlaces}
       {#if active.entry.source !== "library"}{@render discoveryTabs("places")}{/if}
@@ -15997,6 +16014,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           }}
           componentProps={{
             call: (command: string, args: Record<string, unknown>) => callArtistPlaces(active, command, args),
+            phoneNav: phone && active.entry.source !== "library" && discoveryDestinations.includes("places") ? { back: mobileListBack, party: partyButton, types: adjacentDiscoveryTypes, type: "places", onType: chooseAdjacentType } : undefined,
             entry: active.entry, initialState: active.state, allowLibrary: artistPlacesLibraryAllowed,
             allowPopularity: artistPlacesPopularityAllowed, allowChart: regionalChartAllowed === true,
             onOpenArtist: (item: ArtistPlace) => void discoverArtistRef(item.artist, "overview", [], item.name, true),
@@ -16011,7 +16029,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           onInstance={instance => {
             if (worksDiscovery?.key === active.key) worksViewInstance = (instance ?? undefined) as typeof worksViewInstance;
           }}
-          componentProps={{ call, initialDraft: active.draft, initialState: active.state, allowLibrary: worksLibraryAllowed,
+          componentProps={{ call, phoneNav: phone && discoveryDestinations.includes("works") ? { back: mobileListBack, party: partyButton, types: adjacentDiscoveryTypes, type: "works", onType: chooseAdjacentType } : undefined, initialDraft: active.draft, initialState: active.state, allowLibrary: worksLibraryAllowed,
             onPlayTrack: playArtistTrack, onOpenArtist: (artist: ArtistRef, name: string) => void discoverArtistRef(artist, "overview", [], name, true),
             allowPublic: worksPublicAllowed, searchComposers: searchWorksComposers, onNavigate: rememberRoute,
             onBack: backFromWorks, onOpenLibrary: openLibraryWorks }} />
@@ -16021,6 +16039,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {@render discoveryTabs(view)}
       {#key active.key}
         <LazyView loader={loadLiveConcerts} label={view} pendingActions={phone ? mobileListPrelude : undefined} componentProps={{
+          phoneNav: phone && discoveryDestinations.includes(view) ? { back: mobileListBack, party: partyButton, types: adjacentDiscoveryTypes, type: view, onType: chooseAdjacentType } : undefined,
           entry: active.entry, allowed: true, initialState: active.state, youtubeAllowed: concertYoutubeAllowed,
           onStateChange: (state: LiveConcertsState) => {
             if (liveDiscovery?.key === active.key) liveDiscovery = { ...liveDiscovery, state };
@@ -16055,6 +16074,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           ...(hostTools ? [{ id: "download" as const, title: "Download and share", entries: [{ id: "export-history", label: "Export history…", icon: "download" as const, destructive: false, primary: false, disabled: false, run: () => { showPortableHistory = true; } }] }] : []),
           { id: "remove", title: "Remove", entries: [{ id: "clear-history", label: "Clear history", icon: "remove", destructive: true, primary: false, disabled: !(historyStored ?? historyItems.length) || !supports("clear_playback_history"), run: clearListeningHistory }] },
         ]} />{/if}
+        <ListStatusLine spec={historySpec} filter={historyView} onReset={setHistoryView} shown={historyTotal} noun="play" />
         {#if displayedHistoryItems.length}<TrackList showNotes={!startupPending} {playbackFailed} {playingFromStream} onAlbum={(track) => void openTrackAlbum(track)} virtualizationThreshold={50} orderedRows={displayedHistoryItems.map((item,index)=>({kind:"track" as const,key:item.sessionId,trackIndex:index}))} focusedRowKey={historyFocusedSessionId} tracks={displayedHistoryItems.map(item=>item.track)} listLabel="Playback history tracks" presentation="playlist" playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} playingTrackId={playingTrack?.id??""} bufferingTrackId={loadingPlaybackTrack?.id ?? ""} {paused} position={(_,index)=>index+1} meta={historySource} timestamp={(_,index)=>({label:new Date(displayedHistoryItems[index].playedAt).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"}),full:new Date(displayedHistoryItems[index].playedAt).toString()})} onPlay={async (track,list,index)=>{ await startPreview(track,false,false,list,index); }} onDownload={(track)=>openDownloadChooser(track)} onFavorite={favorite} onArtist={(track)=>discoverArtist(track)} onNext={(track)=>queueArtistTracks([track],"next")} onQueue={(track)=>queueArtistTracks([track],"append")} onPlaylist={addArtistTrack} onInfo={(track)=>openPlayerPanel("info",track)} onContextRow={(track,rowIndex)=>{actionRow={track,index:rowIndex};}} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} removeContext={capabilities().tauri ? "history" : undefined} onRemoveRow={(_track,index)=>removeHistoryEntry(index)} initialScroll={historyScroll} scrollContainer={phone ? mainElement : historyPage} onScroll={(value)=>historyScroll=value}/>
         {:else if historyBusy}<EmptyState icon="none" role="status"><span class="empty-title">Loading history…</span></EmptyState>
         {:else if historyError}<PageError message="Could not load your history." detail={historyError} onRetry={() => void loadHistory()} />
@@ -16065,7 +16085,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       <LinkedDownloads play={(track) => void playArtistTrack(track)} />
       <DownloadWatches onCount={(count)=>activeDownloadWatchCount=count} onReview={(track)=>openDownloadChooser(track,undefined,undefined,undefined,"slskd")} />
       {#if webDevice.active && !webDevice.active.guest}<ServerDownloads refreshKey={jobs} />{/if}
-      <DownloadsList refreshKey={jobs} playlistTracks={webDownloads || phone ? collections.find(item => item.id === DOWNLOADS_PLAYLIST_ID)?.trackCount : undefined} onSavedSearches={soulseekConfigured ? () => showSavedSoulseekSearches = true : undefined} canShowFile={supports("open_in_file_manager")} onFindSource={(job) => void openDownloadChooser(job.track)} onShowFile={(id) => { const job = jobs.find(item => item.id === id); if (job?.outputPath) void run(() => call("open_in_file_manager", { path: job.outputPath })); }} />
+      <DownloadsList refreshKey={jobs} onDownloadedTracks={phone ? () => void openPlaylist(DOWNLOADS_PLAYLIST_ID) : undefined} playlistTracks={webDownloads || phone ? collections.find(item => item.id === DOWNLOADS_PLAYLIST_ID)?.trackCount : undefined} onSavedSearches={soulseekConfigured ? () => showSavedSoulseekSearches = true : undefined} canShowFile={supports("open_in_file_manager")} onFindSource={(job) => void openDownloadChooser(job.track)} onShowFile={(id) => { const job = jobs.find(item => item.id === id); if (job?.outputPath) void run(() => call("open_in_file_manager", { path: job.outputPath })); }} />
     {:else if view === "library" && mediaServerScope}
       {@const server = mediaServerScope}
       {@const serverStatus = mediaServerStatus(server)}
@@ -16909,7 +16929,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     <div class="np-slim-keep" class:over-cover={npLoading && npImmersedBare && !phone} bind:this={npSlimBlock} style:--np-slim-inset={phone ? "16px" : "48px"} style:top={npIdleLayout ? `${npIdleLayout.slimTop}px` : null}><div class="np-slim-title"><strong>{liveRadioPlayback ? playerDisplayText.title : playingTrack.title}</strong>{#if liveRadioPlayback ? playerArtistLine.text : playingTrack.artist}<span>{liveRadioPlayback ? playerArtistLine.text : playingTrack.artist}</span>{/if}{#if npLoading && npLoadingSlow}<span class="np-slim-loading" aria-hidden="true">Loading…</span>{/if}</div>{#if npLoading || !liveRadioPlayback && playerDuration > 0}<div class="np-slim-line" class:floating={phone && liveRadioPlayback}><SlimSeekLine loading={npLoading} playing={!paused && !bufferingAudio && !heardHeld} rate={visualSample.rate} positionSec={heardSeconds} duration={playerDuration} bookmarks={playingBookmarkMarkers.map(b => b.positionSeconds)} canSeek={Boolean(nativeSnapshot?.canSeek)} coverUrl={radioStationCover ?? playingDisplayCover} onSeek={(value) => void seekPlayer(value)} /></div>{/if}</div>
   {/if}
   {#if npGridMode && playingTrack}
-    <BeatGridSeek sample={visualSample} playbackIdentity={lyricsClockIdentity} reducedMotion={reducedMotionPref.value} track={npBeatGrid.track ?? expandedPlayingTrack ?? playingTrack} positionSec={playerPosition} duration={playerDuration} playing={!paused && !bufferingAudio} canSeek={Boolean(nativeSnapshot?.canSeek)} isLive={liveRadioPlayback}
+    <BeatGridSeek sample={visualSample} themed={Boolean(appearancePalette)} playbackIdentity={lyricsClockIdentity} reducedMotion={reducedMotionPref.value} track={npBeatGrid.track ?? expandedPlayingTrack ?? playingTrack} positionSec={playerPosition} duration={playerDuration} playing={!paused && !bufferingAudio} canSeek={Boolean(nativeSnapshot?.canSeek)} isLive={liveRadioPlayback}
       live={npBeatLive?.estimate ?? null} liveAtMs={npBeatLive?.atMs ?? 0} beatOff={!beatDetectionOn} {taggedBpm} pair={playingPair} showLiveBpm={settings.liveBpmEnabled === true} latencyMs={visualDelayMs} seekTarget={heldSeekSeconds} waveform={playbackWaveformForDisplay}
       coverUrl={radioStationCover ?? playingDisplayCover} bookmarks={playingBookmarkMarkers} noteAnchors={playingNoteAnchors} detections={playbackDetectionMarkers} detectionSourceOffset={playbackDetectionMarkerSourceOffset} onBookmarkRequest={hostTools && playingTrack && !liveRadioPlayback ? (request) => seekBookmarkRequest = request : undefined}
       showTitle placement={npGridPlacement} gridVertical={npGridVertical} album={playingTrack.album ?? ""} onArtist={() => void openPlayingArtist()} onAlbum={() => void openPlayingAlbum()} zoom={npGridZoom} onZoomChange={(zoom) => { npGridZoom = zoom; }} slim={npSlimSeek} snap={npSnapBeat} revealed={npRevealed} loading={npLoading && !npRevealed} loadingSlow={npLoadingSlow}
@@ -17011,7 +17031,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if phone}
     <div class="phone-offer"><WebOfferBanner {phone} /></div>
     {#if !phoneNowPlaying && !phoneMoreOpen && !showPlaybackError}
-      {#if failedNoticeIds.length}
+      <!-- The Downloads page itself lists the failures. -->
+      {#if failedNoticeIds.length && view !== "downloads"}
         <div class="phone-notice failed-notice" role="status" data-testid="failed-download-notice">
           <button type="button" class="failed-notice-open" onclick={() => void openFailedDownloads()}>{failedNoticeIds.length} {failedNoticeIds.length === 1 ? "download" : "downloads"} failed · View</button>
           <button type="button" class="failed-notice-close" aria-label="Dismiss" onclick={() => markFailuresSeen(failedNoticeIds)}>✕</button>

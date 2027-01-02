@@ -1,3 +1,8 @@
+<script module lang="ts">
+  /** Whether Relisten lists a MusicBrainz artist, asked once per run. */
+  const relistenArtists = new Map<string, Promise<boolean>>();
+</script>
+
 <script lang="ts">
   import { ZIP_LABEL } from "./lib/track-actions";
   import { webDevice } from "./lib/web-device.svelte";
@@ -41,6 +46,8 @@ import { compareTrackText } from "./lib/track-sort";
   import { completeLibraryAlbumTrackCount } from "./lib/library";
   import { IncompleteAlbumTracklistError } from "./lib/catalog-tracklist";
   import { artistPlaceLinks } from "./lib/place-links";
+  import type { ArtistPlacesEntry } from "./lib/artist-places";
+  import { verifiedLiveArtist, type LiveArtist } from "./lib/live-concerts";
   import { territoryLabel } from "./lib/territory-label";
   let topDownloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   let releaseDownloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
@@ -74,7 +81,7 @@ import { compareTrackText } from "./lib/track-sort";
   } from "./lib/artist-types";
   import ArtistIdentityChip from "./ArtistIdentityChip.svelte";
   import { artistCorroborationSeed, corroborationMatchesRoute, evidenceTooltip, identityProviders, type ArtistCorroboration, type ArtistOverrideDecision, type ArtistOverrides } from "./lib/artist-corroboration";
-  import { applyArtistSources, artistSourceLabel, readArtistSourceChoice, saveArtistSourceChoice, selectBiography, selectImage, wikipediaUrl } from "./lib/artist-sources";
+  import { applyArtistSources, artistSourceLabel, artistSourceName, readArtistSourceChoice, saveArtistSourceChoice, selectBiography, selectImage, wikipediaUrl } from "./lib/artist-sources";
   import { onMount, onDestroy, setContext, tick, untrack, type Snippet } from "svelte";
   import { providerNavigationSnapshots } from "./lib/provider-navigation-snapshots";
 
@@ -357,7 +364,6 @@ import { compareTrackText } from "./lib/track-sort";
   let releaseIdentityRequest: AbortController | undefined;
   let releaseIdentityRevision = $state(0);
   let tracks = $state<ArtistTrackPage | null>(null);
-  let catalogTrackInput = $state("");
   let catalogTrackQuery = $state("");
   let collaborations = $state<ArtistCollaborationPage | null>(null);
   let collaborationQuery = $state("");
@@ -744,13 +750,67 @@ import { compareTrackText } from "./lib/track-sort";
     ...supplementalArtists.map(artist => artist.provider),
   ])]);
   // One header line: type, country, years (or the disambiguation / top genres when the source has none).
-  const artistSummary = $derived.by(() => {
+  /** The one facts line: type · country · born in … · years · description. A place is a plain link into By place. */
+  type ArtistFact = { text: string } | { before: string; name: string; entry: ArtistPlacesEntry };
+  const factLine = $derived.by((): ArtistFact[] => {
     const artist = selectedArtist;
-    if (!artist) return "";
+    if (!artist) return [];
+    const places = onExploreArtistPlace && !bandcampLabel ? artistPlaceLinks(artist, profile) : [];
+    const home = places.find(place => place.label === "Main association" || place.label === "Reported location");
+    const born = places.find(place => place !== home);
+    const country = artist.country ? territoryLabel(artist.country) : home?.name ?? "";
+    const countryEntry = home && home.name === country ? home.entry : places.length ? artist.country ? { draft: artist.country } : home?.entry : undefined;
     const begin = artist.beginDate?.slice(0, 4);
     const years = begin ? `${begin}–${artist.endDate ? artist.endDate.slice(0, 4) : "present"}` : "";
-    const parts = [artist.artistType, artist.country ? territoryLabel(artist.country) : "", years, artist.artist.provider === "discogs" ? "" : artist.disambiguation].filter(Boolean);
-    return (parts.length ? parts : (profile?.genres ?? []).slice(0, 3)).join(" · ");
+    const plain = (text?: string | null): ArtistFact | null => text ? { text } : null;
+    const parts = [plain(artist.artistType),
+      countryEntry ? { before: "", name: country, entry: countryEntry } : plain(country),
+      born && born.name !== country ? { before: `${born.label.toLowerCase()} `, name: born.name, entry: born.entry } : null,
+      plain(years), plain(artist.artist.provider === "discogs" ? "" : artist.disambiguation)].filter((part): part is ArtistFact => part !== null);
+    return parts.length ? parts : (profile?.genres ?? []).slice(0, 3).map(text => ({ text }));
+  });
+
+  // "Concerts" is a tab only where Relisten lists this artist by MusicBrainz id: never by a name that looks alike.
+  const concertsMbid = $derived(onOpenConcerts && !bandcampLabel ? worksArtistMbid : undefined);
+  /** A tab that arrives after the tabs were used goes last, so nothing under a finger moves. */
+  let concertsTab = $state<{ mbid: string; last: boolean } | null>(null);
+  let tabsUsedFor: string | undefined;
+  $effect(() => {
+    const mbid = concertsMbid;
+    if (!mbid) return;
+    let current = true;
+    void relistenHas(mbid).then(found => {
+      if (current && found) concertsTab = { mbid, last: tabsUsedFor === mbid };
+    }).catch(() => {});
+    return () => { current = false; };
+  });
+  function relistenHas(mbid: string): Promise<boolean> {
+    let found = relistenArtists.get(mbid);
+    if (!found) {
+      found = Promise.resolve(call<{ artists?: LiveArtist[] } | undefined>("search_live_artists", { query: mbid, limit: 5 }))
+        .then(result => Boolean(verifiedLiveArtist(result?.artists ?? [], mbid)));
+      relistenArtists.set(mbid, found);
+      found.catch(() => relistenArtists.delete(mbid));
+    }
+    return found;
+  }
+  const sectionTabs = $derived.by(() => {
+    const tabs: [string, string][] = [["overview", "Overview"], ["releases", "Discography"], ["tracks", "Tracks"]];
+    if (onLoadLocalAssetsPage && !bandcampLabel) tabs.push(["local", "In library"]);
+    if (section === "history") tabs.push(["history", "History"]);
+    if (concertsTab && concertsTab.mbid === concertsMbid) tabs.splice(concertsTab.last ? tabs.length : 3, 0, ["concerts", "Concerts"]);
+    return tabs;
+  });
+  /** One entry per Wikipedia article or text, however many routes led to it. */
+  const biographySources = $derived.by(() => {
+    const seen = new Map<string, string>(), options: { source: string }[] = [], stand = new Map<string, string>();
+    for (const option of biographyChoices.options) {
+      const key = option.url?.replace(/\/+$/, "") || option.text.trim();
+      const first = seen.get(key);
+      if (first === undefined) { seen.set(key, option.source); options.push(option); }
+      stand.set(option.source, first ?? option.source);
+    }
+    return { options, selected: biographyChoices.selected ? stand.get(biographyChoices.selected.source) : undefined };
   });
   $effect(() => {
     if (section !== "releases") return;
@@ -773,7 +833,7 @@ import { compareTrackText } from "./lib/track-sort";
   onDestroy(() => { navigationDestroyed=true; navigationRestoreGeneration++; advanceRequestGeneration(); localArtistRequestGeneration++; });
   let openingAlbumPreview: { sourceUrl: string; tracks: Promise<Track[]> } | null = null;
   function nativeNavigationSnapshot() {
-    return { controls:{query, section, catalogTrackInput, catalogTrackQuery, releaseFilter, releaseQuery, releaseProvider, releaseSort, discographyLayout, releaseDownloadAvailability, notedOnly, trackQuery, trackSort, trackSortDirection, trackMinDuration, trackMaxDuration, trackReleaseFrom, trackReleaseTo, releaseTrackQuery, releaseTrackSort, releaseTrackSortDirection, releaseTrackMinDuration, releaseTrackMaxDuration, releaseTrackReleaseFrom, releaseTrackReleaseTo, trackAvailability, topTrackQuery, topTrackSort, topTrackDirection, topTrackMinDuration, topTrackMaxDuration, localArtistQuery, localArtistSort, localArtistDirection, localArtistMinDuration, localArtistMaxDuration, localArtistReleaseFrom, localArtistReleaseTo, localArtistAvailability, expandedEditionUrl, editionByGroup:{...editionByGroup}}, selectedArtist, requestedArtistRef, profile, releases, tracks, collaborations, results, searchTerm, searchMoreQuery, searchPage, searchHasMore, searchWarnings,
+    return { controls:{query, section, catalogTrackQuery, releaseFilter, releaseQuery, releaseProvider, releaseSort, discographyLayout, releaseDownloadAvailability, notedOnly, trackQuery, trackSort, trackSortDirection, trackMinDuration, trackMaxDuration, trackReleaseFrom, trackReleaseTo, releaseTrackQuery, releaseTrackSort, releaseTrackSortDirection, releaseTrackMinDuration, releaseTrackMaxDuration, releaseTrackReleaseFrom, releaseTrackReleaseTo, trackAvailability, topTrackQuery, topTrackSort, topTrackDirection, topTrackMinDuration, topTrackMaxDuration, localArtistQuery, localArtistSort, localArtistDirection, localArtistMinDuration, localArtistMaxDuration, localArtistReleaseFrom, localArtistReleaseTo, localArtistAvailability, expandedEditionUrl, editionByGroup:{...editionByGroup}}, selectedArtist, requestedArtistRef, profile, releases, tracks, collaborations, results, searchTerm, searchMoreQuery, searchPage, searchHasMore, searchWarnings,
       localArtistTracks,localArtistTotal,localArtistSortAvailability,releaseTrackCache:{...releaseTrackCache},releaseEditionPages:{...releaseEditionPages},linkedReleasePages:{...linkedReleasePages},releaseIdentityLinks:{...releaseIdentityLinks},
       loadedEditionPageTargets:Object.entries(releaseEditionPages).map(([sourceUrl,page])=>({sourceUrl,loadedPages:page.loadedPages})),
       loadedReleases:releases?.items.length??0,loadedTracks:tracks?.items.length??0,loadedCollaborations:collaborations?.items.length??0,loadedLocal:localArtistTracks.length,loadedSearch:results.length,
@@ -856,7 +916,7 @@ import { compareTrackText } from "./lib/track-sort";
       if(!isCurrent()||generation!==requestGeneration||controls!==JSON.stringify(nativeNavigationSnapshot().controls)){navigationRestoreGeneration++;return false;}
       return true;
     };
-    const applyControls=()=>{ ({query, section, catalogTrackInput, catalogTrackQuery, releaseFilter, releaseQuery, releaseProvider, releaseSort, discographyLayout, releaseDownloadAvailability, notedOnly, trackQuery, trackSort, trackSortDirection, trackMinDuration, trackMaxDuration, trackReleaseFrom = "", trackReleaseTo = "", releaseTrackQuery, releaseTrackSort, releaseTrackSortDirection, releaseTrackMinDuration, releaseTrackMaxDuration, releaseTrackReleaseFrom = "", releaseTrackReleaseTo = "", trackAvailability, topTrackQuery, topTrackSort, topTrackDirection, topTrackMinDuration, topTrackMaxDuration, localArtistQuery, localArtistSort, localArtistDirection, localArtistMinDuration, localArtistMaxDuration, localArtistReleaseFrom = "", localArtistReleaseTo = "", localArtistAvailability, expandedEditionUrl}=saved.controls);editionByGroup={...saved.controls.editionByGroup}; };
+    const applyControls=()=>{ ({query, section, catalogTrackQuery, releaseFilter, releaseQuery, releaseProvider, releaseSort, discographyLayout, releaseDownloadAvailability, notedOnly, trackQuery, trackSort, trackSortDirection, trackMinDuration, trackMaxDuration, trackReleaseFrom = "", trackReleaseTo = "", releaseTrackQuery, releaseTrackSort, releaseTrackSortDirection, releaseTrackMinDuration, releaseTrackMaxDuration, releaseTrackReleaseFrom = "", releaseTrackReleaseTo = "", trackAvailability, topTrackQuery, topTrackSort, topTrackDirection, topTrackMinDuration, topTrackMaxDuration, localArtistQuery, localArtistSort, localArtistDirection, localArtistMinDuration, localArtistMaxDuration, localArtistReleaseFrom = "", localArtistReleaseTo = "", localArtistAvailability, expandedEditionUrl}=saved.controls);editionByGroup={...saved.controls.editionByGroup}; };
     selectedArtist=saved.selectedArtist;requestedArtistRef=saved.requestedArtistRef ?? saved.selectedArtist?.artist ?? null;applyControls();
     if(saved.needsRefetch){
       if(saved.selectedArtist){
@@ -2116,7 +2176,7 @@ import { compareTrackText } from "./lib/track-sort";
     resetTopTracks();
     selectedArtist = artist; profile = null; section = initialSection;
     releaseProvider = artistProviderOnly ? artist.artist.provider : "All sources";
-    catalogTrackInput = trackSearch; catalogTrackQuery = trackSearch;
+    catalogTrackQuery = trackSearch;
     scrollRestorePending = true;
     releases = null; tracks = null; collaborations = null;
     try {
@@ -2325,6 +2385,17 @@ import { compareTrackText } from "./lib/track-sort";
     finally { if (generation === requestGeneration) busy = false; }
   }
 
+  function searchTypedTitle() {
+    const title = trackQuery.trim().slice(0, 120);
+    if (!title || busy || !selectedArtist) return;
+    trackQuery = "";
+    void searchCatalogTracks(title);
+  }
+  // The field lives in the shared list bar (on wide layouts, in the app header): Enter is read where it is typed.
+  function catalogSearchKey(event: KeyboardEvent) {
+    if (section === "tracks" && event.key === "Enter" && !event.isComposing && (event.target as Element | null)?.getAttribute?.("aria-label") === "Filter loaded tracks") searchTypedTitle();
+  }
+
   async function searchCatalogTracks(title: string) {
     if (!selectedArtist || busy) return;
     const artist = selectedArtist;
@@ -2442,6 +2513,8 @@ import { compareTrackText } from "./lib/track-sort";
   }
 </script>
 
+<svelte:window onkeydown={catalogSearchKey} />
+
 <section bind:this={pageElement} class="artist-page" aria-label="Artist discovery" use:onPageScroll={(top) => onScroll?.(top)} onscroll={(event) => onScroll?.(event.currentTarget.scrollTop)}>
   <!-- One Back and one ⋯ per page: once the hero is showing, a phone has Back inside it (and ⋯ in its action row). -->
   {#if !selectedArtist}{@render mobilePrelude?.()}{:else if mobileBack && initialArtistRef && artistCatalogKey(initialArtistRef) !== lastInitialArtistKey}<div class="mobile-list-prelude">{@render mobileBack()}</div>{:else if !mobileBack}{@render mobilePrelude?.()}{/if}
@@ -2507,19 +2580,7 @@ import { compareTrackText } from "./lib/track-sort";
         {/if}
     {/snippet}
     {#snippet artistFacts()}
-        {#if onExploreArtistPlace && !bandcampLabel}
-          {@const places = artistPlaceLinks(selectedArtist, profile)}
-          {#if places.length}
-            <div class="artist-place-links" role="group" aria-label="Artist places">
-              {#each places as place (place.label)}
-                <button type="button" aria-label={`Explore artists in ${place.name} · ${place.label}`} onclick={() => onExploreArtistPlace?.(place.entry)}>
-                  {place.entry.area ? `${place.label} · ${place.name}` : "Explore artists here"}
-                </button>
-              {/each}
-            </div>
-          {/if}
-        {/if}
-        {#if artistSummary}<p class="artist-summary">{artistSummary}</p>{/if}
+        {#if factLine.length}<p class="artist-summary">{#each factLine as fact, index (index)}{index ? " · " : ""}{#if "entry" in fact}{fact.before}<button type="button" class="fact-link" aria-label={`Explore artists in ${fact.name}`} onclick={() => onExploreArtistPlace?.(fact.entry)}>{fact.name}</button>{:else}{fact.text}{/if}{/each}</p>{/if}
         {#if profile?.aliases.length && !shownProfile?.biography}<p class="artist-aka">Also known as {profile.aliases.slice(0, 4).join(" · ")}</p>{/if}
         {#if providerMenuRows.length}
           <div class="linked-provider-icons" role="group" aria-label="Linked providers" data-testid="linked-provider-icons">
@@ -2547,7 +2608,6 @@ import { compareTrackText } from "./lib/track-sort";
           {@const disabled = busy || loadingArtistPlayback || (!artistPlayback.length && (section === "local" || Boolean(tracks)))}
           <CollectionActions name={display.name || "artist"} {disabled} onPlay={() => void playArtist(false)} onShuffle={oneRow ? undefined : () => void playArtist(true)} />
         {/if}
-        {#if onOpenConcerts && !bandcampLabel && !oneRow}<button class="artist-concerts-inline" type="button" onclick={onOpenConcerts}>Concerts</button>{/if}
         {#if selectedArtist?.name}
           {#if !oneRow}{@render saveArtist()}{/if}
           <details class="artist-provider-menu" use:dismissDetails><summary aria-label={`More actions for ${selectedArtist.name}`}><MenuIcon name="more" /></summary><div class="release-menu-content" use:closeOnChoice>
@@ -2555,7 +2615,6 @@ import { compareTrackText } from "./lib/track-sort";
               <p class="provider-menu-heading artist-menu-name">{display.name}{#if display.original}<small> {display.original}</small>{/if}{#if bandcampLabel}<small> Bandcamp label</small>{/if}</p>
               {@render artistFacts()}
             {/if}
-            {#if onOpenConcerts && !bandcampLabel}<button class:artist-concerts-overflow={!oneRow} type="button" onclick={onOpenConcerts}>Concerts</button>{/if}
             {#if oneRow}
               {#if !webDevice.party && !bandcampLabel && onPlayTrack}<button type="button" disabled={busy || loadingArtistPlayback || (!artistPlayback.length && (section === "local" || Boolean(tracks)))} onclick={() => void playArtist(true)}>Shuffle</button>{/if}
               {@render saveArtist()}
@@ -2605,9 +2664,9 @@ import { compareTrackText } from "./lib/track-sort";
     </ArtistBanner>
     {#snippet findThisArtist()}<button type="button" class="find-artist-action entity-link" onclick={() => { query = artistName?.trim() || query; backToResults(); }}>Find this artist</button>{/snippet}
     <nav class="tabs section-switcher" aria-label="Artist sections">
-      {#each [["overview", "Overview"], ["releases", "Discography"], ["tracks", "Tracks"], ...(onLoadLocalAssetsPage && !bandcampLabel ? [["local", "In library"]] : []), ...(section === "history" ? [["history", "History"]] : [])] as item}
+      {#each sectionTabs as item (item[0])}
         {#if !bandcampLabel || item[0] === "releases"}
-          <button data-testid={`artist-tab-${item[0]}`} class:active={section === item[0]} aria-pressed={section === item[0]} onclick={() => void loadSection(item[0] as typeof section)}>{item[1]}</button>
+          <button data-testid={`artist-tab-${item[0]}`} class:active={section === item[0]} aria-pressed={section === item[0]} onclick={() => { tabsUsedFor = concertsMbid ?? undefined; if (item[0] === "concerts") onOpenConcerts?.(); else void loadSection(item[0] as typeof section); }}>{item[1]}</button>
         {/if}
       {/each}
     </nav>
@@ -2629,7 +2688,7 @@ import { compareTrackText } from "./lib/track-sort";
         </button>
       {/snippet}
       {#snippet bioSection()}
-        {#if shownProfile?.biography}<section class="artist-biography" aria-label="Artist biography"><h3>Biography {#if shownProfile.biographySource}<small>· {shownProfile.biographySource}</small>{/if}{#if biographyChoices.options.length > 1 && biographyChoices.selected}<select class="quiet-source-select" aria-label="Biography source" value={biographyChoices.selected.source} onchange={(event) => chooseSource("biography", event.currentTarget.value)}>{#each biographyChoices.options as option (option.source)}<option value={option.source}>{artistSourceLabel(option.source)}</option>{/each}</select>{/if}{#if wikipediaPage}<a class="wikipedia-link" href={wikipediaPage} target="_blank" rel="noopener noreferrer">Wikipedia ↗︎</a>{/if}</h3>{#if profile?.aliases.length}<p class="alias-line">Also known as {profile.aliases.join(" · ")}</p>{/if}
+        {#if shownProfile?.biography}<section class="artist-biography" aria-label="Artist biography"><h3 class="bio-heading">Biography {#if biographySources.options.length > 1 && biographySources.selected}<select class="quiet-source-select" aria-label="Biography source" value={biographySources.selected} onchange={(event) => chooseSource("biography", event.currentTarget.value)}>{#each biographySources.options as option (option.source)}<option value={option.source}>{artistSourceName(option.source)}</option>{/each}</select>{:else if shownProfile.biographySource}<small>{shownProfile.biographySource}</small>{/if}</h3>{#if profile?.aliases.length}<p class="alias-line">Also known as {profile.aliases.join(" · ")}</p>{/if}
           <p class="bio" bind:this={bioElement} class:preview={!bioExpanded}
             style:overflow={bioExpanded ? "visible" : "clip"}
             style:max-height="none">{#each biographySegments(shownProfile.biography, shownProfile.biographySource, mergeBiographyEntities(shownProfile.biographyEntities, resolvedBiography && resolvedBiography.id === biographyResolution ? resolvedBiography.names : null), articleLinks && articleLinks.url === biographyArticle ? articleLinks.links : null) as segment}{#if segment.url}<a href={segment.url} class:unresolved={segment.unnamed}
@@ -2641,6 +2700,7 @@ import { compareTrackText } from "./lib/track-sort";
               {bioExpanded ? "Less" : "More"}
             </button>
           {/if}
+          {#if wikipediaPage}<a class="wikipedia-link" href={wikipediaPage} target="_blank" rel="noopener noreferrer">Read more on Wikipedia ↗︎</a>{/if}
         </section>{/if}
       {/snippet}
       {#if profile}{@render bioSection()}{/if}
@@ -2901,7 +2961,7 @@ import { compareTrackText } from "./lib/track-sort";
           {/snippet}
         </CompactAlbumCard>
       {/each}</div>
-      {#if combinedReleaseItems.length && !releaseGroups.length}<p class="muted">No loaded releases match these filters. <button class="secondary" onclick={() => { releaseQuery = ""; releaseFilter = "All"; }}>Clear filters</button></p>{/if}
+      {#if combinedReleaseItems.length && !releaseGroups.length}<p class="muted">No loaded releases match these filters. {#if releaseQuery || releaseFilter !== "Albums"}<button class="secondary" onclick={() => { releaseQuery = ""; releaseFilter = "Albums"; }}>Clear filters</button>{:else}<button class="secondary" onclick={() => releaseFilter = "All"}>Show all releases</button>{/if}</p>{/if}
       <div class="release-pagination" role="group" aria-label="Discography source pages" use:autoPage={automaticReleasePage}>
         {#if !primaryReleaseRetry && releases?.nextCursor && (releaseProvider === "All sources" || releaseProvider === releases.artist.provider || releases.sourceCoverage.some(coverage => coverage.provider === releaseProvider))}
           <button class="secondary" onclick={() => void moreReleases()} disabled={busy}>Load more{supplementalArtists.length ? ` ${providerLabel(releases.artist.provider)}` : ""} releases</button>
@@ -2926,12 +2986,13 @@ import { compareTrackText } from "./lib/track-sort";
           bind:filter={() => fromLegacy(loadedSpec, { sort: trackSort, dir: trackSortDirection, availability: asDownloaded(trackAvailability), minDuration: trackMinDuration, maxDuration: trackMaxDuration, releaseFrom: trackReleaseFrom, releaseTo: trackReleaseTo, noted: notedOnly }), next => {
             const vars = toLegacy(next); trackSort = vars.sort as TrackSortField; trackSortDirection = vars.dir; trackAvailability = asOnDevice(vars.availability); trackMinDuration = vars.minDuration; trackMaxDuration = vars.maxDuration; trackReleaseFrom = vars.releaseFrom; trackReleaseTo = vars.releaseTo; notedOnly = vars.noted; }} />
       </div>
-      <form class="catalog-controls" aria-label="Artist catalog search" onsubmit={(event) => { event.preventDefault(); void searchCatalogTracks(catalogTrackInput.trim()); }}>
-          <input bind:value={catalogTrackInput} maxlength="120" placeholder="Song title" aria-label="Song title" />
-          <button class="secondary" type="submit" disabled={busy || !catalogTrackInput.trim()}>{tracks?.catalogSearchAvailable === false ? "Find songs by artist name" : "Search artist catalog"}</button>
-          {#if catalogTrackQuery}<button class="secondary" type="button" disabled={busy} onclick={() => { catalogTrackInput = ""; void searchCatalogTracks(""); }}>Clear catalog search</button>{/if}
-      </form>
-      {#if catalogTrackQuery}<p class="muted" role="status">Catalog results for “{catalogTrackQuery}”</p>{/if}
+      <!-- One field: what it filters here can also be searched in the artist's whole catalog (button or Enter). -->
+      {#if trackQuery.trim() || catalogTrackQuery}
+        <div class="catalog-controls" role="group" aria-label="Artist catalog search">
+          {#if trackQuery.trim()}<button class="secondary" type="button" disabled={busy} onclick={searchTypedTitle}>{tracks?.catalogSearchAvailable === false ? "Find songs by artist name" : "Search artist catalog"}</button>{/if}
+          {#if catalogTrackQuery}<span class="muted" role="status">Catalog results for “{catalogTrackQuery}”</span><button class="secondary" type="button" disabled={busy} onclick={() => void searchCatalogTracks("")}>Clear catalog search</button>{/if}
+        </div>
+      {/if}
       <p class="muted">{tracks?.source ?? "Loading source recordings…"} · {sourceTrackCount(visibleSourceTracks.length, (tracks?.items ?? []).length)}{tracks?.nextCursor ? " · more load as you scroll" : ""}</p>
       <TrackList {showProviderCounts} showLibraryStatus presentation="playlist" scrollContainer={pageElement} tracks={visibleSourceTracks} isCurrentRow={playingTrack ? (_, index) => visibleSourceOccurrences[index]?.sourceIndex === currentSourceIndex : undefined} selectionContext={`artist-source:${selectedArtist?.artist.provider}:${selectedArtist?.artist.id}:${tracks?.source ?? ""}:${catalogTrackQuery}`} selectionKeys={visibleSourceOccurrences.map(row => String(row.sourceIndex))} selectionTracks={tracks?.items ?? []} selectionTrackKeys={(tracks?.items ?? []).map((_, index) => String(index))} listLabel="Artist recordings" meta={track => track.releaseDate ?? "Date unknown"} onPlay={onPlayTrack} onDownload={onDownloadTrack} onFavorite={onFavoriteTrack} onNext={track => onQueueTracks?.([track], "next")} onQueue={track => onQueueTracks?.([track], "append")} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={onTrackContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
       {#if tracks && !visibleSourceTracks.length}<p class="muted">{tracks.items.length ? "No loaded tracks match these filters." : catalogTrackQuery ? "No catalog tracks match this title." : "No tracks have been returned by this source."}</p>{/if}
@@ -3005,6 +3066,8 @@ import { compareTrackText } from "./lib/track-sort";
   :global(.artist-banner.artist-heading .artist-name) { font-size: clamp(20px, 2.4vw, 28px); margin: 0; }
   .artist-summary, .artist-aka { margin: 0; color: var(--muted); font-size: .82rem; }
   .artist-aka { font-size: .76rem; }
+  .fact-link { display: inline; min-width: 0; min-height: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+  .bio-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .5rem; }
   .artist-summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   /* Phone: the header may not grow past the old one, so aliases wait for the wide layout. */
   @media (max-width: PHONE_MAX_WIDTH) { .artist-aka { display: none; } }
@@ -3069,33 +3132,14 @@ import { compareTrackText } from "./lib/track-sort";
   .back{background:transparent;color:var(--text);border:1px solid var(--line);align-self:start}
   .results,.release-list{overflow-anchor:none;display:flex;flex-direction:column;gap:.5rem;min-width:0}.artist-result{white-space:normal;width:100%;min-width:0;text-align:left;background:var(--input,#22262b);color:inherit;border:1px solid var(--border,#383d43);padding:.8rem;border-radius:var(--preset-corner, 8px);overflow-wrap:anywhere}.artist-result span{min-width:0;overflow-wrap:anywhere}.artist-result span:first-child{display:flex;flex-direction:column;gap:.2rem}.artist-result .source{text-align:right}
   .bio.preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; }
-  .artist-provider-action{display:block;margin-top:.5rem}.spotify-link-note{font-size:.8em;opacity:.8;align-self:flex-start}.error{border-color:var(--danger)}.error-actions{display:flex;gap:.5rem;margin-top:.5rem;align-items:center}.artist-details{margin:1.25rem 0}.artist-details>summary{cursor:pointer;color:var(--muted);font-size:13px}.artist-details[open]>summary{margin-bottom:.75rem}.artist-details .links{margin-top:.75rem}.top-tracks h2{font-size:20px;margin:0 0 .5rem}.overview-grid{display:grid;align-items:start;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.75rem}.overview-grid article,.review{padding:.8rem;border:1px solid var(--border,#383d43);border-radius:var(--preset-corner, 8px)}.bio{white-space:pre-wrap;max-height:20rem;overflow:auto;line-height:1.6;overflow-wrap:anywhere}.bio a{color:var(--accent)}.artist-biography{margin-bottom:1.25rem}.source-picker{display:inline-flex;gap:.35rem;align-items:center;margin-left:.6rem;font-size:12px;font-weight:400;color:var(--muted)}.source-picker select{font-size:12px;background:var(--input,#22262b);color:inherit;border:1px solid var(--border,#383d43);border-radius:var(--preset-corner, 4px);padding:.1rem .25rem}.wikipedia-link{margin-left:.6rem;font-size:12px;font-weight:400;color:var(--accent)}.links{display:flex;gap:.75rem;flex-wrap:wrap}.review{display:flex;flex-direction:column;gap:.6rem}.field{display:flex;gap:.65rem;align-items:flex-start;padding:.5rem;border:1px solid var(--border,#383d43);border-radius:var(--preset-corner, 6px)}.field>span{display:flex;flex-direction:column;gap:.2rem}.candidate{justify-content:space-between;padding:.5rem 0}
+  .artist-provider-action{display:block;margin-top:.5rem}.spotify-link-note{font-size:.8em;opacity:.8;align-self:flex-start}.error{border-color:var(--danger)}.error-actions{display:flex;gap:.5rem;margin-top:.5rem;align-items:center}.artist-details{margin:1.25rem 0}.artist-details>summary{cursor:pointer;color:var(--muted);font-size:13px}.artist-details[open]>summary{margin-bottom:.75rem}.artist-details .links{margin-top:.75rem}.top-tracks h2{font-size:20px;margin:0 0 .5rem}.overview-grid{display:grid;align-items:start;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.75rem}.overview-grid article,.review{padding:.8rem;border:1px solid var(--border,#383d43);border-radius:var(--preset-corner, 8px)}.bio{white-space:pre-wrap;max-height:20rem;overflow:auto;line-height:1.6;overflow-wrap:anywhere}.bio a{color:var(--accent)}.artist-biography{margin-bottom:1.25rem}.source-picker{display:inline-flex;gap:.35rem;align-items:center;margin-left:.6rem;font-size:12px;font-weight:400;color:var(--muted)}.source-picker select{font-size:12px;background:var(--input,#22262b);color:inherit;border:1px solid var(--border,#383d43);border-radius:var(--preset-corner, 4px);padding:.1rem .25rem}.bio + .wikipedia-link{margin-left:0}.wikipedia-link{margin-left:.6rem;font-size:12px;font-weight:400;color:var(--accent)}.links{display:flex;gap:.75rem;flex-wrap:wrap}.review{display:flex;flex-direction:column;gap:.6rem}.field{display:flex;gap:.65rem;align-items:flex-start;padding:.5rem;border:1px solid var(--border,#383d43);border-radius:var(--preset-corner, 6px)}.field>span{display:flex;flex-direction:column;gap:.2rem}.candidate{justify-content:space-between;padding:.5rem 0}
   .artist-provider-menu{position:relative}.artist-provider-menu summary{box-sizing:border-box;display:grid;place-items:center;min-width:34px;min-height:34px;cursor:pointer;list-style:none;background:var(--surface,#202328);border:1px solid var(--border,#383d43);border-radius:var(--preset-corner, 6px);padding:0 .4rem;font-size:1.2rem}.artist-provider-menu summary::-webkit-details-marker{display:none}.release-menu-content{position:absolute;z-index:5;right:0;top:100%;display:flex;flex-direction:column;gap:.25rem;min-width:10rem;padding:.4rem;background:var(--input,#22262b);border:1px solid var(--border,#383d43);border-radius:var(--preset-corner, 6px);box-shadow:0 4px 12px #0008}.artist-provider-menu .release-menu-content{gap:.1rem;min-width:13rem}.artist-provider-menu .release-menu-content>button,.artist-provider-menu .artist-source-options>summary,.provider-menu-main,.provider-menu-external{box-sizing:border-box;display:flex;align-items:center;gap:.5rem;padding:.43rem .58rem;font:inherit;font-size:.8rem;line-height:1.2;text-align:left;color:inherit;text-decoration:none;background:transparent;border:0;border-radius:var(--preset-corner, 6px);cursor:pointer;list-style:none}.artist-source-options>summary::-webkit-details-marker{display:none}.provider-menu-heading{margin:.1rem .58rem .2rem;font-size:.7rem;color:var(--muted,inherit);opacity:.8}.provider-menu-row{display:flex;align-items:stretch;gap:.1rem}.provider-menu-main{flex:1;min-width:0}.provider-menu-external{justify-content:center;flex:none}.artist-provider-menu .release-menu-content>button:hover,.artist-source-options>summary:hover,.provider-menu-main:hover,.provider-menu-external:hover{background:var(--raised,#30363a)}.artist-provider-menu .release-menu-content>button:focus-visible,.artist-source-options>summary:focus-visible,.provider-menu-main:focus-visible,.provider-menu-external:focus-visible{outline:2px solid var(--accent,currentColor);outline-offset:-2px}.provider-menu-divider{width:100%;margin:.25rem 0;border:0;border-top:1px solid var(--border,#383d43)}.album-load-status{margin:0}
-  .artist-place-links { display: flex; flex-wrap: wrap; gap: .25rem; max-width: 100%; }
-  .artist-place-links button { min-width: 0; max-width: 100%; white-space: normal; text-align: start; overflow-wrap: anywhere; }
-  :global(.app-shell.phone) .artist-place-links button { min-height: 44px; }
-  .artist-concerts-inline { display: var(--artist-concerts-inline, inline-block); }
-  .artist-provider-menu .release-menu-content > .artist-concerts-overflow { display: var(--artist-concerts-overflow, none); }
 
   :global(.app-shell.phone) .artist-page :global(.artist-heading:not(.one-row) > .identity) {
     container: artist-action-row / inline-size;
   }
   :global(.app-shell.phone) .artist-page :global(.artist-actions) { flex-wrap: nowrap; gap: 6px; }
   :global(.app-shell.phone) .artist-page :global(.artist-actions > .save-artist) { flex: none; min-width: 44px; }
-  :global(.app-shell.phone) .artist-concerts-inline { width: 78px; flex: none; white-space: normal; overflow-wrap: anywhere; }
-  /* Play and Shuffle take 92px together. Save and More take 44px each. */
-  @container artist-action-row (width < 276px) {
-    .artist-page :global(.artist-actions:has(.collection-shuffle):has(> .save-artist)) {
-      --artist-concerts-inline: none;
-      --artist-concerts-overflow: flex;
-    }
-  }
-  @container artist-action-row (width < 226px) {
-    .artist-page :global(.artist-actions:has(.collection-shuffle)) {
-      --artist-concerts-inline: none;
-      --artist-concerts-overflow: flex;
-    }
-  }
   .rel-status{list-style:none;padding:0;margin:.25rem 0 .75rem;display:flex;flex-wrap:wrap;gap:.4rem}.rel-status li{font-size:12px;padding:.15rem .55rem;border:1px solid var(--border,#383d43);border-radius:var(--preset-corner, 999px);color:var(--muted)}.rel-status li.warn{border-color:var(--danger,#d66);color:inherit}.rel-status a{color:inherit;text-decoration:none}
   .rel-group{margin:0 0 1rem;min-width:0}.rel-group h3{font-size:14px;margin:0 0 .45rem;color:var(--muted);font-weight:600}.rel-entries{list-style:none;padding:0;margin:0;display:flex;flex-wrap:wrap;gap:.45rem}.rel-entry{display:inline-flex;flex-wrap:wrap;align-items:center;gap:.4rem;max-width:100%;padding:.35rem .6rem;border:1px solid var(--border,#383d43);border-radius:var(--preset-corner, 8px);background:var(--input,#22262b);overflow-wrap:anywhere}.rel-name{font-weight:600;background:none;border:0;padding:0;color:inherit;text-align:left;cursor:pointer}button.rel-name:hover{color:var(--accent,#67c3a5);text-decoration:underline}.rel-attr,.rel-dates{color:var(--muted);font-size:12px}.rel-badge{font-size:10px;padding:0 .4rem;border-radius:var(--preset-corner, 999px);border:1px solid var(--border,#383d43);color:var(--muted);text-decoration:none}.rel-badge:hover{color:var(--accent,#67c3a5)}
   .release-list.discography-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(var(--grid-card-min,190px),100%),1fr)); align-items:start; }

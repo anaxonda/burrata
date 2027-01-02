@@ -1171,6 +1171,7 @@ mod tests {
         "list_artists_by_area",
         "get_artist_popularity",
         "get_regional_song_chart",
+        "get_period_popularity",
         "youtube_upload_dates",
         "ui_list_library_entities",
         "ui_list_tracks_page",

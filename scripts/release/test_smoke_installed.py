@@ -3,6 +3,7 @@
 import importlib.util
 from contextlib import closing, ExitStack
 from unittest.mock import patch, Mock, mock_open
+import os
 import pathlib
 import json
 import subprocess
@@ -1177,6 +1178,34 @@ class WindowsAudioOutputDeferralTests(unittest.TestCase):
                     with self.subTest(platform=platform,enabled=enabled):
                         output=subprocess.run(["bash","-c",block],env={**os.environ,"PATH":str(root)+os.pathsep+os.environ.get("PATH",""),"RUNNER_OS":platform,"DEFER_WINDOWS_AUDIO_OUTPUT":enabled,"installer":"fixture.exe"},capture_output=True,check=True,text=True).stdout.splitlines()
                         self.assertEqual(output.count("--defer-windows-audio-output"),int(platform=="Windows" and enabled=="true"))
+
+
+class IdleResourceTests(unittest.TestCase):
+    def test_idle_use_counts_the_app_and_its_helpers_only(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            proc = pathlib.Path(directory)
+
+            def process(pid: int, parent: int, session: int, ticks: int, read: int) -> None:
+                (proc / str(pid)).mkdir(exist_ok=True)
+                fields = ["S", str(parent), str(session), str(session)] + ["0"] * 7 + [str(ticks), "0"]
+                (proc / str(pid) / "stat").write_text(f"{pid} (a b) " + " ".join(fields))
+                (proc / str(pid) / "io").write_text(f"rchar: {read}\nread_bytes: 0\n")
+                (proc / str(pid) / "smaps_rollup").write_text("Pss:  10 kB\n")
+
+            def later(_seconds: float) -> None:
+                process(10, 1, 10, 300, 5000)
+                process(11, 10, 10, 100, 100)
+                process(12, 11, 12, 200, 0)
+                process(99, 1, 99, 9000, 9000)
+
+            process(10, 1, 10, 100, 1000)
+            process(11, 10, 10, 100, 100)
+            process(12, 11, 12, 100, 0)
+            process(99, 1, 99, 100, 0)
+            result = smoke.idle_resources(10, 60, proc=proc, sleep=later)
+        self.assertEqual(result["processes"], 3)
+        self.assertEqual(result["cpuSeconds"], round(300 / os.sysconf("SC_CLK_TCK"), 2))
+        self.assertEqual((result["bytesRead"], result["pssBytes"]), (4000, 3 * 10240))
 
 
 class HeadlessWestonAndLiveReceiptTests(unittest.TestCase):

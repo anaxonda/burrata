@@ -294,6 +294,7 @@ mod navigation;
 mod notes;
 mod organize;
 pub use organize::recover_interrupted as recover_interrupted_organize;
+mod period_popularity;
 mod playback;
 mod playlists;
 mod portable;
@@ -355,6 +356,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (discovery::NAMES, discovery::call),
     (live_concerts::NAMES, live_concerts::call),
     (regional_song_chart::NAMES, regional_song_chart::call),
+    (period_popularity::NAMES, period_popularity::call),
     (composed_works::NAMES, composed_works::call),
     (playlists::NAMES, playlists::call),
     (radio::NAMES, radio::call),

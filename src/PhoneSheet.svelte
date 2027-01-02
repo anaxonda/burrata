@@ -7,8 +7,8 @@
   import { modalDialog, overPage } from "./lib/modal-dialog";
   import { keepFromLabel } from "./lib/keep-from-label";
   import { EASING, MOTION_MS, prefersReducedMotion } from "./lib/phone-motion";
-  let { label, title, subtitle = "", onClose, onBack, closeLabel = "Cancel", onClear, closeX = false, footer = true, fit = false, page = false, badge, children }: {
-    label: string; title: string; subtitle?: string; onClose: () => void; onBack?: () => void; closeLabel?: string; onClear?: () => void; /** Also show a x in the header (menus). */ closeX?: boolean; /** Hide the bottom Cancel/Clear bar (the sheet then has only the header x). */ footer?: boolean; /** A filter window: as tall as its content (up to 90% of the screen), with a handle to pull it down by. */ fit?: boolean; /** The page behind stays in reach, as while text is selected in it. Fixed when it opens. */ page?: boolean; /** Beside the title. */ badge?: Snippet; children: Snippet;
+  let { label, title, subtitle = "", onClose, onBack, closeLabel = "Cancel", onClear, clearLabel = "Clear filters", closeX = false, footer = true, fit = false, page = false, badge, children }: {
+    label: string; title: string; subtitle?: string; onClose: () => void; onBack?: () => void; closeLabel?: string; onClear?: () => void; clearLabel?: string; /** Also show a x in the header (menus). */ closeX?: boolean; /** Hide the bottom Cancel/Clear bar (the sheet then has only the header x). */ footer?: boolean; /** A filter window: as tall as its content (up to 90% of the screen), with a handle to pull it down by. */ fit?: boolean; /** The page behind stays in reach, as while text is selected in it. Fixed when it opens. */ page?: boolean; /** Beside the title. */ badge?: Snippet; children: Snippet;
   } = $props();
   const open = (node: HTMLDialogElement) => page ? overPage(node, onClose) : modalDialog(node, { onCancel: onClose, noAutofocus: true });
   /** How far a finger has pulled the sheet down; it follows and closes past a point, like any phone sheet. */
@@ -61,7 +61,7 @@
   </header>
   <div class="phone-sheet-list">{@render children()}</div>
   {#if footer && (onClear || showClose)}<div class="phone-sheet-footer">
-    {#if onClear}<button type="button" onclick={onClear}>Clear filters</button>{/if}
+    {#if onClear}<button type="button" onclick={onClear}>{clearLabel}</button>{/if}
     {#if showClose}<button type="button" class="sheet-cancel" onclick={() => leave()}>{closeLabel}</button>{/if}
   </div>{/if}
 </dialog>

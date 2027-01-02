@@ -12,12 +12,14 @@ describe("room for text and actions on small screens", () => {
     expect(rules.length).toBeGreaterThan(10);
     expect(rules.filter(line => !line.includes(".app-shell.phone .phone-actions"))).toEqual([]);
   });
-  it("says the count of a library artist once and saves height, on small phones only", () => {
+  it("says the count of a library artist once and saves more height on small phones", () => {
     expect(read("LibraryBrowser.svelte")).toContain('<small class="loaded-count">');
     const css = read("phone-layout.css").split("\n").filter(line => line.includes("loaded-count") || line.includes(".entity-header"));
-    expect(css).toHaveLength(4);
-    expect(css.every(line => line.startsWith(".app-shell.phone.phone-small "))).toBe(true);
-    expect(css.find(line => line.includes("loaded-count"))).toContain("display: none");
+    const small = css.filter(line => line.startsWith(".app-shell.phone.phone-small "));
+    expect(small).toHaveLength(4);
+    expect(small.find(line => line.includes("loaded-count"))).toContain("display: none");
+    // Every other rule for that header is its one-line ••• layout on all phones.
+    expect(css.filter(line => !small.includes(line)).every(line => line.startsWith(".app-shell.phone .library-browser > .artist-banner.entity-header"))).toBe(true);
   });
   it("lets the label of a sheet row wrap", () => {
     expect(read("PhoneSheet.svelte")).toMatch(/\.sheet-row > span:not\(\.sheet-chevron\)\) \{ min-width: 0; white-space: normal;/);

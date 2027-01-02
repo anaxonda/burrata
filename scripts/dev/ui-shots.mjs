@@ -79,7 +79,8 @@ const stub = (themeName) => `(() => {
       case "list_tracks_page": { const o = args?.offset ?? 0, l = args?.limit ?? 200; return { tracks: tracks.slice(o, o + l), total: tracks.length, offset: o, limit: l }; }
       case "list_library_entities": case "ui_list_library_entities": return { entities: args?.kind === "artist" ? artists : albums, items: args?.kind === "artist" ? artists : albums, total: (args?.kind === "artist" ? artists : albums).length, offset: 0, limit: 100 };
       case "get_release_setup": return { setupComplete: true, musicDirectory: "/music", radioRecognition: true, mcpCommand: [], browser: { browsers: [] }, toolPaths: [] };
-      case "get_playback_snapshot": case "playback_state": return { queue: [], queueTotal: 0, queueEntryIds: [], index: null, paused: true, position: 0, volume: 0.8, repeat: "off", shuffle: false, offset: 0, limit: 0 };
+      // An idle native player: without it the app shows "Could not finish restoring saved playback".
+      case "get_playback_snapshot": case "migrate_native_playback": case "playback_state": return { engine: "native", revision: 1, generation: 0, status: "idle", trackId: null, entryId: null, track: null, candidate: null, queue: [], queueRevision: 0, queueOffset: 0, queueTotal: 0, queueEntryIds: [], currentIndex: -1, index: null, paused: true, position: 0, duration: 0, volume: 0.8, canSeek: false, canVolume: true, repeat: "off", shuffle: false, playerMessage: "", quality: {}, offset: 0, limit: 0 };
       case "list_radio_stations": return [{ id: "r1", name: "Radio Paradise", country: "United States", streamUrl: "http://x", faviconUrl: null }, { id: "r2", name: "The North 103.3", country: "United States", streamUrl: "http://y", faviconUrl: null }];
       case "get_sidebar_layout": return { sections: [{ id: "s1", name: "test" }], assignments: { c2: "s1" }, names: {} };
       case "get_playlist_hierarchy": return { folders: [{ id: "f1", name: "zz Sync test", parentId: null, position: 0 }, { id: "f2", name: "nested one", parentId: "f1", position: 0 }], playlists: [{ collectionId: "c1", folderId: "f1", position: 0 }, { collectionId: "c3", folderId: "f2", position: 0 }], orderedRootIds: [] };
@@ -90,7 +91,7 @@ const stub = (themeName) => `(() => {
       default:
         if (/^(list|search|get_.*(list|history)|browse)/.test(cmd)) { window.__unknown.push(cmd); return []; }
         window.__unknown.push(cmd);
-        return /^(get_backup_playback_restore|migrate_native_playback|take_launch|get_relocate|get_restore)/.test(cmd) ? null : { warnings: [], items: [], tracks: [], missing: [], removed: 0, count: 0 };
+        return /^(get_backup_playback_restore|get_backup_frontend_preferences|take_launch|get_relocate|get_restore)/.test(cmd) ? null : { warnings: [], items: [], tracks: [], missing: [], removed: 0, count: 0 };
     }
   };
   window.__TAURI__ = {

@@ -65,8 +65,9 @@ describe("phone header layout", () => {
     expect(rules('[aria-label="Go back"]:disabled')).toContain("display: none");
   });
   it("puts Search, its icon and the Filters badge in one non-wrapping row", () => {
-    expect(rules(".search-content > .search-form { flex-wrap: nowrap")).toBeDefined();
-    expect(css).toContain(".phone-filters-open .phone-filters-badge { position: absolute");
+    const row = read("./PhoneSearchHeader.svelte");
+    expect(row).toMatch(/\.phone-search-row \{ display: flex;(?![^}]*flex-wrap)/);
+    expect(row).toMatch(/\.phone-filters-badge \{ position: absolute/);
   });
 });
 

@@ -78,17 +78,10 @@ export type MusicDiscoveryType = (typeof MUSIC_DISCOVERY_TYPES)[number]["id"];
 export function discoveryTypeItems<T>(
   musicTypes: readonly T[],
   destinations: readonly DiscoveryDestination[],
-  context: "music" | "discovery" = "discovery",
 ): readonly (T | DiscoveryDestinationItem)[] {
-  const pages = DISCOVERY_DESTINATIONS.filter(item => destinations.includes(item.id));
-  // The first few controls are the only ones visible without a swipe on a
-  // phone. Keep ordinary result types together in Search. On a discovery
-  // page keep the neighbouring pages and the way back to All within reach.
-  if (context === "music") {
-    const [first, ...rest] = pages;
-    return first ? [...musicTypes, { ...first, dividerBefore: musicTypes.length > 0 }, ...rest] : musicTypes;
-  }
-  return [...musicTypes.slice(0, 1), ...pages, ...musicTypes.slice(1)];
+  // One order everywhere: the result types as in Search, then the other places behind a divider.
+  const [first, ...rest] = DISCOVERY_DESTINATIONS.filter(item => destinations.includes(item.id));
+  return first ? [...musicTypes, { ...first, dividerBefore: musicTypes.length > 0 }, ...rest] : musicTypes;
 }
 
 export function isDiscoveryDestination(id: string): id is DiscoveryDestination {

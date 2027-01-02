@@ -1538,22 +1538,22 @@ impl Store {
         let projection =
             crate::track_sort_sql::availability_projection_expression(metadata, &paths);
         let effective_metadata = "CASE WHEN r.manual_metadata='{}' THEN l.metadata ELSE json_patch(l.metadata,COALESCE(r.manual_metadata,'{}')) END";
-        let compact_projection = format!("CASE WHEN COUNT(a.id)=0 THEN {projection} ELSE '[]' END");
+        let compact_projection = format!("CASE WHEN a.id IS NULL THEN {projection} ELSE '[]' END");
         let revision = crate::track_sort_sql::AVAILABILITY_MASK_REVISION;
-        let stale_listing = format!(
-            "l.id IN (SELECT id FROM catalog_listings INDEXED BY {} WHERE {}) AND ?1 IS NOT NULL",
-            backfill_stale_index_name(revision),
-            backfill_stale_predicate("", revision)
-        );
+        // Listings with several files stay stale, so they are passed over
+        // here. The index holds the waiting listings in row order: the batch
+        // is read from its start and no further than it needs.
         let sql = format!(
-            "SELECT l.id,l.metadata,COUNT(a.id),{compact_projection},
-                    CASE WHEN COUNT(a.id)=0 THEN {effective_metadata} END, MAX(a.id), MAX(a.hash), EXISTS(SELECT 1 FROM beat_stream_audio WHERE id=l.id)
-             FROM catalog_listings l JOIN recordings r ON r.id=l.recording_id
+            "SELECT l.id,l.metadata,a.id IS NOT NULL,{compact_projection},
+                    CASE WHEN a.id IS NULL THEN {effective_metadata} END, a.id, a.hash, EXISTS(SELECT 1 FROM beat_stream_audio WHERE id=l.id)
+             FROM catalog_listings l INDEXED BY {index} CROSS JOIN recordings r ON r.id=l.recording_id
              LEFT JOIN local_assets a ON a.recording_id=l.recording_id
-             WHERE {stale_listing}
-             GROUP BY l.id
-             HAVING COUNT(a.id) IN (0,1)
-             ORDER BY l.rowid LIMIT ?2"
+             WHERE {stale} AND {key}=0 AND ?1 IS NOT NULL
+                AND NOT EXISTS(SELECT 1 FROM local_assets x WHERE x.recording_id=l.recording_id LIMIT 1 OFFSET 1)
+             ORDER BY l.rowid LIMIT ?2",
+            index = backfill_stale_index_name(revision),
+            stale = backfill_stale_predicate("l", revision),
+            key = backfill_order_key("l."),
         );
         let rows = {
             let mut stmt = tx.prepare(&sql).map_err(err)?;
@@ -2145,12 +2145,13 @@ impl Store {
         // backfill request scanned the whole listings table under the store lock
         // (rows with several local files stay stale by design, so even an idle
         // pass found "work" only by scanning everything).
-        let backfill_index =
-            backfill_stale_index_name(crate::track_sort_sql::AVAILABILITY_MASK_REVISION);
-        let backfill_predicate =
-            backfill_stale_predicate("", crate::track_sort_sql::AVAILABILITY_MASK_REVISION);
+        let backfill_revision = crate::track_sort_sql::AVAILABILITY_MASK_REVISION;
+        let backfill_index = backfill_stale_index_name(backfill_revision);
+        let backfill_predicate = backfill_stale_predicate("", backfill_revision);
+        let backfill_key = backfill_order_key("");
         conn.execute_batch(&format!(
-            "CREATE INDEX IF NOT EXISTS {backfill_index} ON catalog_listings(id) WHERE {backfill_predicate};
+            "DROP INDEX IF EXISTS catalog_listings_backfill_stale_r{backfill_revision};
+             CREATE INDEX IF NOT EXISTS {backfill_index} ON catalog_listings({backfill_key}) WHERE {backfill_predicate};
              CREATE INDEX IF NOT EXISTS {SEARCH_CREDITS_PENDING_INDEX} ON catalog_listings(id) WHERE {SEARCH_CREDITS_PENDING_PREDICATE};"
         ))
         .map_err(err)?;
@@ -3008,11 +3009,23 @@ impl Store {
             .map_err(err)?;
         Ok((generation, external))
     }
-    pub fn local_match_dependency_paths(&self) -> Result<Vec<String>> {
-        let conn = self.lock_connection()?;
-        let mut statement = conn.prepare("SELECT DISTINCT a.path FROM local_assets a JOIN local_match_dependencies d ON d.asset_id=a.id ORDER BY a.path").map_err(err)?;
-        let rows = statement.query_map([], |row| row.get(0)).map_err(err)?;
-        rows.collect::<std::result::Result<_, _>>().map_err(err)
+    /// The files whose place on disk matters to the mirrored playlists.
+    pub fn playlist_watched_paths(&self) -> Result<std::sync::Arc<[String]>> {
+        let key = self.lock_connection()?
+            .query_row("SELECT generation,matches,(SELECT data_version FROM pragma_data_version) FROM playlist_sync_epoch WHERE id=1", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .map_err(err)?;
+        crate::playlist_incremental::watched_paths(
+            || {
+                let conn = self.lock_connection()?;
+                let mut statement = conn
+                    .prepare(crate::playlist_incremental::WATCHED_PATHS_SQL)
+                    .map_err(err)?;
+                let rows = statement.query_map([], |row| row.get(0)).map_err(err)?;
+                rows.collect::<std::result::Result<_, _>>().map_err(err)
+            },
+            key,
+            &self.playlist_incremental,
+        )
     }
     pub fn playlist_asset_paths(&self, id: &str) -> Result<Vec<String>> {
         let conn = self.lock_connection()?;
@@ -4507,6 +4520,12 @@ impl Store {
             .map_err(err);
         ids
     }
+    /// 0 current, 1 changed, 2 changed only by background enrichment.
+    pub fn library_entities_change(&self) -> Result<i64> {
+        let conn = self.lock_connection()?;
+        library::entities_change(&conn)
+    }
+
     pub fn library_entities_dirty(&self) -> Result<bool> {
         let conn = self.lock_connection()?;
         library::entities_dirty(&conn)
@@ -6997,7 +7016,13 @@ impl Store {
         let Some((raw, manual_raw)) = row else {
             return Ok(Vec::new());
         };
+        let before = library::entities_change(&tx)?;
         let filled = enrich_listing(&tx, track_id, raw, manual_raw, found, provenance)?;
+        // A change of the user's that the lists still wait for stays one.
+        if before != 1 {
+            tx.execute("UPDATE library_entity_state SET dirty=2 WHERE dirty=1", [])
+                .map_err(err)?;
+        }
         tx.commit().map_err(err)?;
         Ok(filled)
     }
@@ -14155,7 +14180,13 @@ fn bpm_projection_sort_expression(metadata: &str) -> String {
 }
 
 fn backfill_stale_index_name(revision: i64) -> String {
-    format!("catalog_listings_backfill_stale_r{revision}")
+    format!("catalog_listings_backfill_order_r{revision}")
+}
+
+/// The same for every listing (no revision is ever -1), so an index on it
+/// keeps its entries in row order.
+fn backfill_order_key(qualifier: &str) -> String {
+    format!("({qualifier}sort_availability_revision IS -1)")
 }
 
 /// Must stay textually identical between the partial index and its queries.
@@ -29089,3 +29120,11 @@ mod user_playlist_track_tests {
 #[cfg(test)]
 #[path = "storage_read_cost_tests.rs"]
 mod read_cost_tests;
+
+#[cfg(any(test, feature = "test-support"))]
+#[path = "storage_step_count.rs"]
+mod step_count;
+
+#[cfg(test)]
+#[path = "storage_idle_cost_tests.rs"]
+mod idle_cost_tests;

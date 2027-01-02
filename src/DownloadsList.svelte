@@ -20,11 +20,14 @@
   import ActionSheet from "./ActionSheet.svelte";
   import { buildActionGroups } from "./lib/track-actions";
   import type { MenuAnchorRect } from "./lib/menu-geometry";
+  import { isPhone } from "./lib/phone.svelte";
+  import type { MenuIconName } from "./lib/menu-icon";
+  import type { ActionGroup } from "./lib/track-actions";
   import { downloadSourceLabel, downloadTitle, providerLabel } from "./lib/download-display";
   import { DATE_MS, STATUS_FILTERS, canCancel, canRetry, importFailed, jobAlbum, removable, rowStatus, serverNote, type StatusFilter } from "./lib/download-list";
   import type { DownloadJob } from "./lib/types";
 
-  let { refreshKey = 0, canShowFile = false, onShowFile, onFindSource, onSavedSearches, playlistTracks }: {
+  let { refreshKey = 0, canShowFile = false, onShowFile, onFindSource, onSavedSearches, onDownloadedTracks, playlistTracks }: {
     /** Changes whenever the host reports download progress; the list reloads (debounced). */
     refreshKey?: unknown;
     canShowFile?: boolean;
@@ -32,6 +35,8 @@
     onFindSource?: (job: DownloadJob) => void;
     /** Opens the saved Soulseek searches; offered only when Soulseek is set up. */
     onSavedSearches?: () => void;
+    /** Phone: opens the saved-tracks playlist from this page's ⋯ menu. */
+    onDownloadedTracks?: () => void;
     /** Tracks in the Downloads playlist. The sidebar shows it, while this page lists download records, so say both. */
     playlistTracks?: number;
   } = $props();
@@ -182,6 +187,22 @@
   }
   const retryable = $derived(chosen.filter(canRetry)), cancellable = $derived(chosen.filter(canCancel));
 
+  // A phone has no room for a button bar: the page's actions live in the ⋯ beside the filter.
+  const phone = $derived(isPhone());
+  let pageMenu = $state<MenuAnchorRect | null>(null);
+  function toggleSelecting() { selecting = !selecting; if (!selecting) selected = new Set(); }
+  const pageGroups = $derived.by(() => {
+    const entry = (id: string, label: string, icon: MenuIconName, run: () => void, extra: { destructive?: boolean; detail?: string } = {}) =>
+      ({ id, label, icon, run, destructive: false, primary: false, disabled: false, ...extra });
+    const groups: ActionGroup[] = [{ id: "library", title: "Downloads", entries: [
+      entry("refresh", "Refresh", "refresh", () => void load()),
+      entry("select", selecting ? "Done selecting" : "Select", "select", toggleSelecting),
+      ...(onDownloadedTracks ? [entry("downloaded-tracks", "Downloaded tracks", "download", onDownloadedTracks, { detail: playlistTracks === undefined ? undefined : countLabel(playlistTracks, "track") })] : []),
+      ...(onSavedSearches ? [entry("saved-searches", "Saved Soulseek searches…", "search", onSavedSearches)] : []),
+    ] }, { id: "remove", title: "Remove", entries: [entry("clean", "Remove deleted or unavailable", "trash", () => void cleanUnavailable(), { destructive: true })] }];
+    return groups;
+  });
+
   // The row's ⋯ menu: the download action table (find a source, show the file, remove the record).
   let menu = $state<{ job: DownloadJob; rect: MenuAnchorRect } | null>(null);
   function rowGroups(job: DownloadJob) {
@@ -210,20 +231,21 @@
 </script>
 
 <section class="downloads-list" aria-label="Downloads">
-  <ListHeader dock bind:value={query} listName="Downloads" spec={filterSpec} bind:filter={filterState} resultCount={loadedOnce ? rows.length : undefined} totalCount={Math.max(total, rows.length)} noun="download" />
+  <ListHeader dock bind:value={query} listName="Downloads" spec={filterSpec} bind:filter={filterState} resultCount={loadedOnce ? rows.length : undefined} totalCount={Math.max(total, rows.length)} noun="download" trailing={phone ? pageMore : undefined} />
   <ListStatusLine spec={filterSpec} bind:filter={filterState} shown={rows.length} total={total > rows.length ? total : undefined} noun="download" />
 
   {#if failure}<PageError message={failure} onRetry={() => void load()} />{/if}
   {#if message}<p class="download-list-note" role="status">{message}</p>{/if}
 
-  <div class="download-list-bar">
+  {#if phone}{#if loading && !loadedOnce}<p class="download-list-count" role="status">Loading downloads…</p>{/if}
+  {:else}<div class="download-list-bar">
     {#if rows.length || loadedOnce && !failure}<ListCount shown={rows.length} total={total > items.length ? total : undefined} noun="download" spec={filterSpec} filter={filterState} class="download-list-count"
       suffix={playlistTracks !== undefined && playlistTracks !== total ? ` · ${countLabel(playlistTracks, "track")} in the Downloads playlist` : ""} />{:else if loading}<p class="download-list-count" role="status">Loading downloads…</p>{/if}
-    <button type="button" onclick={() => { selecting = !selecting; if (!selecting) selected = new Set(); }}>{selecting ? "Done selecting" : "Select"}</button>
+    <button type="button" onclick={toggleSelecting}>{selecting ? "Done selecting" : "Select"}</button>
     <button type="button" onclick={() => void load()} disabled={loading}>Refresh</button>
     {#if onSavedSearches}<button type="button" onclick={onSavedSearches}>Saved Soulseek searches…</button>{/if}
     <button type="button" class="clean-unavailable" onclick={() => void cleanUnavailable()}>Remove deleted or unavailable</button>
-  </div>
+  </div>{/if}
   {#if selecting}
     <SelectionBar count={chosen.length} hint="Select downloads" onCancel={() => { selecting = false; selected = new Set(); }} actions={{
       selectAll: () => { selected = new Set(rows.map(job => job.id)); },
@@ -244,13 +266,15 @@
       selected={selecting && selected.has(job.id)} onmenu={rowGroups(job).length ? point => openMenu(job, point) : undefined} menuLabel={`Actions for ${title}`}>
       {#snippet subtitleEnd()}{#if origin && !origin.album}<ChapterLink {origin} separator={Boolean(job.track.artist)} />{/if}{/snippet}
       {#snippet leading()}{#if selecting}<input type="checkbox" class="download-row-check" aria-label={`Select ${title}`} checked={selected.has(job.id)} onchange={event => toggle(job.id, event.currentTarget.checked)} />{/if}{/snippet}
-      {#snippet below()}
-        <span class="download-row-status" data-status={importFailed(job) ? "failed" : state.kind}>{state.label}{#if serverNote(job)}{" · " + serverNote(job)}{/if}</span>
-        {#if state.kind === "downloading"}<progress max="100" value={job.progress} aria-label={`${title} download progress`}></progress>{/if}
+      {#snippet trailing()}
         {#if canRetry(job) || canCancel(job) || importFailed(job)}<span class="download-row-actions">
           {#if canRetry(job)}<button type="button" onclick={() => void each([job], "retry_download")}>Retry</button>{:else if canCancel(job)}<button type="button" onclick={() => void each([job], "cancel_download")}>Cancel</button>{/if}
           {#if importFailed(job)}<button type="button" onclick={() => void retryImport({ jobId: job.id })}>Retry import</button>{/if}
         </span>{/if}
+      {/snippet}
+      {#snippet below()}
+        <span class="download-row-status" data-status={importFailed(job) ? "failed" : state.kind}>{state.label}{#if serverNote(job)}{" · " + serverNote(job)}{/if}</span>
+        {#if state.kind === "downloading"}<progress max="100" value={job.progress} aria-label={`${title} download progress`}></progress>{/if}
       {/snippet}
     </ListRow>
   {/snippet}
@@ -272,6 +296,8 @@
   </ul>
   {#if !rows.length && !loading && loadedOnce && !failure}<EmptyState title={status === "all" && !filters.query ? "Your queue is clear" : "No downloads match"} hint="Choose a recording, compare its sources, then start a download." />{/if}
   {#if total > items.length}<button type="button" class="download-list-more" use:autoPage={{ key: items.length, enabled: !loading && !failure, onMore: () => load(true) }} onclick={() => void load(true)} disabled={loading}>Load more</button>{/if}
+  {#snippet pageMore()}<button type="button" class="icon-button downloads-more" aria-label="Download actions" aria-haspopup="dialog" onclick={event => { const r = event.currentTarget.getBoundingClientRect(); pageMenu = { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; }}><MenuIcon name="more" /></button>{/snippet}
+  {#if pageMenu}<ActionSheet label="Download actions" title="Downloads" anchorRect={pageMenu} groups={pageGroups} onClose={() => pageMenu = null} />{/if}
   {#if menu}<ActionSheet class="download-menu" label={`Actions for ${downloadTitle(menu.job)}`} title={downloadTitle(menu.job)} closeLabel="Close download actions" anchorRect={menu.rect} groups={rowGroups(menu.job)} onClose={() => menu = null} />{/if}
 </section>
 
@@ -284,11 +310,7 @@
   :global(.download-list-count) { flex: 1; }
   .download-list-note { color: var(--muted); font-size: 12px; margin: 0; }
   /* Phone: the count on its own line, then the actions as equal halves instead of a ragged stack. */
-  :global(.app-shell.phone) .download-list-bar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  :global(.app-shell.phone .download-list-count) { grid-column: 1 / -1; }
-  :global(.app-shell.phone) .download-list-bar button { min-width: 0; white-space: normal; }
-  /* An odd action out takes the whole row rather than sitting alone in one column. */
-  :global(.app-shell.phone) .download-list-bar button:last-of-type:nth-of-type(odd) { grid-column: 1 / -1; }
+  .downloads-more { flex: none; width: 44px; height: 44px; }
   .download-rows { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
   .download-row-status { font-size: 12px; font-weight: 600; }
   .download-row-status[data-status="failed"], .download-row-status[data-status="missing"] { color: var(--danger); }
@@ -296,8 +318,9 @@
   .download-row-status[data-status="done"] { color: var(--success); }
   .download-row-status[data-status="done"]::before { content: "✓ "; }
   progress { width: 100%; height: 5px; }
-  .download-row-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .download-row-actions { display: flex; flex: none; gap: 4px; align-items: center; }
   .download-row-actions button { min-height: 32px; padding-inline: .6rem; font-size: 12px; }
+  :global(.app-shell.phone) .download-row-actions button { min-height: 44px; max-width: 5.5rem; white-space: normal; }
   /* Why a download or import failed is read here, in full: nothing else shows it. */
   .download-row-status { display: block; overflow-wrap: anywhere; }
   .download-row-check { flex: none; margin: 0 4px 0 0; }

@@ -2756,6 +2756,9 @@ select optgroup {
 
 /* Current recording remains visible while paused; selection is independent. */
 /* One row look on every layout: the playing row is a soft wash; a selected row is a stronger wash with a left accent bar. */
+/* Every progress bar takes the theme's accent, never the browser's blue. */
+progress { accent-color: var(--accent); }
+
 .track-table tr.current,table tbody tr.current{background:var(--row-current-bg)}
 
 /* Keep the personal playlist table's compact play/status cues in step with TrackList. */
@@ -3043,16 +3046,27 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
   font-weight: 850;
   letter-spacing: -.015em;
 }
-/* Bottom tabs and sidebar: a black bar lettered in the page's paper, both ways round. */
-.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.phone-tabs, .mobile-nav, .sidebar, .library-sidebar.library-sidebar) {
+/* Rave Dark's bottom tabs and sidebar: a black bar lettered in the accent paper. */
+.app-shell[data-theme="rave-dark"] :is(.phone-tabs, .mobile-nav, .sidebar, .library-sidebar.library-sidebar) {
   --base: #000000; --surface: #000000; --panel: #000000; --surface-2: color-mix(in srgb, var(--rave-paper) 14%, #000000);
   --raised: var(--surface-2); --line: color-mix(in srgb, var(--rave-paper) 34%, #000000); --edge: var(--rave-paper);
   --text: var(--rave-paper); --muted: color-mix(in srgb, var(--rave-paper) 74%, #000000); --accent: var(--rave-paper); --accent-ink: #000000; --heart: var(--rave-paper);
   --button-fill: #000000; --button-edge: transparent; --button-hover: var(--surface-2); --border: var(--line); --list-bar-bg: #000000;
   color: var(--text); background: #000000; border-color: var(--rave-paper); box-shadow: none;
 }
-.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) .library-sidebar .library-scroll { background: #000000; }
-.app-shell:is([data-theme="rave"], [data-theme="rave-dark"])[data-theme="rave-dark"] :is(.phone-tabs, .mobile-nav) { border-top: 1px solid var(--rave-paper); }
+.app-shell[data-theme="rave-dark"] .library-sidebar .library-scroll { background: #000000; }
+.app-shell[data-theme="rave-dark"] :is(.phone-tabs, .mobile-nav) { border-top: 1px solid var(--rave-paper); }
+/* Rave: the same bars on the page's paper like the playbar, set off by a black line; the chosen entry is black. */
+.app-shell[data-theme="rave"] :is(.phone-tabs, .mobile-nav, .sidebar, .library-sidebar.library-sidebar) {
+  --list-bar-bg: var(--base); --button-edge: transparent;
+  color: var(--text); background: var(--base); border-color: var(--ink); box-shadow: none;
+}
+.app-shell[data-theme="rave"] .library-sidebar .library-scroll,
+.app-shell[data-theme="rave"] .library-sidebar.library-sidebar.drawer-open .library-scroll { background: var(--base); border-right-color: var(--ink); box-shadow: none; }
+.app-shell[data-theme="rave"] :is(.phone-tabs, .mobile-nav) { border-top: 1px solid var(--ink); }
+.app-shell[data-theme="rave"] .library-sidebar :is(.header-settings.active, .library-primary button.active, .playlist-card.active) {
+  --text: var(--rave-paper); --muted: var(--rave-paper); color: var(--accent-ink); background: var(--accent);
+}
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) .phone-tabs .phone-tab.active { color: var(--accent-ink); background: var(--accent); }
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) > footer.player:not(.phone-np),
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) > main > header {
@@ -3078,9 +3092,14 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
   background: var(--accent);
 }
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) .position-slot > .track-position {
-  border-radius: var(--preset-corner, 2px);
-  box-shadow: inset 0 -1px var(--line);
   font-variant-numeric: tabular-nums;
+}
+/* Rave casts no shadows: no glow under filled buttons or the playing mark. */
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) :is(.row-actions .row-download, .row-actions .row-download:hover, .primary, .primary:active, .notification-stack .banner, .dropdown-menu, .bookmark-marker, .portrait, .info-content, .playlist-hero-cover) {
+  box-shadow: none;
+}
+.app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) .playing-indicator {
+  text-shadow: none;
 }
 /* Okabe–Ito follows the base light/dark choice. Keep the original colors available for accents. */
 .app-shell[data-theme="okabe-ito"] {
@@ -3177,6 +3196,13 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 .app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) :is(.provider-logo, .radio-station-map .map-viewport) {
   filter: grayscale(1);
 }
+/* Logos keep their own colours. Where one would vanish into the page it sits on a neutral dark disc: every logo on
+   Rave's coloured papers, Beatport's mint and white on any light page, Discogs' yellow on Lemon. */
+.app-shell[data-theme="rave"] .provider-logo,
+.app-shell.light .provider-logo.logo-beatport,
+.app-shell[data-print-palette="lemon"] .provider-logo.logo-discogs {
+  box-sizing: border-box; padding: calc(var(--provider-logo-size) * .14); border-radius: 50%; background: #111111;
+}
 .app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) .notice.error {
   border-color: var(--line);
   border-inline-start: 4px solid var(--danger);
@@ -3195,10 +3221,13 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 .app-shell [data-kind] {
   --tile-ink: var(--kind); --tile-fill: color-mix(in srgb, var(--kind) 20%, var(--surface)); --tile-edge: transparent;
   --blank-ink: var(--kind); --blank-fill: color-mix(in srgb, var(--kind) 22%, var(--surface)); --blank-edge: transparent;
+  /* Text on a tab or tile filled with its kind's colour. */
+  --kind-ink: #000000;
 }
-.app-shell[data-theme="okabe-ito"] [data-kind] { --tile-ink: #000000; --tile-fill: var(--kind); --tile-edge: var(--edge); --blank-fill: var(--surface); --blank-edge: var(--kind); }
+.app-shell.light [data-kind] { --kind-ink: #ffffff; }
+.app-shell[data-theme="okabe-ito"] [data-kind] { --kind-ink: #000000; --tile-ink: #000000; --tile-fill: var(--kind); --tile-edge: var(--edge); --blank-fill: var(--surface); --blank-edge: var(--kind); }
 .app-shell[data-theme="okabe-ito"].light [data-kind] { --blank-ink: var(--text); }
-.app-shell[data-theme="okabe-ito"]:not(.light) [data-kind="tracks"] { --tile-ink: #ffffff; }
+.app-shell[data-theme="okabe-ito"]:not(.light) [data-kind="tracks"] { --kind-ink: #ffffff; --tile-ink: #ffffff; }
 .app-shell[data-theme="rave"] [data-kind] { --tile-ink: #000000; --tile-fill: var(--kind); --tile-edge: #000000; --blank-ink: #000000; --blank-fill: var(--kind); --blank-edge: #000000; }
 .app-shell[data-theme="rave-dark"] [data-kind] { --tile-ink: var(--kind); --tile-fill: #000000; --tile-edge: var(--kind); --blank-ink: var(--kind); --blank-fill: #000000; --blank-edge: var(--kind); }
 .app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) [data-kind] { --tile-ink: var(--text); --tile-fill: var(--raised); --tile-edge: transparent; --blank-ink: var(--text); --blank-fill: var(--raised); }
@@ -3214,8 +3243,33 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 /* Result headings and tabs carry their kind; in Okabe–Ito the words stay neutral and the colour is a bar. */
 .app-shell .search-panel [data-kind] :is(h2, h3, h4) { color: var(--kind); }
 .app-shell[data-theme="okabe-ito"] .search-panel [data-kind] :is(h2, h3, h4) { color: var(--text); box-shadow: inset 0 -3px var(--kind); }
-.app-shell:not([data-theme^="monochrome"]):not([data-theme="rave"]):not([data-theme="rave-dark"]) [role="tab"][data-kind] { box-shadow: inset 0 -3px var(--kind); }
-.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) [role="tab"][aria-selected="true"] { box-shadow: inset 0 -3px var(--text); font-weight: 750; }
+/* A tab's mark is a short straight line under its word (a line along the button's edge bends around its corners). */
+.app-shell :is([role="tab"][data-kind], [role="tab"][aria-selected="true"]) { position: relative; }
+.app-shell:not([data-section-colors]):not([data-theme^="monochrome"]):not([data-theme="rave"]):not([data-theme="rave-dark"]) [role="tab"][data-kind]::after,
+.app-shell[data-section-colors="off"]:not([data-theme]) [role="tab"][aria-selected="true"]::after,
+.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) [role="tab"][aria-selected="true"]::after {
+  content: ""; position: absolute; inset-inline: 10px; bottom: 4px; height: 2px; background: var(--kind, var(--text)); pointer-events: none;
+}
+.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) [role="tab"][aria-selected="true"],
+.app-shell[data-section-colors="off"]:not([data-theme]) [role="tab"][aria-selected="true"] { font-weight: 750; }
+.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) [role="tab"][aria-selected="true"]::after { background: var(--text); }
+/* The phone's type list and start tiles carry a dot in the kind's colour before the word; rows without a kind keep its room. */
+.app-shell:not([data-section-colors]):not([data-theme^="monochrome"]):not([data-theme="rave"]):not([data-theme="rave-dark"]) :is(.type-sheet button > span:first-child, .phone-start-tiles button)::before {
+  content: ""; display: inline-block; width: 8px; height: 8px; margin-inline-end: 8px; border-radius: 50%; background: transparent;
+}
+.app-shell:not([data-theme^="monochrome"]):not([data-theme="rave"]):not([data-theme="rave-dark"]) :is(.type-sheet button[data-kind] > span:first-child, .phone-start-tiles button[data-kind])::before { background: var(--kind); }
+/* Section colors "Filled": the whole tab, type row or tile. The chosen one has an inner ring in its ink and heavier
+   type, so it does not rest on colour. */
+.app-shell[data-section-colors="filled"]:not([data-theme^="monochrome"]):not([data-theme^="rave"]) :is([role="tab"][data-kind], .type-sheet button[data-kind], .phone-start-tiles button[data-kind]) {
+  color: var(--kind-ink); background: var(--kind); border-color: var(--kind);
+}
+.app-shell[data-section-colors="filled"]:not([data-theme^="monochrome"]):not([data-theme^="rave"]) :is([role="tab"][data-kind], .type-sheet button[data-kind], .phone-start-tiles button[data-kind]) * {
+  color: inherit;
+}
+.app-shell[data-section-colors="filled"]:not([data-theme^="monochrome"]):not([data-theme^="rave"]) :is([role="tab"][data-kind][aria-selected="true"], .type-sheet button[data-kind][aria-pressed="true"], .phone-start-tiles button[data-kind][aria-pressed="true"]) {
+  color: var(--kind-ink); background: var(--kind); font-weight: 800;
+  box-shadow: inset 0 0 0 2px var(--kind), inset 0 0 0 4px var(--kind-ink);
+}
 /* On Rave paper the kind colours are the papers themselves: headings stay in ink. */
 .app-shell[data-theme="rave"] .search-panel [data-kind] :is(h2, h3, h4) { color: var(--text); }
 .app-shell[data-theme="okabe-ito"] .phone-tab.active { box-shadow: inset 0 3px var(--accent); }

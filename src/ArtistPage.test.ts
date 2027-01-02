@@ -72,9 +72,12 @@ describe("ArtistPage", () => {
     const target = render({ initialArtistRef: ref.artist, getArtistProfile, onExploreArtistPlace });
     await settle();
     expect(onExploreArtistPlace).not.toHaveBeenCalled();
-    target.querySelector<HTMLButtonElement>('[aria-label="Explore artists in Montréal · Formed in"]')!.click();
-    target.querySelector<HTMLButtonElement>('[aria-label="Explore artists in Canada · Main association"]')!.click();
-    expect(onExploreArtistPlace.mock.calls).toEqual([[{ area: beginArea }], [{ area: associatedArea }]]);
+    const line = target.querySelector(".artist-summary")!;
+    expect(line.textContent).toContain("Canada · formed in Montréal");
+    expect(line.textContent).not.toMatch(/Main association|Explore artists/);
+    target.querySelector<HTMLButtonElement>('[aria-label="Explore artists in Canada"]')!.click();
+    target.querySelector<HTMLButtonElement>('[aria-label="Explore artists in Montréal"]')!.click();
+    expect(onExploreArtistPlace.mock.calls).toEqual([[{ area: associatedArea }], [{ area: beginArea }]]);
     expect(getArtistProfile).toHaveBeenCalledTimes(1);
   });
 
@@ -105,27 +108,31 @@ describe("ArtistPage", () => {
     expect(target.querySelector('[data-testid="artist-page-options"]')?.textContent).toBe("Page options…");
   });
 
-  it("wires Concerts in both placements and closes More on selection", async () => {
-    const ref = artist("concert-artist", "Concert Artist");
+  it("shows a Concerts tab only for an artist Relisten lists by MusicBrainz id, asked once", async () => {
+    const listed = "5441c29d-3602-4898-b1a1-b77fa23b8e50";
+    const ref = artist(listed, "Listed Artist"), other = artist("83d91898-7763-47d7-b03b-b92132375c47", "Listed Artist Jr");
+    const read = vi.mocked(call);
+    const original = read.getMockImplementation()!;
+    const asked: unknown[] = [];
+    read.mockImplementation((async (command: string, args?: { query: string }) => {
+      if (command !== "search_live_artists") return original(command as never, args as never);
+      asked.push(args!.query);
+      return { artists: [{ id: "a", name: "Listed Artist", slug: "a", musicbrainzId: listed, url: "" }] };
+    }) as never);
     const onOpenConcerts = vi.fn();
-    const target = render({ initialArtistRef: ref.artist, onOpenConcerts, onPlayTrack: vi.fn(), mobileBack: marker("back-only"),
-      getArtistProfile: async () => profile(ref) });
-    await settle();
-    const inline = target.querySelector<HTMLButtonElement>(".artist-actions > .artist-concerts-inline")!;
-    const menu = target.querySelector<HTMLDetailsElement>(".artist-provider-menu")!;
-    expect(inline.textContent).toBe("Concerts");
-    inline.click();
-    expect(onOpenConcerts).toHaveBeenCalledTimes(1);
-    menu.querySelector("summary")!.click();
-    expect(menu.open).toBe(true);
-    menu.querySelector<HTMLButtonElement>(".artist-concerts-overflow")!.click();
-    expect(onOpenConcerts).toHaveBeenCalledTimes(2);
-    expect(menu.open).toBe(false);
-    expect(document.activeElement).toBe(menu.querySelector("summary"));
-    expect(target.querySelectorAll(".save-artist")).toHaveLength(1);
+    try {
+      for (const [subject, tabs] of [[ref, ["Overview", "Discography", "Tracks", "Concerts"]], [ref, ["Overview", "Discography", "Tracks", "Concerts"]], [other, ["Overview", "Discography", "Tracks"]]] as const) {
+        const target = render({ initialArtistRef: subject.artist, onOpenConcerts, getArtistProfile: async () => profile(subject) });
+        await settle();
+        expect([...target.querySelectorAll('[aria-label="Artist sections"] button')].map(button => button.textContent)).toEqual(tabs);
+        target.querySelector<HTMLButtonElement>('[data-testid="artist-tab-concerts"]')?.click();
+      }
+      expect(onOpenConcerts).toHaveBeenCalledTimes(2);
+      expect(asked).toEqual([listed, other.artist.id]);
+    } finally { read.mockImplementation(original); }
   });
 
-  it.each([false, true])("keeps Concerts and the Save toggle in More on a small phone (saved %s)", async saved => {
+  it.each([false, true])("keeps the Save toggle in More on a small phone (saved %s)", async saved => {
     vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
     vi.spyOn(phoneLayout, "isSmallPhone").mockReturnValue(true);
     const ref = artist("small-concert-artist", "Small Concert Artist");
@@ -134,23 +141,16 @@ describe("ArtistPage", () => {
     const original = read.getMockImplementation()!;
     read.mockImplementation((async (command: string) =>
       command === "get_library_entity" ? { explicitlySaved: saved } : undefined) as never);
-    const onOpenConcerts = vi.fn();
     const onOpenArtistProvider = vi.fn();
     try {
-      const target = render({ initialArtistRef: ref.artist, onOpenConcerts, onPlayTrack: vi.fn(), mobileBack: marker("back-only"),
+      const target = render({ initialArtistRef: ref.artist, onPlayTrack: vi.fn(), mobileBack: marker("back-only"),
         onOpenArtistProvider, getArtistProfile: async () => profile(ref) });
       await settle();
       const actions = target.querySelector(".artist-actions")!;
       expect(actions.querySelector(".collection-play")).not.toBeNull();
       expect(actions.querySelector(".collection-shuffle")).toBeNull();
-      expect(actions.querySelector(":scope > .artist-concerts-inline, :scope > .save-artist")).toBeNull();
+      expect(actions.querySelector(":scope > .save-artist")).toBeNull();
       const menu = actions.querySelector<HTMLDetailsElement>(".artist-provider-menu")!;
-      menu.open = true;
-      const button = [...menu.querySelectorAll("button")].find(item => item.textContent === "Concerts")!;
-      button.click();
-      expect(onOpenConcerts).toHaveBeenCalledOnce();
-      expect(menu.open).toBe(false);
-
       menu.open = true;
       const provider = menu.querySelector<HTMLButtonElement>('[aria-label="Open MusicBrainz"]')!;
       provider.click();
@@ -1524,6 +1524,27 @@ describe("ArtistPage", () => {
     expect(target.querySelector(".release-list")?.textContent).toContain("A Saved Album");
   });
 
+  it("makes Clear filters the same as the panel's Reset, and offers all releases when there are no albums", async () => {
+    const ref = artist("artist-singles");
+    const single = release("single-only", "A Lone Single", "https://musicbrainz.org/release-group/single-only", "Single");
+    const target = render({ initialArtistRef: ref.artist, initialSection: "releases",
+      getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [single])),
+    });
+    await settle();
+    const button = (name: string) => [...target.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === name);
+    expect(button("Clear filters")).toBeUndefined();
+    const filter = target.querySelector<HTMLInputElement>('[aria-label="Search discography"]')!;
+    filter.value = "No matches";
+    filter.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    button("Clear filters")!.click();
+    await settle();
+    expect(filter.value).toBe("");
+    button("Show all releases")!.click();
+    await settle();
+    expect(target.querySelector(".release-list")?.textContent).toContain("A Lone Single");
+  });
+
   it("ignores a stale profile response and preserves the requested section", async () => {
     let finishOld!: (value: ArtistProfile) => void;
     const old = artist("old", "Old Artist");
@@ -1740,10 +1761,12 @@ describe("ArtistPage", () => {
       getArtistProfile: async () => profile(ref), getArtistTracks });
     await settle();
     expect(target.textContent).toContain("0 tracks");
-    const input = target.querySelector<HTMLInputElement>('[aria-label="Song title"]')!;
+    // One text field: the loaded-list filter also searches the catalog, with Enter or its button.
+    expect(target.querySelector('[aria-label="Artist catalog search"]')).toBeNull();
+    const input = target.querySelector<HTMLInputElement>('[aria-label="Filter loaded tracks"]')!;
     input.value = "Song Title";
     input.dispatchEvent(new Event("input", { bubbles: true }));
-    target.querySelector<HTMLFormElement>('[aria-label="Artist catalog search"]')!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await settle();
     expect(getArtistTracks).toHaveBeenLastCalledWith(ref.artist, undefined, "Song Title");
     expect(target.querySelector(".shared-track-list")?.textContent).toContain("Song Title");
@@ -1770,7 +1793,7 @@ describe("ArtistPage", () => {
         catalogSearchAvailable: false, warnings: ["This Discogs artist has no verified MusicBrainz link."] }),
     });
     await settle();
-    const input = target.querySelector<HTMLInputElement>('[aria-label="Song title"]')!;
+    const input = target.querySelector<HTMLInputElement>('[aria-label="Filter loaded tracks"]')!;
     input.value = "A Pair of Brown Eyes";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
@@ -1800,7 +1823,7 @@ describe("ArtistPage", () => {
     expect(onPlayTrack).toHaveBeenLastCalledWith(songs[1], [songs[1], songs[2], songs[0]], 0);
     const search = target.querySelector<HTMLInputElement>('[aria-label="Filter loaded tracks"]')!;
     const controls = search.closest(".artist-list-controls.sticky-toolbar");
-    expect(controls?.nextElementSibling).toBe(target.querySelector('[aria-label="Artist catalog search"]'));
+    expect(target.querySelector('[aria-label="Artist catalog search"]')).toBeNull();
     expect(controls?.querySelector("form")).toBeNull();
     expect(controls?.parentElement).toBe(target.querySelector(".artist-page"));
     search.value = "Blue Record"; search.dispatchEvent(new Event("input", { bubbles: true })); await settle();
@@ -3006,11 +3029,11 @@ describe("artist discography ordering", () => {
    expect(bio.textContent).toContain("Wikipedia text");
    expect(bio.querySelector<HTMLAnchorElement>('a.wikipedia-link')?.href).toBe("https://en.wikipedia.org/wiki/Herb_Alpert");
    const select=target.querySelector<HTMLSelectElement>('select[aria-label="Biography source"]')!;
-   expect(Array.from(select.options).map(option=>option.textContent)).toEqual(["Wikipedia (via MusicBrainz)","Last.fm"]);
+   expect(Array.from(select.options).map(option=>option.textContent)).toEqual(["Wikipedia","Last.fm"]);
    select.value="lastfm"; select.dispatchEvent(new Event("change",{bubbles:true}));
    await settle();
    expect(target.querySelector('.artist-biography')?.textContent).toContain("Lastfm text");
-   expect(target.querySelector('.artist-biography')?.textContent).toContain("· Last.fm");
+   expect(target.querySelector<HTMLSelectElement>('select[aria-label="Biography source"]')!.value).toBe("lastfm");
    expect(target.querySelector('.artist-biography a.wikipedia-link')).not.toBeNull();
    expect(localStorage.getItem("burrata.artist.source-choices.v1")).toContain("lastfm");
    expect(target.querySelector('select[aria-label="Photo source"]')).not.toBeNull();

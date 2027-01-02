@@ -5,6 +5,9 @@ pub(super) const POLL: Duration = Duration::from_secs(2);
 const BULK_INTERVAL: Duration = Duration::from_secs(20);
 /// A database that stays busy is tried ever less often, down to this.
 const LONGEST_INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// While enrichment works through the playlists, its own changes alone do not
+/// bring a rebuild more often than this. Anything else does, as always.
+const ENRICHING_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Default)]
 pub(super) struct RefreshSchedule {
@@ -12,9 +15,15 @@ pub(super) struct RefreshSchedule {
     next_allowed: Option<Instant>,
     previous_failure: bool,
     failures: u32,
+    built: Option<Instant>,
 }
 
 impl RefreshSchedule {
+    /// Whether a change that enrichment alone made, during its pass, waits.
+    pub(super) fn waits(&self, now: Instant, only_enrichment: bool) -> bool {
+        only_enrichment && self.built.is_some_and(|at| now < at + ENRICHING_INTERVAL)
+    }
+
     pub(super) fn due(&mut self, now: Instant, dirty: bool, starting_playback: bool) -> bool {
         if !dirty {
             self.dirty_polls = 0;
@@ -33,6 +42,7 @@ impl RefreshSchedule {
         self.dirty_polls = 0;
         if !failed {
             self.failures = 0;
+            self.built = Some(now);
         }
         let interval = (BULK_INTERVAL * (1 << self.failures.min(4))).min(LONGEST_INTERVAL);
         if failed && !retry {
@@ -46,6 +56,19 @@ impl RefreshSchedule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enrichment_alone_rebuilds_at_most_every_five_minutes() {
+        let mut schedule = RefreshSchedule::default();
+        let start = Instant::now();
+        assert!(!schedule.waits(start, true), "the first is not held back");
+        schedule.finished(start, false);
+        let minute = start + Duration::from_secs(60);
+        assert!(schedule.waits(minute, true));
+        // The user's change, or the end of the pass, is not held back.
+        assert!(!schedule.waits(minute, false));
+        assert!(!schedule.waits(start + ENRICHING_INTERVAL, true));
+    }
 
     #[test]
     fn a_failed_rebuild_can_retry_after_two_dirty_polls() {

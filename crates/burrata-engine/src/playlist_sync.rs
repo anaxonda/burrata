@@ -283,8 +283,8 @@ fn sync_with_prompt(
     let files = crate::playlist_incremental::fingerprint(&roots, archive_root.as_deref())?;
     let mut dependency_hash = Sha256::new();
     dependency_hash.update(files.as_bytes());
-    for path in store.local_match_dependency_paths()? {
-        crate::playlist_incremental::stamp_path(&mut dependency_hash, Path::new(&path));
+    for path in store.playlist_watched_paths()?.iter() {
+        crate::playlist_incremental::stamp_path(&mut dependency_hash, Path::new(path));
     }
     let files = format!("{:x}", dependency_hash.finalize());
     let mut dj_playlists = dj_playlist_ids(&policy).collect::<Vec<_>>();
@@ -16866,3 +16866,7 @@ mod tests {
 #[cfg(test)]
 #[path = "playlist_cross_local_tests.rs"]
 mod cross_local_tests;
+
+#[cfg(test)]
+#[path = "playlist_idle_cost_tests.rs"]
+mod idle_cost_tests;
