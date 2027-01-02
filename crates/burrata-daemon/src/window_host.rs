@@ -3,10 +3,11 @@
 //! shared bus that other clients read.
 use burrata_core::event_sink::{try_emit, EventSink};
 use burrata_engine::playback::PlaybackService;
+use burrata_providers::connections::CredentialStore;
 use burrata_service::{
     handlers::WindowBridgeHost,
     page_requests::{self, PageBridge, ToolError},
-    BoxFuture, CommandError, ErrorCode, ReleaseDownloadHost, UiBridge,
+    server_link, BoxFuture, CommandError, ErrorCode, ReleaseDownloadHost, UiBridge,
 };
 use burrata_store::storage::Store;
 use serde_json::{json, Value};
@@ -15,7 +16,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -38,6 +39,8 @@ pub struct DaemonWindow {
     store: Arc<Store>,
     playback: Option<Arc<PlaybackService>>,
     data_dir: PathBuf,
+    /// The credential store of the app's server links, on the app's library.
+    links: OnceLock<Arc<dyn CredentialStore>>,
 }
 
 /// One window's stream. Dropping it means that window is gone.
@@ -81,7 +84,12 @@ impl DaemonWindow {
             store,
             playback,
             data_dir,
+            links: OnceLock::new(),
         }
+    }
+
+    pub fn link_servers(&self, secrets: Arc<dyn CredentialStore>) {
+        let _ = self.links.set(secrets);
     }
 
     pub fn attach(self: &Arc<Self>) -> Attached {
@@ -296,6 +304,23 @@ impl UiBridge for DaemonWindow {
 }
 
 impl ReleaseDownloadHost for DaemonWindow {
+    /// Network and library only: needs no open window.
+    fn linked_download(
+        &self,
+        tool: &'static str,
+        args: Value,
+    ) -> BoxFuture<'_, Result<Value, CommandError>> {
+        Box::pin(async move {
+            let secrets = self
+                .links
+                .get()
+                .ok_or_else(|| CommandError::failed("No download server linked"))?;
+            server_link::linked_call(&self.data_dir, secrets.clone(), tool, args)
+                .await
+                .map_err(CommandError::failed)
+        })
+    }
+
     fn start_release_download(&self, a: &Value) -> Result<Value, CommandError> {
         self.only_window()?;
         self.page
