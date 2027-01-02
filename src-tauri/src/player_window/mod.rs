@@ -28,7 +28,8 @@ use std::{
 use tauri::{Emitter as _, Listener as _, Manager as _};
 
 /// Tells the player where this build's bundled helpers are.
-pub(crate) const RESOURCES_VARIABLE: &str = "BURRATA_PLAYER_RESOURCES";
+const RESOURCES_VARIABLE: &str = "BURRATA_PLAYER_RESOURCES";
+const IMAGE_RESOURCES_VARIABLE: &str = "BURRATA_PLAYER_IMAGE_RESOURCES";
 
 /// The argument that keeps everything in one program.
 const SINGLE_PROGRAM: &str = "--single-program";
@@ -40,19 +41,21 @@ pub(crate) fn wanted() -> bool {
 
 /// The one place that says which program the player is.
 fn player_command(profile: &Path, resources: &Path) -> std::io::Result<Command> {
-    let mut command = Command::new(std::env::current_exe()?);
-    command
-        .args(["--player", "--data-dir"])
-        .arg(profile)
-        .args([
-            "--listen",
-            "127.0.0.1:0",
-            "--loopback-only",
-            "--window-access",
-            "--quit-when-idle",
-            "1800",
-        ])
-        .env(RESOURCES_VARIABLE, resources);
+    let mut command = Command::new(this_program()?);
+    match in_own_image(resources, image_directory().as_deref()) {
+        Some(inside) => command
+            .env_remove(RESOURCES_VARIABLE)
+            .env(IMAGE_RESOURCES_VARIABLE, inside),
+        None => command.env(RESOURCES_VARIABLE, resources),
+    };
+    command.args(["--player", "--data-dir"]).arg(profile).args([
+        "--listen",
+        "127.0.0.1:0",
+        "--loopback-only",
+        "--window-access",
+        "--quit-when-idle",
+        "1800",
+    ]);
     // It outlives the window that started it.
     #[cfg(unix)]
     {
@@ -66,6 +69,38 @@ fn player_command(profile: &Path, resources: &Path) -> std::io::Result<Command> 
         command.creation_flags(0x0000_0200 | 0x0800_0000);
     }
     Ok(command)
+}
+
+/// Where an AppImage is mounted, when this program runs from one. Another program's AppImage
+/// (a terminal, say) also sets the variable, so this program must lie inside it.
+fn image_directory() -> Option<PathBuf> {
+    let directory = PathBuf::from(std::env::var_os("APPDIR")?);
+    std::env::current_exe()
+        .ok()?
+        .starts_with(&directory)
+        .then_some(directory)
+}
+
+/// How to start Burrata again. An AppImage's mount ends with the program that was started, so
+/// the AppImage file itself is started and each process keeps a mount of its own.
+pub(super) fn this_program() -> std::io::Result<PathBuf> {
+    match (image_directory(), std::env::var_os("APPIMAGE")) {
+        (Some(_), Some(image)) => Ok(image.into()),
+        _ => std::env::current_exe(),
+    }
+}
+
+/// `resources` as a path inside the image, for a process that has another mount of it.
+fn in_own_image(resources: &Path, image: Option<&Path>) -> Option<PathBuf> {
+    resources.strip_prefix(image?).ok().map(Path::to_path_buf)
+}
+
+/// The resources the window that started this player named.
+pub(crate) fn named_resources() -> Option<PathBuf> {
+    match std::env::var_os(IMAGE_RESOURCES_VARIABLE) {
+        Some(inside) => Some(PathBuf::from(std::env::var_os("APPDIR")?).join(inside)),
+        None => std::env::var_os(RESOURCES_VARIABLE).map(PathBuf::from),
+    }
 }
 
 /// The page's answer to the failure screen.
@@ -90,7 +125,7 @@ fn chosen(app: &tauri::AppHandle, choice: &str) {
             });
         }
         "single-program" => {
-            let started = std::env::current_exe().and_then(|program| {
+            let started = this_program().and_then(|program| {
                 // Or the new program would only hand over to this one and leave.
                 tauri_plugin_single_instance::destroy(app);
                 Command::new(program).arg(SINGLE_PROGRAM).spawn()
@@ -400,6 +435,20 @@ mod tests {
 
     fn object(value: Value) -> Map<String, Value> {
         value.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn only_what_lies_in_the_image_is_named_relative_to_it() {
+        let image = Path::new("/tmp/.mount_a");
+        assert_eq!(
+            in_own_image(&image.join("usr/lib/burrata"), Some(image)),
+            Some(PathBuf::from("usr/lib/burrata"))
+        );
+        assert_eq!(
+            in_own_image(Path::new("/usr/lib/burrata"), Some(image)),
+            None
+        );
+        assert_eq!(in_own_image(Path::new("/usr/lib/burrata"), None), None);
     }
 
     #[test]

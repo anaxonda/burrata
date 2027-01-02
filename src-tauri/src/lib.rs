@@ -10008,8 +10008,8 @@ pub fn player_main(arguments: Vec<String>) -> i32 {
     #[cfg(not(target_os = "android"))]
     {
         // The window that started this player says where the bundled helpers are.
-        if let Some(resources) = std::env::var_os(player_window::RESOURCES_VARIABLE) {
-            tools::initialize(provider_env(PathBuf::from(resources)));
+        if let Some(resources) = player_window::named_resources() {
+            tools::initialize(provider_env(resources));
         }
         let program = burrata_daemon::cli::Program {
             web_assets: built_in_web_ui(),

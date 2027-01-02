@@ -133,7 +133,7 @@ impl crate::mpris::MediaControls for Controls {
 
     /// The window is this program without arguments; one that is open only comes forward.
     fn raise(&self) -> Result<(), String> {
-        let mut child = std::env::current_exe()
+        let mut child = super::this_program()
             .and_then(|program| std::process::Command::new(program).spawn())
             .map_err(|error| format!("Could not open Burrata: {error}"))?;
         std::thread::spawn(move || {
