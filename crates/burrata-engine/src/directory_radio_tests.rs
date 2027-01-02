@@ -57,7 +57,7 @@ fn private_custom_and_unidentified_rows_are_never_remembered() {
     let now = Instant::now();
     for url in [
         "http://127.0.0.1/live",
-        "http://192.168.1.4/live",
+        "http://10.0.0.4/live",
         "http://router.lan/live",
         "file:///etc/passwd",
         "https://user:secret@stream.example.com/live",
