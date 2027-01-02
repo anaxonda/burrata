@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 const confirmMock = vi.hoisted(() => vi.fn());
 vi.mock("./lib/confirm.svelte", () => ({ confirmDialog: confirmMock }));
+const phoneMock = vi.hoisted(() => ({ on: false }));
+vi.mock("./lib/phone.svelte", async importOriginal => ({ ...(await importOriginal<typeof import("./lib/phone.svelte")>()), isPhone: () => phoneMock.on }));
 import DownloadsList from "./DownloadsList.svelte";
 import * as api from "./lib/api";
 import { activeFilterCount, filterJobs, NO_FILTERS, rowStatus, serverNote } from "./lib/download-list";
@@ -49,7 +51,7 @@ describe("DownloadsList", () => {
     calls.length = 0;
     globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   });
-  afterEach(() => { cleanup?.(); cleanup = undefined; document.body.innerHTML = ""; vi.restoreAllMocks(); });
+  afterEach(() => { phoneMock.on = false; cleanup?.(); cleanup = undefined; document.body.innerHTML = ""; vi.restoreAllMocks(); });
   function render(jobs: DownloadJob[], handler: (tool: string, args: unknown) => unknown = () => ({}), props: Record<string, unknown> = {}) {
     vi.spyOn(api, "call").mockImplementation((async (tool: string, args?: unknown) => {
       calls.push([tool, args]);
@@ -95,6 +97,25 @@ describe("DownloadsList", () => {
     const rows = [...target.querySelectorAll(".download-row")].map(row => row.querySelector(".download-row-status")?.textContent?.trim());
     expect(rows).toEqual(["Downloading 40%", "Failed: No source", "File missing · On junco"]);
     expect(target.querySelector('[role="search"] input')).not.toBeNull();
+  });
+
+  it("on a phone has no button bar: page actions are in ⋯ and Retry sits beside the row", async () => {
+    phoneMock.on = true;
+    const opened = vi.fn();
+    const target = render([job("a", "failed")], () => ({}), { onDownloadedTracks: opened, playlistTracks: 125 });
+    await settle();
+    expect(target.querySelector(".download-list-bar")).toBeNull();
+    expect(target.querySelector('[data-testid="list-count"]')).toBeNull();
+    const retry = [...target.querySelectorAll(".download-row button")].find(b => b.textContent === "Retry")!;
+    expect(retry.closest(".phone-row-copy")).toBeNull();
+    target.querySelector<HTMLButtonElement>('[aria-label="Download actions"]')!.click();
+    await settle();
+    const entry = (label: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.includes(label));
+    for (const label of ["Select", "Remove deleted or unavailable", "125 tracks"]) expect(entry(label)).toBeDefined();
+    expect(entry("Refresh")).toBeUndefined();
+    entry("Downloaded tracks")!.click();
+    await settle();
+    expect(opened).toHaveBeenCalledTimes(1);
   });
 
   it("shows the error without the empty state when the first load fails", async () => {
