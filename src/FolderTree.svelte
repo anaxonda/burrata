@@ -226,8 +226,8 @@
   <div class="folder-tree-heading" data-sidebar-actions="folders">
     <button class="folder-tree-title" id="folder-tree-title" type="button" aria-label="Folders" onclick={onOpenFolders}>Folders</button>
     <div class="folder-tree-heading-actions">
-      <button type="button" class="folder-tree-collapse" aria-label={treeOpen ? "Collapse folder tree" : "Expand folder tree"} aria-expanded={treeOpen} title={treeOpen ? "Collapse folder tree" : "Expand folder tree"} onclick={() => treeOpen = !treeOpen}>{treeOpen ? "⌃" : "⌄"}</button>
-      <button type="button" aria-label="Add folder" title="Add folder" disabled={rootBusy} onclick={() => void addFolder()}>＋</button>
+      <button type="button" class="folder-tree-collapse" aria-label={treeOpen ? "Collapse folder tree" : "Expand folder tree"} aria-expanded={treeOpen} title={treeOpen ? "Collapse folder tree" : "Expand folder tree"} onclick={() => treeOpen = !treeOpen}><MenuIcon name={treeOpen ? "chevron-up" : "chevron-down"} size="1em" /></button>
+      <button type="button" aria-label="Add folder" title="Add folder" disabled={rootBusy} onclick={() => void addFolder()}><MenuIcon name="plus" size=".85em" /></button>
     </div>
   </div>
   {#if errors.roots}
@@ -254,7 +254,7 @@
               onSelectFolder(locationOf(node));
             }}
             onkeydown={(event) => void handleKeydown(event, node, index)}>
-            <span class="folder-tree-chevron" aria-hidden="true">{isLoading ? "…" : isExpanded ? "⌄" : "›"}</span>
+            <span class="folder-tree-chevron" aria-hidden="true">{#if isLoading}…{:else if isExpanded}<MenuIcon name="chevron-down" size="1em" />{:else}›{/if}</span>
             <span class="folder-tree-icon" aria-hidden="true"><MenuIcon name={isExpanded ? "folder-open" : "folder"} /></span>
             <span class="folder-tree-name" title={node.name}>{node.name}</span>
           </button>

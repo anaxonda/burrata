@@ -26,7 +26,7 @@ describe("ArtworkImage generated cover", () => {
   });
   it("keeps the note glyph when no identity is given", () => {
     const { target } = render({ urls: [] });
-    expect(target.querySelector(".placeholder")?.textContent).toBe("♫");
+    expect(target.querySelector(".placeholder")?.getAttribute("data-icon")).toBe("music");
     expect(target.querySelector("img")).toBeNull();
   });
   it("prefers real artwork over the generated cover", () => {
