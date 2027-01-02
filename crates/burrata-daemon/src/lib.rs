@@ -969,7 +969,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             playback.clone(),
             backup_staging,
         )
-        .with_hooks(backups::hooks()),
+        .with_hooks(backups::hooks(desktop && config.window_access)),
     );
     // Not on the app's library: a backup made here lacks the window's preferences, and
     // keeping only the newest few would delete the complete ones.
@@ -1193,9 +1193,10 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         }),
         device_sync: Some(device_sync.clone()),
         local_files: None,
-        restored: playback
-            .clone()
-            .map(|playback| Arc::new(restored_host::DaemonRestored { playback }) as _),
+        restored: Some(Arc::new(restored_host::DaemonRestored {
+            data_dir: data_dir.clone(),
+            autotag: autotagger.clone(),
+        })),
         companion: None,
         window_bridge: None,
     };

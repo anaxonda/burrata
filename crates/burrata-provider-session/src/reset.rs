@@ -53,3 +53,27 @@ pub fn reset_profile_credentials(
         .count();
     (failed > 0).then(|| KEPT.into())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A keyring that is locked or not there: the reset goes on and says what is left.
+    #[test]
+    fn an_unreachable_keyring_is_named() {
+        let dir = std::env::temp_dir().join(format!("burrata-reset-{}", std::process::id()));
+        let root = dir.join("managed-provider-session");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join("session.json"),
+            br#"{"sessionId":"0123456789abcdef0123"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            reset_profile_credentials(&dir, &|_, _| false).as_deref(),
+            Some(KEPT)
+        );
+        assert_eq!(reset_profile_credentials(&dir, &|_, _| true), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

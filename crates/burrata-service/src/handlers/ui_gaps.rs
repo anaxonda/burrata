@@ -408,7 +408,13 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
         }
         "get_release_setup" => {
             let store = ctx.store.clone();
-            Ok(blocking(move || ui_gaps::release_setup_base(&store)).await?)
+            let mut snapshot = blocking(move || ui_gaps::release_setup_base(&store)).await?;
+            // The window also shows this computer's folders and tools.
+            if ctx.caller.shows_host_paths() {
+                super::restored::add_host_setup(&ctx.store, &mut snapshot)
+                    .map_err(CommandError::failed)?;
+            }
+            Ok(snapshot)
         }
         "complete_release_setup" => {
             let enabled = a

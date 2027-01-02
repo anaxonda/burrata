@@ -132,6 +132,24 @@ async fn an_unmoved_queue_waits_for_the_window_and_is_taken_over_once() {
     let player = running(dir.path(), true).await;
     let asked = window_call(dir.path(), "migrate_native_playback", json!({})).await;
     assert_eq!(asked["migrationRequired"], true, "{asked}");
+    // Nothing can start a queue of its own before the old one has moved.
+    let (url, value) = read_window(dir.path()).unwrap();
+    let refused: Value = Client::new()
+        .post(format!("{url}/v1/window/call"))
+        .bearer_auth(value.expose())
+        .json(&json!({"name": "playback_command",
+                      "arguments": {"command": {"action": "volume", "volume": 0.9}}}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(
+        refused.to_string().contains("migration is pending"),
+        "{refused}"
+    );
     player.shutdown().await;
     assert_eq!(
         library(dir.path())

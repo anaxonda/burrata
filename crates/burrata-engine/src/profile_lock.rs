@@ -388,14 +388,17 @@ pub fn examine_as(dir: &Path, own: &str, claimed: bool, duties: Duties) -> Resul
     if restoring && !duties.finishes {
         return refused("a backup restore is waiting in the Burrata app's library");
     }
-    let app = app.and_then(release);
-    let newer_app = matches!((app, release(own)), (Some(app), Some(own)) if app > own);
+    // As the app itself: any version opens a library whose schema it knows.
     if duties.own_window {
-        if newer_app {
-            return refused("a newer Burrata app has used this library");
+        let newer = facts.as_ref().is_some_and(|facts| {
+            facts.schema > burrata_store::reader_versions::latest_library_schema()
+        });
+        if newer {
+            return Err("A newer Burrata has used this library. Update Burrata to open it.".into());
         }
         return Ok(Library::Desktop);
     }
+    let app = app.and_then(release);
     let current = facts.as_ref().is_some_and(|facts| {
         facts.schema >= burrata_store::reader_versions::latest_library_schema()
     });
@@ -585,6 +588,29 @@ mod tests {
                     .map_err(|error| error.to_string())
             })
             .unwrap();
+    }
+
+    #[test]
+    fn the_windows_player_opens_what_the_app_would() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(dir.path());
+        // A newer app with the same schema: today's app opens it too.
+        record_app(&store, "0.9.0").unwrap();
+        drop(store);
+        let window = Duties {
+            finishes: true,
+            own_window: true,
+        };
+        assert_eq!(
+            examine_as(dir.path(), "0.1.69", false, window),
+            Ok(Library::Desktop)
+        );
+        rusqlite::Connection::open(dir.path().join(LIBRARY_FILE))
+            .unwrap()
+            .pragma_update(None, "user_version", 1_000_000)
+            .unwrap();
+        let refused = examine_as(dir.path(), "0.1.69", false, window).unwrap_err();
+        assert!(refused.contains("Update Burrata"), "{refused}");
     }
 
     #[test]

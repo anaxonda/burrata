@@ -1,18 +1,22 @@
-//! The window's tools for settings, backups, reset and upgrades (group B).
-use burrata_engine::playback::PlaybackService;
-use burrata_service::{handlers::RestoredHost, BoxFuture};
-use serde_json::Value;
-use std::sync::Arc;
+//! What the window's settings, backup and reset tools (group B) need from the daemon.
+use burrata_engine::autotag::AutoTagger;
+use burrata_service::handlers::RestoredHost;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 pub(crate) struct DaemonRestored {
-    pub playback: Arc<PlaybackService>,
+    pub data_dir: PathBuf,
+    pub autotag: Arc<AutoTagger>,
 }
 
 impl RestoredHost for DaemonRestored {
-    fn migrate_native_playback<'a>(
-        &'a self,
-        legacy: Value,
-    ) -> BoxFuture<'a, Result<Value, String>> {
-        Box::pin(self.playback.migrate_native_playback(legacy))
+    fn profile_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    fn resume_autotag(&self) -> Result<(), String> {
+        self.autotag.resume_restored_work().map(|_| ())
     }
 }

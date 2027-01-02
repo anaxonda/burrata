@@ -4,6 +4,18 @@
       "reason": "",
       "status": "supported"
     },
+    "ack_backup_frontend_preferences": {
+      "reason": "",
+      "status": "supported"
+    },
+    "ack_backup_playback_restore": {
+      "reason": "",
+      "status": "supported"
+    },
+    "ack_factory_reset": {
+      "reason": "",
+      "status": "supported"
+    },
     "add_custom_radio_station": {
       "reason": "",
       "status": "supported"
@@ -41,6 +53,10 @@
       "status": "supported"
     },
     "apply_autotag_review": {
+      "reason": "",
+      "status": "supported"
+    },
+    "apply_backup_settings": {
       "reason": "",
       "status": "supported"
     },
@@ -400,6 +416,10 @@
       "reason": "",
       "status": "supported"
     },
+    "export_backup_settings": {
+      "reason": "",
+      "status": "supported"
+    },
     "export_lyrics": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
@@ -504,7 +524,15 @@
       "reason": "",
       "status": "supported"
     },
+    "get_backup_frontend_preferences": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_backup_job": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_backup_playback_restore": {
       "reason": "",
       "status": "supported"
     },
@@ -577,6 +605,10 @@
       "status": "supported"
     },
     "get_download_operation": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_factory_reset_status": {
       "reason": "",
       "status": "supported"
     },
@@ -792,6 +824,10 @@
       "reason": "",
       "status": "supported"
     },
+    "get_restore_work_policy": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_selected_analysis": {
       "reason": "",
       "status": "supported"
@@ -917,6 +953,10 @@
       "status": "supported"
     },
     "inspect_backup": {
+      "reason": "",
+      "status": "supported"
+    },
+    "inspect_backup_settings": {
       "reason": "",
       "status": "supported"
     },
@@ -1368,6 +1408,10 @@
       "reason": "",
       "status": "supported"
     },
+    "preview_restored_playlist_sync": {
+      "reason": "",
+      "status": "supported"
+    },
     "preview_unsorted_library_entries": {
       "reason": "",
       "status": "supported"
@@ -1628,6 +1672,10 @@
       "reason": "",
       "status": "supported"
     },
+    "resume_reviewed_restored_playlist_sync": {
+      "reason": "",
+      "status": "supported"
+    },
     "retry_autotag": {
       "reason": "",
       "status": "supported"
@@ -1657,6 +1705,10 @@
       "status": "supported"
     },
     "review_recognition": {
+      "reason": "",
+      "status": "supported"
+    },
+    "review_restored_automatic_work": {
       "reason": "",
       "status": "supported"
     },
@@ -1697,6 +1749,10 @@
       "status": "supported"
     },
     "save_playlist_hierarchy": {
+      "reason": "",
+      "status": "supported"
+    },
+    "save_settings": {
       "reason": "",
       "status": "supported"
     },
@@ -2026,6 +2082,10 @@
     },
     "stop_managed_provider_session": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
+    },
+    "submit_backup_checkpoint": {
+      "reason": "",
       "status": "supported"
     },
     "sync_playlists": {
