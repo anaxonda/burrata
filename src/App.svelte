@@ -835,6 +835,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { startAfterBackupHydration } from "./lib/backup-startup-gate";
   import { artistPlaybackTracks } from "./lib/artist-playback";
   import { bandcampReleaseArtist, nativeBandcampArtist, spotifyArtistReleaseCredits, visibleArtistCrosswalk } from "./lib/artist-catalog";
+  import { searchArtistLinks } from "./lib/search-artist-links";
   import type { ArtistProvider, ArtistRef, ArtistSearchResult, ArtistSearchPage, ArtistProfile, ArtistReleasePage, ArtistReleaseRef, ArtistTrackPage, ArtistCollaborationPage, ArtistLocalAssetsPage, ArtistLocalAssetsPageRequest, AlbumSearchPage, MetadataReview as MetadataReviewData, MetadataFieldKey } from "./lib/artist-types";
 
   import { isExplicitSoulseekFolderSource, isExplicitUnresolvedAudioSearchSource, resolveBatchSource, type BatchMatchAssessment } from "./lib/batch";
@@ -2899,8 +2900,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     open: release => void openSearchAlbum(release),
     // Only the latest Play starts: an earlier album that answers late stays quiet.
     play: release => { const request = ++albumRowPlay; return withAlbumTracks(release, tracks => request === albumRowPlay ? playReleaseAlbum(tracks, null) : undefined); },
-    openArtist: release => { const credit = release.credits[0]; if (credit?.artist) void discoverArtistRef(credit.artist, "overview", [], credit.name); },
     actions: release => ({
+      artist: release.credits[0]?.artist ? { run: () => void discoverArtistRef(release.credits[0]!.artist!, "overview", [], release.credits[0]!.name) } : undefined,
       play: { run: () => void popularAlbumRows.play(release) },
       next: { ariaLabel: `Play album ${release.title} next`, run: () => void withAlbumTracks(release, tracks => queueArtistTracks(tracks, "next")) },
       queue: { ariaLabel: `Queue album ${release.title}`, run: () => void withAlbumTracks(release, tracks => queueArtistTracks(tracks, "append")) },
@@ -14060,6 +14061,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     searchSuggestionsEnabled: settings.searchSuggestionsEnabled !== false,
     startupReadStorage: backupStartupReadStorage,
     searchArtists: (value: string) => searchArtists(value, 1, 6).then(page => page.results),
+    // The host's stored links and its evidence check are the owner's; a guest or party keeps the public grouping.
+    artistLinks: desktop() && hostTools && !remoteParty && !webDevice.active?.guest && webDevice.hostTool("catalog_artist_corroborate") ? searchArtistLinks({
+      overrides: artist => call<import("./lib/artist-corroboration").ArtistOverrides>("get_artist_overrides", { artist }),
+      profile: artist => call<ArtistProfile>("get_artist_profile", { artist }),
+      releases: artist => call<ArtistReleasePage>("get_artist_releases", { artist, cursor: null }),
+      corroborate: (seed, provider, signal) => artistNavigationReads.read<ArtistCorroboration>("catalog_artist_corroborate", { seed, provider }, signal),
+      enabled: provider => availableSources.some(source => source.id === provider && source.kinds?.includes("artist") && source.enabled !== false),
+    }) : undefined,
     federatedArtistSuggestions: desktop() ? (hostTools ? federatedArtistSuggestions : guestSuggestions) : undefined,
     loadArtistProfile: loadArtistProfileArtwork,
     onTrackAlbum: (track: Track, fromLibrary?: boolean) => void openTrackAlbum(track),

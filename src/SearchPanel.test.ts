@@ -3925,3 +3925,70 @@ it("gives a source chosen in a wide page's search row no chip and no Reset; ⋯ 
   expect(status().classList.contains("no-failure")).toBe(false);
   expect(status().open).toBe(true);
 });
+
+describe("artist links stored by the artist page", () => {
+  const mb = "3905011f-ac59-4d50-9095-1545a9944de8", yt = "UC1W5uWrqB0AkQmiq5Lmc6FA";
+  const ytUrl = `https://music.youtube.com/channel/${yt}`;
+  const musicbrainz = { provider: "musicbrainz", id: mb }, youtube = { provider: "youtube-music", id: yt };
+  function search(artistLinks: Record<string, unknown>, mbData: Record<string, unknown> = {}) {
+    storage.set("burrata.discovery.search-scope.v2", JSON.stringify({ mode: "online", sourceId: "custom", sourceIds: ["youtube-music", "musicbrainz"], merged: true }));
+    apiCall.mockResolvedValue({});
+    return render({ initialSources: undefined, query: "Claudio Arrau", artistLinks,
+      availableSources: [{ id: "youtube-music", name: "YouTube Music", kinds: ["artist"] }, { id: "musicbrainz", name: "MusicBrainz", kinds: ["artist"] }],
+      searchSource: async ({ sourceIds }: { sourceIds: string[] }) => ({ complete: true, results: sourceIds[0] === "youtube-music"
+        ? [{ id: yt, kind: "artist", sourceId: "youtube-music", title: "Claudio Arrau", url: ytUrl, data: { artist: youtube } }]
+        : [{ id: mb, kind: "artist", sourceId: "musicbrainz", title: "Claudio Arrau", url: `https://musicbrainz.org/artist/${mb}`, data: { artist: musicbrainz, ...mbData } }] }) });
+  }
+  const cards = (target: HTMLElement) => target.querySelectorAll(".source-results article").length;
+  const label = (target: HTMLElement) => target.querySelector(".possible-artist-label");
+  const nothing = { links: [], unlinks: [], autoLinks: [] };
+
+  it("merges a stored link at once, without asking anything online", async () => {
+    const stored = vi.fn(async (artist: { provider: string }) => artist.provider === "musicbrainz"
+      ? { ...nothing, autoLinks: [{ artist: youtube, evidence: { rule: "R1" } }] } : nothing);
+    const match = vi.fn(async () => false);
+    const target = search({ stored, match });
+    await settle(); await settle();
+    expect(cards(target)).toBe(1);
+    expect(label(target)).toBeNull();
+    expect(match).not.toHaveBeenCalled();
+  });
+
+  it("keeps unlinked artists apart even when MusicBrainz itself links them", async () => {
+    const target = search({ stored: async (artist: { provider: string }) => artist.provider === "musicbrainz" ? { ...nothing, unlinks: [youtube] } : nothing,
+      match: async () => false }, { identityLinks: [ytUrl] });
+    await settle(); await settle();
+    expect(cards(target)).toBe(2);
+  });
+
+  it("checks a possible pair once and merges a late proof without moving the first card", async () => {
+    const proof = deferred<boolean>();
+    const match = vi.fn((_anchor: unknown, _candidate: unknown, _signal: AbortSignal) => proof.promise);
+    const target = search({ stored: async () => nothing, match });
+    await settle(); await settle();
+    expect(cards(target)).toBe(2);
+    expect(match).toHaveBeenCalledTimes(1);
+    expect(match.mock.calls[0]!.slice(0, 2)).toEqual([musicbrainz, youtube]);
+    const first = target.querySelector(".source-results article")!;
+    proof.resolve(true);
+    await settle(); await settle();
+    expect(cards(target)).toBe(1);
+    expect(target.querySelector(".source-results article")).toBe(first);
+    expect(match).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells namesakes apart on a phone by their sources, and only them", async () => {
+    vi.spyOn(phone, "isPhone").mockReturnValue(true);
+    const target = search({ stored: async () => nothing, match: async () => false });
+    await settle(); await settle();
+    expect([...target.querySelectorAll(".source-results .phone-row-subtext")].map(node => node.textContent?.trim()).sort()).toEqual(["MusicBrainz", "YouTube Music"]);
+  });
+
+  it("leaves two artists who only share a name as two cards", async () => {
+    const match = vi.fn(async () => false);
+    const target = search({ stored: async () => nothing, match });
+    await settle(); await settle();
+    expect(cards(target)).toBe(2);
+    expect(label(target)?.textContent).toContain("Possibly the same artist");
+  });
+});
