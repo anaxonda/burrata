@@ -674,7 +674,7 @@
       {#snippet actions()}
         {#snippet more()}{#if phone && headerArtistGroups(entry).length}<button type="button" class="icon-button entity-more" aria-label={`More actions for ${entry.name}`} aria-haspopup="dialog" onclick={() => artistMenu = { entry, anchor: null, header: true }}><MenuIcon name="more" /></button>{/if}{/snippet}
         {#if entry.trackCount > 0}
-          <CollectionActions name={entry.name} playTitle="Play saved tracks" disabled={trackView && !total || Boolean(trackActionPending)} busy={trackActionPending === 'play'} onPlay={() => void runTrackAction('play')} onShuffle={() => void runTrackAction('shuffle')}>{@render more()}</CollectionActions>
+          <CollectionActions name={entry.name} playTitle="Play saved tracks" disabled={trackView && !total || Boolean(trackActionPending)} busy={trackActionPending === 'play'} onPlay={() => void runTrackAction('play')} onShuffle={phone ? undefined : () => void runTrackAction('shuffle')}>{@render more()}</CollectionActions>
         {:else}{@render more()}{/if}
         {#if !phone}
           {#if canBrowseEntry(entry)}<button onclick={() => onBrowse(entry)}>Browse catalog</button>{/if}

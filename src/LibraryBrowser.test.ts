@@ -775,7 +775,7 @@ describe('saved library views', () => {
     const rows = () => [...document.querySelectorAll<HTMLButtonElement>('dialog button.sheet-row')];
     const call = vi.fn(async () => ({ items: [], total: 0 }));
     const header = render({ browserState: { ...initialLibraryBrowserState(), tab: 'artists', entity: artist }, call }); await settle();
-    expect([...header.target.querySelectorAll('.artist-banner .artist-actions button')].map(button => button.getAttribute('aria-label'))).toEqual(['Play Artist', 'Shuffle Artist', 'More actions for Artist']);
+    expect([...header.target.querySelectorAll('.artist-banner .artist-actions button')].map(button => button.getAttribute('aria-label'))).toEqual(['Play Artist', 'More actions for Artist']);
     header.target.querySelector<HTMLButtonElement>('[aria-label="More actions for Artist"]')!.click(); await settle();
     expect(rows()[0]!.textContent).toBe('Browse catalog');
     clearRendered();
