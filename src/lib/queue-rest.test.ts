@@ -60,7 +60,7 @@ describe("the rest of a played list", () => {
   it("sorts what follows the current song across pages, keeping songs queued ahead", async () => {
     const queue = player(["2", "mine", "5"]);
     const queued = [track("2"), track("5")];
-    const title = (all: Track[], played: readonly Track[]) => byId(all).slice(byId(all).findIndex(row => row.id === played.at(-1)!.id) + 1);
+    const title = (all: Track[], played: readonly Track[]) => byId(all).slice(byId(all).findIndex(row => row.id === played[played.length - 1]!.id) + 1);
     await run(queue, { queued, loaded: queued, reorder: title, nextPage: vi.fn(async cursor => cursor === "b" ? { tracks: [track("6"), track("1")], nextCursor: "c" } : { tracks: [track("3")], nextCursor: null }) }).done;
     expect(queue.ids()).toEqual(["2", "mine", "3", "5", "6"]);
   });

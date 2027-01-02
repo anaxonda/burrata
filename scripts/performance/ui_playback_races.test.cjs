@@ -50,7 +50,7 @@ function context() {
     normalizeArtistLookup: value => value.toLowerCase().trim(),
     matchArtistPlaybackSources: async tracks => tracks, selected: null,
     remotePlaylistOrigins: new Map(), rememberRemoteOrigins: known => known,
-    playViewOverride: null, capabilities: () => ({}), classicalOnly: false, localPageTotal: 0,
+    playViewOverride: null, capabilities: () => ({}), showsHostHistory: () => false, classicalOnly: false, localPageTotal: 0,
     localPageOptions: () => ({}), historySearchOptions: () => ({}),
   };
   vm.createContext(value);
