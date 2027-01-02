@@ -861,7 +861,7 @@ fn owner_settings() -> [(MatchLevel, FlexibleMatchingOptions); 3] {
 fn owner_ballade_captions_name_the_work_unless_another_performer_is_named() {
     let track = ballade_request();
     // Rows (1-based) naming a stranger, or lacking both opus and full key.
-    let stays_conflict = [7, 13, 21, 22, 23];
+    let stays_conflict = [3, 7, 13, 21, 22, 23];
     for (index, (title, duration, named)) in BALLADE_RESULTS.into_iter().enumerate() {
         let candidate = ballade_candidate(title, duration, named);
         for (level, options) in owner_settings() {
