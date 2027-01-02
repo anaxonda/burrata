@@ -11,6 +11,42 @@ use std::time::Duration;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 const DEEZER_MAX_INDEX: usize = 10_000;
 const ITUNES_LIMIT: usize = 50;
+const LOOKUP_BODY_LIMIT: usize = 256 * 1024;
+
+/// Space lookups by id over all callers together, as Deezer's requests are. Apple asks for
+/// about twenty a minute. A turn further away than a request may take is refused.
+async fn lookup_turn(provider: &str) -> Result<(), &'static str> {
+    static NEXT: std::sync::Mutex<[Option<tokio::time::Instant>; 2]> =
+        std::sync::Mutex::new([None, None]);
+    let (slot, interval) = if provider == "itunes" {
+        (0, Duration::from_secs(3))
+    } else {
+        (1, Duration::from_millis(250))
+    };
+    let start = {
+        let mut next = NEXT.lock().unwrap_or_else(|e| e.into_inner());
+        let now = tokio::time::Instant::now();
+        let start = next[slot].map_or(now, |next| next.max(now));
+        if start - now > REQUEST_TIMEOUT {
+            return Err("Too many lookups; try again shortly");
+        }
+        next[slot] = Some(start + interval);
+        start
+    };
+    tokio::time::sleep_until(start).await;
+    Ok(())
+}
+
+async fn bounded_json(mut response: reqwest::Response) -> Option<Value> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if body.len() + chunk.len() > LOOKUP_BODY_LIMIT {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).ok()
+}
 
 /// Recover a metadata lead for a catalog track without an ISRC. This does
 /// not produce an audio candidate; playback still verifies the recording.
@@ -203,7 +239,10 @@ pub fn public_id_lookup(id: &str) -> bool {
                         .bytes()
                         .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
             }
-            "deezer" | "itunes" => item.parse::<u64>().is_ok_and(|n| n > 0),
+            // One spelling per song: no sign, no leading zero.
+            "deezer" | "itunes" => item
+                .parse::<u64>()
+                .is_ok_and(|n| n > 0 && n.to_string() == item),
             _ => false,
         })
 }
@@ -243,6 +282,7 @@ pub async fn public_track_by_id(id: &str) -> Result<Option<Track>, String> {
                 .get("https://www.youtube.com/oembed")
                 .query(&[("url", watch.as_str()), ("format", "json")])
         };
+        lookup_turn(provider).await?;
         let response = request
             .send()
             .await
@@ -251,12 +291,12 @@ pub async fn public_track_by_id(id: &str) -> Result<Option<Track>, String> {
         if response.status().is_client_error() && response.status().as_u16() != 429 {
             return Ok(None);
         }
-        let body = response
+        let response = response
             .error_for_status()
-            .map_err(|_| "Could not look up this song")?
-            .json::<Value>()
-            .await
             .map_err(|_| "Could not look up this song")?;
+        let body = bounded_json(response)
+            .await
+            .ok_or("Could not look up this song")?;
         if provider == "itunes" {
             return Ok(body["results"]
                 .as_array()
@@ -485,6 +525,14 @@ fn artwork(value: &Value, domain: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_song_has_one_lookup_id() {
+        assert!(public_id_lookup("deezer:7"));
+        for other in ["deezer:007", "deezer:+7", "itunes:07", "itunes:0"] {
+            assert!(!public_id_lookup(other), "{other}");
+        }
+    }
 
     #[test]
     fn release_crosswalk_keeps_version_duration_and_position_constraints() {
