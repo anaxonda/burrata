@@ -71,16 +71,10 @@ fn start_native(
         "cannot start system media controls before the main window exists".to_owned()
     })?;
 
+    // Windows ties the controls to a window. They get one of their own, never shown, because
+    // the main window may be dropped while music plays.
     #[cfg(target_os = "windows")]
-    let hwnd = {
-        let window = app.get_webview_window("main").ok_or_else(|| {
-            "cannot start system media controls: main window is missing".to_owned()
-        })?;
-        let hwnd = window.hwnd().map_err(|error| {
-            format!("cannot get main window handle for media controls: {error}")
-        })?;
-        Some(hwnd.0)
-    };
+    let hwnd = Some(controls_window()?);
     #[cfg(target_os = "macos")]
     let hwnd = None;
 
@@ -126,6 +120,37 @@ fn start_native(
     Ok(SystemMediaService {
         worker: Some(worker),
     })
+}
+
+/// A hidden top-level window that lives as long as the app. It is made on the setup thread,
+/// whose event loop serves it.
+#[cfg(target_os = "windows")]
+fn controls_window() -> Result<*mut std::ffi::c_void, String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_OVERLAPPED};
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (class, title) = (wide("STATIC"), wide("Burrata media controls"));
+    // SAFETY: both strings end in NUL and outlive the call; "STATIC" is a class the system
+    // registers itself, and every handle argument may be null.
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            title.as_ptr(),
+            WS_OVERLAPPED,
+            0,
+            0,
+            0,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    };
+    if hwnd.is_null() {
+        return Err("cannot create the window for the media controls".into());
+    }
+    Ok(hwnd)
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]

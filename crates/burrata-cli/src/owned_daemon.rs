@@ -22,23 +22,28 @@ pub(super) struct OwnedDaemon {
     pub(super) profile: PathBuf,
 }
 
+/// `--daemon PATH`, else the daemon next to this program.
+pub(super) fn executable(named: Option<&Path>) -> Result<PathBuf, CliError> {
+    let executable = match named {
+        Some(path) => path.to_owned(),
+        None => std::env::current_exe()
+            .map_err(|_| {
+                CliError::Usage("provide the daemon executable using --daemon PATH".into())
+            })?
+            .with_file_name(if cfg!(windows) {
+                "burrata-daemon.exe"
+            } else {
+                "burrata-daemon"
+            }),
+    };
+    fs::canonicalize(executable).map_err(|_| {
+        CliError::Usage("the daemon executable could not be found; use --daemon PATH".into())
+    })
+}
+
 impl OwnedDaemon {
     pub(super) fn launch(start: &Start) -> Result<Self, CliError> {
-        let executable = match &start.executable {
-            Some(path) => path.clone(),
-            None => std::env::current_exe()
-                .map_err(|_| {
-                    CliError::Usage("provide the daemon executable using --daemon PATH".into())
-                })?
-                .with_file_name(if cfg!(windows) {
-                    "burrata-daemon.exe"
-                } else {
-                    "burrata-daemon"
-                }),
-        };
-        let executable = fs::canonicalize(executable).map_err(|_| {
-            CliError::Usage("the daemon executable could not be found; use --daemon PATH".into())
-        })?;
+        let executable = executable(start.executable.as_deref())?;
         let profile = create_profile(&start.profile)?;
         let mut command = Command::new(executable);
         command

@@ -57,6 +57,22 @@ impl ServerSecrets for StoreSecrets {
     }
 }
 
+/// The desktop app's entries: OS keyring, under the `org.burrata.discovery.*` service
+/// names. A daemon on the app's library reads the same ones.
+pub struct KeyringSecrets;
+
+impl ServerSecrets for KeyringSecrets {
+    fn get(&self, service: &str, key: &str) -> Result<Option<String>, String> {
+        burrata_providers::connections::os_secret_get(service, key)
+    }
+    fn set(&self, service: &str, key: &str, secret: &str) -> Result<(), String> {
+        burrata_providers::connections::os_secret_set(service, key, secret)
+    }
+    fn delete(&self, service: &str, key: &str) -> Result<(), String> {
+        burrata_providers::connections::os_secret_delete(service, key)
+    }
+}
+
 /// Passwords kept in memory for this run only (tests; a host with no credential store).
 #[derive(Default)]
 pub struct MemoryServerSecrets(Mutex<HashMap<String, String>>);

@@ -53,6 +53,18 @@ pub struct AnalysisSelectionJobs {
 }
 
 impl AnalysisSelectionJobs {
+    /// Whether a job waits for or runs in a worker of this process.
+    pub fn active(&self) -> bool {
+        self.jobs.lock().is_ok_and(|jobs| {
+            jobs.values().any(|job| {
+                matches!(
+                    job.snapshot.state.as_str(),
+                    "queued" | "running" | "cancelling"
+                )
+            })
+        })
+    }
+
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }

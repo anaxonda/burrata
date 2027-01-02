@@ -111,6 +111,9 @@ export function createQueuedPlaybackOutbox(
   const pending = new Map<string, Pending>();
   const reserved = new Set<string>();
   let flushing: Promise<void> | null = null;
+  // Runs only while a report waits to be delivered.
+  let retry: ReturnType<typeof setTimeout> | null = null;
+  let stopped = false;
   const key = (request: QueuedPlayRequest) => `${request.operationId}:${request.requestId}`;
   const reserve = (request: QueuedPlayRequest) => {
     const id = key(request);
@@ -133,16 +136,24 @@ export function createQueuedPlaybackOutbox(
             }
             break;
           } catch {
-            // Keep the entry after bounded retries; the one-second pulse retries.
+            // Keep the entry after bounded retries; tried again a second later.
           }
         }
       }
-    })().finally(() => { flushing = null; });
+    })().finally(() => {
+      flushing = null;
+      if (pending.size && !retry && !stopped) retry = setTimeout(() => { retry = null; void flush(); }, 1000);
+    });
     return flushing;
   };
   return {
     reserve,
     flush,
+    stop: () => {
+      stopped = true;
+      if (retry) clearTimeout(retry);
+      retry = null;
+    },
     pendingCount: () => pending.size,
     async publish(request: QueuedPlayRequest, outcome: QueuedPlayOutcome): Promise<void> {
       if (!reserve(request)) throw Error("Playback operation status backlog is full");

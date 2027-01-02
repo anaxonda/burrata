@@ -61,6 +61,7 @@ pub mod playlist_hierarchy;
 pub mod playlist_incremental;
 pub mod playlist_mirror_options;
 pub mod playlist_sync;
+pub mod profile_lock;
 pub mod queued_playback;
 pub mod r128;
 pub mod radio_checks;

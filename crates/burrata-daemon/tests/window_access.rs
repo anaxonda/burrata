@@ -1,11 +1,11 @@
-//! The local credential over the real wire: owner rights only on the window's loopback routes,
-//! automation rights on the automation routes, nothing anywhere else.
+//! The two local values over the real wire: the window's opens the window's loopback routes and
+//! nothing else, the tools' value opens the tool routes and not the window's.
 use burrata_daemon::{
     chain::ChainConfig,
     embedded::{start_embedded, EmbeddedConfig},
     start, DaemonConfig, RunningDaemon,
 };
-use burrata_service::local_credential::LocalCredential;
+use burrata_service::discovery::read_window;
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::{path::Path, time::Duration};
@@ -24,10 +24,11 @@ struct Window {
     token: String,
 }
 
-fn window_of(daemon: &RunningDaemon) -> Window {
+fn window_of(data: &Path) -> Window {
+    let (url, value) = read_window(data).expect("the window's value");
     Window {
-        url: format!("http://{}", daemon.addr),
-        token: daemon.tokens.full.clone(),
+        url,
+        token: value.expose().to_owned(),
     }
 }
 
@@ -59,7 +60,7 @@ async fn the_route_decides_what_the_one_local_value_may_do() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     let daemon = daemon(&data, true).await;
-    let window = window_of(&daemon);
+    let window = window_of(&data);
     let http = Client::new();
     assert_eq!(window.token.len(), 64);
 
@@ -84,29 +85,55 @@ async fn the_route_decides_what_the_one_local_value_may_do() {
         .unwrap();
     let network = format!("https://127.0.0.1:{}", shared.addr().port());
     let local = window.url.clone();
+    assert_ne!(window.token, daemon.tokens.full);
+    assert_ne!(window.token, daemon.tokens.read_only);
 
-    // The right value, on the network listener.
-    assert_eq!(
-        status(&tls, format!("{network}/v1/call"), &window.token).await,
-        401
-    );
+    // The window's value on tool routes, here and on the network.
+    for (http, base) in [(&http, &local), (&tls, &network)] {
+        for path in ["v1/call", "automation/call"] {
+            let answer = status(http, format!("{base}/{path}"), &window.token).await;
+            assert!(matches!(answer, 401 | 404), "{base}/{path}: {answer}");
+        }
+        for path in ["v1/tools", "v1/commands", "v1/events", "v1/tokens"] {
+            let answer = http
+                .get(format!("{base}/{path}"))
+                .bearer_auth(&window.token)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16();
+            assert!(matches!(answer, 401 | 404), "{base}/{path}: {answer}");
+        }
+    }
     let route = status(&tls, format!("{network}/v1/window/call"), &window.token).await;
     assert!(matches!(route, 401 | 404 | 405), "{route}");
-    // Every other value, on the window's routes.
+
+    // The tools' value, and every other, on the window's routes.
     let (_, paired) = daemon
         .devices
         .create("paired", burrata_daemon::tokens::Tier::Admin)
         .unwrap();
     for token in [
+        daemon.tokens.full.as_str(),
         daemon.tokens.read_only.as_str(),
         paired.as_str(),
         "",
         &window.token[..63],
     ] {
         assert_eq!(
-            status(&http, format!("{}/v1/window/call", window.url), token).await,
+            status(&http, format!("{local}/v1/window/call"), token).await,
             401
         );
+        for path in ["v1/window/tools", "v1/window/events"] {
+            let answer = http
+                .get(format!("{local}/{path}"))
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(answer.status(), 401, "{path}");
+        }
     }
     // The right value, from a web page or through something that passes requests on.
     for (name, value) in [
@@ -135,11 +162,14 @@ async fn the_route_decides_what_the_one_local_value_may_do() {
         .json()
         .await
         .unwrap();
-    let credential = LocalCredential::from_value(window.token.clone()).unwrap();
+    let (_, credential) = read_window(&data).unwrap();
     assert_eq!(hello["proof"], credential.proof(nonce));
     assert!(!hello.to_string().contains(&window.token));
+    // Tools read `token` alone; the read-only file has no window value at all.
+    let read_only = std::fs::read_to_string(data.join("automation-read.json")).unwrap();
+    assert!(!read_only.contains(&window.token));
 
-    // The window sees this computer's paths; the same value on an automation route does not.
+    // The window sees this computer's paths; the tools' value does not.
     let seen = window_call(&http, &window, "get_settings", json!({})).await;
     assert_eq!(seen["isError"], false, "{seen}");
     assert!(
@@ -164,6 +194,33 @@ async fn the_route_decides_what_the_one_local_value_may_do() {
             .is_none(),
         "{other}"
     );
+    // The switches for assistants still hold for tools, and do not govern the owner.
+    daemon
+        .service
+        .ctx
+        .store
+        .set_json_preference(
+            burrata_daemon::service::PERMISSIONS_KEY,
+            &json!({"read": true, "control": false, "manage": false}),
+        )
+        .unwrap();
+    let create = json!({"name": "create_collection", "arguments": {"name": "Mine"}});
+    let refused: Value = http
+        .post(format!("{local}/v1/call"))
+        .bearer_auth(&daemon.tokens.full)
+        .json(&create)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        refused["structuredContent"]["error"]["code"], "PERMISSION_DENIED",
+        "{refused}"
+    );
+    let allowed = window_call(&http, &window, "create_collection", json!({"name": "Mine"})).await;
+    assert_eq!(allowed["isError"], false, "{allowed}");
     // Destructive tools still want their own preview and confirmation.
     let unconfirmed = window_call(&http, &window, "clear_playback_history", json!({})).await;
     assert_eq!(
@@ -176,28 +233,29 @@ async fn the_route_decides_what_the_one_local_value_may_do() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn each_start_has_a_new_value_and_no_window_routes_unless_asked() {
+async fn each_start_has_new_values_and_no_window_routes_unless_asked() {
     let dir = tempfile::tempdir().unwrap();
     let first = daemon(dir.path(), true).await;
-    let old = window_of(&first);
+    let old = window_of(dir.path());
+    let old_tools = first.tokens.full.clone();
     first.shutdown().await;
+    assert!(read_window(dir.path()).is_none(), "removed on stop");
     let second = daemon(dir.path(), true).await;
-    let new = window_of(&second);
+    let new = window_of(dir.path());
     assert_ne!(old.token, new.token);
+    assert_ne!(old_tools, second.tokens.full);
     let http = Client::new();
-    for path in ["v1/window/call", "v1/call"] {
-        assert_eq!(
-            status(&http, format!("{}/{path}", new.url), &old.token).await,
-            401
-        );
-    }
+    assert_eq!(
+        status(&http, format!("{}/v1/window/call", new.url), &old.token).await,
+        401
+    );
     second.shutdown().await;
     let headless = daemon(dir.path(), false).await;
-    let window = window_of(&headless);
+    assert!(read_window(dir.path()).is_none());
     let route = status(
         &http,
-        format!("{}/v1/window/call", window.url),
-        &window.token,
+        format!("http://{}/v1/window/call", headless.addr),
+        &headless.tokens.full,
     )
     .await;
     assert!(matches!(route, 404 | 405), "{route}");

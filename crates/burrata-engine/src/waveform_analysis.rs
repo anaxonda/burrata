@@ -109,6 +109,17 @@ pub struct WaveformAnalysisJobs {
 }
 
 impl WaveformAnalysisJobs {
+    /// Whether a job waits for or runs in a worker of this process.
+    pub fn active(&self) -> bool {
+        self.jobs.lock().is_ok_and(|jobs| {
+            jobs.values().any(|job| {
+                job.status.lock().is_ok_and(|status| {
+                    matches!(status.status.as_str(), "queued" | "running" | "cancelling")
+                })
+            })
+        })
+    }
+
     pub fn start(
         self: &Arc<Self>,
         store: Arc<Store>,

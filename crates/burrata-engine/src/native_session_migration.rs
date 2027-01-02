@@ -12,6 +12,14 @@ pub fn needs_legacy_session(store: &Store) -> Result<bool, String> {
         != Some("native"))
 }
 
+/// [`needs_legacy_session`] answered without opening the database for writing.
+pub fn has_native_session(database: &std::path::Path) -> Result<bool, String> {
+    Ok(burrata_store::inspect::read_preference(database, ENGINE)?
+        .as_ref()
+        .and_then(Value::as_str)
+        == Some("native"))
+}
+
 /// The caller validates the complete queue and holds playback command/persistence
 /// ownership. An existing Native owner wins over any competing browser session.
 pub fn commit(store: &Store, queue: &Value, session: &Value) -> Result<bool, String> {

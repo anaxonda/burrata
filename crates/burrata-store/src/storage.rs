@@ -375,6 +375,8 @@ pub struct Store {
     checkpoint_pending: std::sync::atomic::AtomicBool,
     wal_path: Option<PathBuf>,
     pub hooks: Arc<dyn crate::hooks::StoreHooks>,
+    /// Dropped after every connection above (see [`Store::hold`]).
+    keep_alive: std::sync::OnceLock<Box<dyn std::any::Any + Send + Sync>>,
 }
 
 /// WAL size above which a startup checkpoint is worth running. SQLite must scan
@@ -1978,6 +1980,12 @@ impl Store {
         Ok(store)
     }
 
+    /// Keep `guard` (the profile's lock) for as long as this database is open, so that no
+    /// worker that still holds the store can write after the lock is gone.
+    pub fn hold(&self, guard: impl std::any::Any + Send + Sync) {
+        let _ = self.keep_alive.set(Box::new(guard));
+    }
+
     /// A further connection to a library this process already has open. Its downloads are running,
     /// so they are not marked as interrupted.
     pub fn open_alongside(path: &Path, hooks: Arc<dyn crate::hooks::StoreHooks>) -> Result<Self> {
@@ -2232,6 +2240,7 @@ impl Store {
             sync_playlist_entries_clean: Mutex::new(Default::default()),
             sync_history_clean: Mutex::new(None),
             playback_view_leases: Mutex::new(HashMap::new()),
+            keep_alive: Default::default(),
             library_barrier: Arc::new(RwLock::new(())),
             connection_metrics_enabled: db_wait_metrics_enabled(),
             connection_wait_metrics: ConnectionWaitMetrics::default(),

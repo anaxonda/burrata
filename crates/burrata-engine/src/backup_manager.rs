@@ -43,57 +43,10 @@ const OWNED_ARCHIVES_KEY: &str = "backupOwnedArchives.v1";
 const RESTORE_SNAPSHOT_ATTEMPTS: u32 = 4;
 const RESTORE_PERMIT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 const PENDING_RESTORE_FILE: &str = ".burrata-pending-restore.json";
-const PROFILE_LOCK_FILE: &str = ".burrata-profile.lock";
 const MAX_ARCHIVE_FILE_NAME: usize = 128;
-const PROFILE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 const FRONTEND_CHECKPOINT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 const MAX_FRONTEND_CHECKPOINT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FRONTEND_CHECKPOINTS: usize = 4;
-
-/// An exclusive advisory lock held for the lifetime of the application
-/// process. Tauri restart starts the replacement process before the old
-/// process exits, so cold restore waits on this lock before touching stores.
-pub struct ProfileLock {
-    _file: File,
-}
-
-pub fn acquire_profile_lock(data_dir: &Path) -> Result<ProfileLock, String> {
-    acquire_profile_lock_with_timeout(data_dir, PROFILE_LOCK_WAIT)
-}
-
-fn acquire_profile_lock_with_timeout(
-    data_dir: &Path,
-    timeout: std::time::Duration,
-) -> Result<ProfileLock, String> {
-    let profile_dir = fs::canonicalize(data_dir)
-        .map_err(|error| format!("Cannot resolve Burrata profile directory: {error}"))?;
-    let path = profile_dir.join(PROFILE_LOCK_FILE);
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&path)
-        .map_err(|error| format!("Cannot open Burrata profile lock: {error}"))?;
-    let started = std::time::Instant::now();
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(ProfileLock { _file: file }),
-            Err(std::fs::TryLockError::Error(error)) => {
-                return Err(format!("Cannot lock Burrata profile: {error}"));
-            }
-            Err(std::fs::TryLockError::WouldBlock) => {
-                if started.elapsed() >= timeout {
-                    return Err(
-                        "Another Burrata process still owns this profile; retry after it closes."
-                            .into(),
-                    );
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-        }
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -422,6 +375,11 @@ pub struct BackupManager {
     settings_previews: Mutex<HashMap<String, SettingsImportRecord>>,
     schedule_job_running: AtomicBool,
     active_job: Mutex<Option<String>>,
+    /// Set under the `active_job` lock: no job starts after it.
+    closed: AtomicBool,
+    /// One clone per worker thread that has not ended.
+    workers: Arc<()>,
+    scheduling: AtomicBool,
     restore_freeze: Mutex<Option<RestoreFreeze>>,
     hooks: BackupHooks,
 }
@@ -485,6 +443,9 @@ impl BackupManager {
             settings_previews: Mutex::new(HashMap::new()),
             schedule_job_running: AtomicBool::new(false),
             active_job: Mutex::new(None),
+            closed: AtomicBool::new(false),
+            workers: Arc::new(()),
+            scheduling: AtomicBool::new(false),
             restore_freeze: Mutex::new(None),
             hooks: BackupHooks::default(),
         }
@@ -1449,7 +1410,9 @@ impl BackupManager {
         self.trim_finished_jobs();
         let manager = self.clone();
         let task_id = job_id.clone();
+        let running = self.workers.clone();
         burrata_core::rt::spawn_blocking(move || {
+            let _running = running;
             manager.run_create(
                 app.as_ref(),
                 &task_id,
@@ -1861,7 +1824,39 @@ impl BackupManager {
         Ok(schedule)
     }
 
+    /// Start no further job, cancel the running one where that is safe (a restore past its
+    /// commit refuses) and wait at most `limit` for its worker. `false`: it still runs, so
+    /// the caller ends the process without giving up the profile first.
+    pub async fn shutdown(&self, limit: std::time::Duration) -> bool {
+        let running = {
+            let active = self
+                .active_job
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.closed.store(true, Ordering::Release);
+            active.clone()
+        };
+        if let Some(job) = &running {
+            let _ = self.cancel(job);
+        }
+        let started = std::time::Instant::now();
+        // A staged factory reset keeps the reservation until the restart; it has no worker.
+        while Arc::strong_count(&self.workers) > 1 {
+            if started.elapsed() >= limit {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        true
+    }
+
+    /// Whether automatic backups run in this host.
+    pub fn scheduling(&self) -> bool {
+        self.scheduling.load(Ordering::Acquire)
+    }
+
     pub fn start_scheduler(self: &Arc<Self>, app: Arc<dyn EventSink>) {
+        self.scheduling.store(true, Ordering::Release);
         let scheduler = Arc::downgrade(self);
         burrata_core::rt::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
@@ -1968,6 +1963,9 @@ impl BackupManager {
             .active_job
             .lock()
             .map_err(|_| "Backup active-job lock was poisoned")?;
+        if self.closed.load(Ordering::Acquire) {
+            return Err("Burrata is stopping".into());
+        }
         if active.is_some() {
             return Err("Another backup or restore is already running".into());
         }
@@ -3390,7 +3388,9 @@ impl BackupManager {
         self.trim_finished_jobs();
         let manager = self.clone();
         let task_id = job_id.clone();
+        let running = self.workers.clone();
         burrata_core::rt::spawn_blocking(move || {
+            let _running = running;
             let restart = manager.run_restore(app.as_ref(), &task_id, job, &preview_id, request);
             // The restart observer may open the same profile immediately.
             // Release this worker's store and history references first.
@@ -3936,6 +3936,12 @@ fn preserve_current_machine_state(
         staged.set_json_preference(binding, &url)?;
     }
     let skipped = (hooks.preserve_connection)(current, staged)?;
+    // The database stays this profile's whoever made the backup, also if a crash comes
+    // before its host writes that down again.
+    let identity = burrata_store::inspect::IDENTITY_KEY;
+    if let Some(owner) = current.get_json_preference(identity)? {
+        staged.set_json_preference(identity, &owner)?;
+    }
 
     if let Some(raw) = current.get_json_preference("connections_session_only")? {
         let accepted = [
@@ -4061,6 +4067,33 @@ mod tests {
     use super::*;
     use crate::backup_archive::{inspect_archive, ArchiveInput};
     use rusqlite::Connection;
+
+    #[tokio::test]
+    async fn a_stopping_host_waits_a_while_for_a_running_worker_and_admits_no_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(
+            Store::open(
+                &dir.path().join("burrata.sqlite"),
+                Arc::new(burrata_store::hooks::NoopStoreHooks),
+            )
+            .unwrap(),
+        );
+        let history =
+            Arc::new(PlaybackHistory::open(&dir.path().join("playback-history.sqlite")).unwrap());
+        let manager = Arc::new(BackupManager::new(dir.path().into(), store, history));
+        let second = std::time::Duration::from_secs(1);
+        // A reservation without a worker (a staged factory reset) holds nothing up.
+        manager.reserve_job("factory-reset").unwrap();
+        let worker = manager.workers.clone();
+        assert!(
+            !manager.shutdown(second / 10).await,
+            "the worker has not ended"
+        );
+        drop(worker);
+        assert!(manager.shutdown(second).await);
+        manager.release_job("factory-reset");
+        assert!(manager.reserve_job("next").is_err());
+    }
 
     fn media_restore_record(root: &Path, media_bytes: &[u8]) -> PreviewRecord {
         media_restore_record_mode(root, media_bytes, true)
@@ -5709,20 +5742,6 @@ mod tests {
         fs::remove_file(marker_path).unwrap();
         assert!(!destination_is_mounted(destination.path(), Some(&marker)));
         assert!(!destination_is_mounted(destination.path(), None));
-    }
-
-    #[test]
-    fn profile_lock_reports_contention_and_releases_with_owner() {
-        let profile = tempfile::tempdir().unwrap();
-        let owner =
-            acquire_profile_lock_with_timeout(profile.path(), std::time::Duration::ZERO).unwrap();
-        assert!(
-            acquire_profile_lock_with_timeout(profile.path(), std::time::Duration::ZERO).is_err()
-        );
-        drop(owner);
-        assert!(
-            acquire_profile_lock_with_timeout(profile.path(), std::time::Duration::ZERO).is_ok()
-        );
     }
 
     #[test]

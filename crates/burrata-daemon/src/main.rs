@@ -1,5 +1,5 @@
 use burrata_daemon::{default_data_dir, start, DaemonConfig, FileConfig, DEFAULT_LISTEN};
-use std::{net::SocketAddr, path::PathBuf, process::ExitCode};
+use std::{net::SocketAddr, path::PathBuf, process::ExitCode, time::Duration};
 
 const HELP: &str = "burrata-daemon: headless Burrata automation server
 
@@ -27,6 +27,10 @@ OPTIONS:
     --tls-san NAME      extra certificate name (host or IP), repeatable;
                         only used when the certificate is first created
     --window-access     add the owner window's routes on the loopback listener (the desktop app sets this)
+    --loopback-only     listen on this computer only, whatever daemon.json says
+                        (what `burrata-cli start` uses)
+    --server-library    take a library that does not say whose it is as this
+                        server's own (never for the Burrata app's library)
     --remote-manage     let manage/admin device tokens call manage tools for this
                         run (like remoteManage in daemon.json) and turn the
                         manage permission switch on; `manage enable` persists it
@@ -36,6 +40,10 @@ OPTIONS:
                         UNSUPPORTED (use a browser or app as the player)
     --shutdown-on-stdin-eof
                         stop gracefully when the launching process closes stdin
+    --quit-when-idle SECONDS
+                        quit after this long with nothing playing, no download
+                        running and no request; `burrata-cli stop` may also ask
+                        it to quit (what `burrata-cli start` uses)
     --secrets-file PATH keep connector credentials (Lidarr, Jellyfin, slskd, ...)
                         in this encrypted owner-only file (key in PATH.key)
                         instead of the OS keyring. Without it the daemon uses
@@ -69,6 +77,7 @@ enum Parsed {
     Run {
         config: DaemonConfig,
         shutdown_on_stdin_eof: bool,
+        quit_when_idle: Option<Duration>,
     },
     Token(PathBuf, Vec<String>),
     Fingerprint(PathBuf),
@@ -90,6 +99,9 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     let mut web_ui: Option<PathBuf> = None;
     let mut secrets_file: Option<PathBuf> = None;
     let mut shutdown_on_stdin_eof = false;
+    let mut quit_when_idle = None;
+    let mut server_library = false;
+    let mut loopback_only = false;
     let mut args = args;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -122,6 +134,16 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
             "--shutdown-on-stdin-eof" => shutdown_on_stdin_eof = true,
             "--remote-manage" => remote_manage = true,
             "--window-access" => window_access = true,
+            "--server-library" => server_library = true,
+            "--loopback-only" => loopback_only = true,
+            "--quit-when-idle" => {
+                let seconds: u64 = args
+                    .next()
+                    .and_then(|text| text.parse().ok())
+                    .filter(|seconds| *seconds > 0)
+                    .ok_or("--quit-when-idle needs a number of seconds")?;
+                quit_when_idle = Some(Duration::from_secs(seconds));
+            }
             "--secrets-file" => {
                 secrets_file = Some(PathBuf::from(
                     args.next().ok_or("--secrets-file needs a value")?,
@@ -248,10 +270,29 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     config.chain = chain;
     config.secrets_file = secrets_file.or_else(|| file.secrets_file.map(PathBuf::from));
     config.web_ui = web_ui.or_else(|| file.web_ui.map(PathBuf::from));
+    config.quit_on_request = quit_when_idle.is_some();
+    config.server_library_claimed = server_library;
+    if loopback_only {
+        keep_to_this_computer(&mut config, listen);
+    }
     Ok(Parsed::Run {
         config,
         shutdown_on_stdin_eof,
+        quit_when_idle,
     })
+}
+
+/// `--loopback-only`: one listener on this computer, whatever daemon.json says. No HTTPS,
+/// guest or plain-HTTP listener and no pairing over the tailnet.
+fn keep_to_this_computer(config: &mut DaemonConfig, listen: Option<SocketAddr>) {
+    config.listen = listen
+        .filter(|address| address.ip().is_loopback())
+        .unwrap_or_else(|| DEFAULT_LISTEN.parse().expect("default listen"));
+    config.allow_network = false;
+    config.extra_listen.clear();
+    config.guest_http = None;
+    config.allow_ordinary_lan_guests = false;
+    config.tailnet_identity = None;
 }
 
 async fn termination() {
@@ -266,6 +307,28 @@ async fn termination() {
     }
     #[cfg(not(unix))]
     let _ = tokio::signal::ctrl_c().await;
+}
+
+/// Resolve when a daemon started with `--quit-when-idle` should go: asked to, or unused.
+async fn no_longer_wanted(daemon: &burrata_daemon::RunningDaemon, quiet: Option<Duration>) {
+    let Some(quiet) = quiet else {
+        return std::future::pending().await;
+    };
+    let mut unused_since = tokio::time::Instant::now();
+    let every = (quiet / 4).min(Duration::from_secs(60));
+    let mut check = tokio::time::interval(every);
+    loop {
+        tokio::select! {
+            _ = daemon.quit.notified() => return,
+            _ = check.tick() => {
+                if daemon.in_use(quiet) {
+                    unused_since = tokio::time::Instant::now();
+                } else if unused_since.elapsed() >= quiet {
+                    return;
+                }
+            }
+        }
+    }
 }
 
 /// Only an owned launch opts into watching stdin. The detached thread avoids
@@ -299,11 +362,12 @@ fn main() -> ExitCode {
 
 #[tokio::main]
 async fn run_with_runtime() -> ExitCode {
-    let (config, shutdown_on_stdin_eof) = match parse(std::env::args().skip(1)) {
+    let (config, shutdown_on_stdin_eof, quit_when_idle) = match parse(std::env::args().skip(1)) {
         Ok(Parsed::Run {
             config,
             shutdown_on_stdin_eof,
-        }) => (config, shutdown_on_stdin_eof),
+            quit_when_idle,
+        }) => (config, shutdown_on_stdin_eof, quit_when_idle),
         Ok(Parsed::Exit(code)) => return code,
         Ok(Parsed::Fingerprint(data_dir)) => {
             return match burrata_daemon::tls::read_fingerprint(&data_dir) {
@@ -420,6 +484,7 @@ async fn run_with_runtime() -> ExitCode {
     let restarting = tokio::select! {
         _ = termination() => false,
         _ = stdin_eof(shutdown_on_stdin_eof) => false,
+        _ = no_longer_wanted(&daemon, quit_when_idle) => false,
         _ = restart.wait() => true,
     };
     if restarting {
@@ -427,10 +492,46 @@ async fn run_with_runtime() -> ExitCode {
     } else {
         eprintln!("burrata-daemon: shutting down");
     }
-    daemon.shutdown().await;
+    if !daemon.shutdown().await {
+        // Returning would wait for the worker; ending the process releases the profile
+        // together with it.
+        std::process::exit(if restarting {
+            burrata_daemon::backups::RESTART_EXIT_CODE.into()
+        } else {
+            0
+        });
+    }
     if restarting {
         ExitCode::from(burrata_daemon::backups::RESTART_EXIT_CODE)
     } else {
         ExitCode::SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod loopback_tests {
+    use super::*;
+
+    #[test]
+    fn a_background_start_never_opens_to_the_network() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("daemon.json"),
+            br#"{"listen":"0.0.0.0:8787","visibleOn":{"localNetwork":true},"guestHttp":{"enabled":true,"allowOrdinaryGuests":true}}"#,
+        )
+        .unwrap();
+        let data_dir = dir.path().to_string_lossy().into_owned();
+        let args = ["--data-dir", data_dir.as_str(), "--listen", "127.0.0.1:0"];
+        let args = args
+            .into_iter()
+            .chain(["--loopback-only"])
+            .map(String::from);
+        let Ok(Parsed::Run { config, .. }) = parse(args) else {
+            panic!("did not parse");
+        };
+        assert_eq!(config.listen, "127.0.0.1:0".parse().unwrap());
+        assert!(!config.allow_network && !config.allow_ordinary_lan_guests);
+        assert!(config.extra_listen.is_empty());
+        assert!(config.guest_http.is_none() && config.tailnet_identity.is_none());
     }
 }

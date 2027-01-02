@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-closed-window-report"
+description = "Enables the closed_window_report command without any pre-configured scope."
+commands.allow = ["closed_window_report"]
+
+[[permission]]
+identifier = "deny-closed-window-report"
+description = "Denies the closed_window_report command without any pre-configured scope."
+commands.deny = ["closed_window_report"]

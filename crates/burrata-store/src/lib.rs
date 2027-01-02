@@ -4,6 +4,7 @@
 pub mod android_sync_io;
 pub mod change_feed;
 pub mod hooks;
+pub mod inspect;
 pub mod playlist_incremental;
 pub mod reader_versions;
 pub mod spotify_mb_crosswalk;

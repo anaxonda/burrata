@@ -23,6 +23,7 @@ pub mod discovery;
 pub mod dns;
 pub mod embedded;
 pub mod guest_access;
+pub mod guest_activity;
 pub mod hooks;
 pub mod hosts;
 pub mod http;
@@ -33,6 +34,7 @@ pub mod party;
 pub mod plain_http;
 pub mod playback;
 pub mod provider_session_stores;
+mod quit;
 pub mod remote;
 pub mod remote_http;
 mod save_window;
@@ -49,6 +51,7 @@ pub mod web;
 pub mod window_access;
 
 use burrata_core::event_sink::EventSink;
+use burrata_engine::profile_lock::{self, ProfileLock};
 use burrata_engine::{
     analysis::AnalysisManager, playback::PlaybackService, playback_history::PlaybackHistory,
 };
@@ -59,7 +62,6 @@ use burrata_service::{events::EventBus, ServiceCtx};
 use burrata_store::storage::Store;
 use service::DaemonService;
 use std::{
-    fs::File,
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
@@ -84,7 +86,7 @@ pub(crate) fn off_worker<T>(operation: impl FnOnce() -> T) -> T {
 
 /// How long open SSE/WebSocket streams get to finish after shutdown starts.
 pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
-pub(crate) const LOCK_FILE: &str = "daemon.lock";
+pub(crate) const LOCK_FILE: &str = burrata_engine::profile_lock::SERVER_LOCK_FILE;
 
 #[derive(Clone)]
 pub struct DaemonConfig {
@@ -133,6 +135,8 @@ pub struct DaemonConfig {
     /// Mount the owner window's routes (`window_access`). Off unless a window will use
     /// this player: a headless server has none.
     pub window_access: bool,
+    /// `--server-library`: take a database that cannot tell whose it is as this server's.
+    pub server_library_claimed: bool,
     /// Connected Subsonic/Jellyfin sessions, when the host owns them (the desktop app does).
     pub server_library: Option<Arc<dyn burrata_service::ServerLibraryHost>>,
     /// Offer this machine's speakers to clients as an output target
@@ -168,6 +172,8 @@ pub struct DaemonConfig {
     /// The HTTP the provider checks use; `None` is the shared reqwest client. Tests inject
     /// recorded answers so nothing reaches Spotify or YouTube.
     pub provider_http: Option<Arc<dyn burrata_provider_session::http::Http>>,
+    /// A daemon the CLI started (`--quit-when-idle`): the full token may ask it to quit.
+    pub quit_on_request: bool,
 }
 
 impl std::fmt::Debug for DaemonConfig {
@@ -209,6 +215,7 @@ impl DaemonConfig {
             storage_exporter: None,
             share_toggle: false,
             window_access: false,
+            server_library_claimed: false,
             server_library: None,
             speakers: true,
             web_ui: None,
@@ -220,6 +227,7 @@ impl DaemonConfig {
             provider_http: None,
             sync_name: None,
             sync_hub: None,
+            quit_on_request: false,
         }
     }
 }
@@ -350,6 +358,9 @@ impl FileConfig {
     }
 }
 
+/// How long a stopping daemon waits for a backup or restore.
+const BACKUP_GRACE: Duration = Duration::from_secs(60);
+
 pub struct RunningDaemon {
     youtube_support: burrata_providers::youtube_support::YouTubeSupportManager,
     /// The loopback HTTP listener (discovery files, the local CLI).
@@ -385,13 +396,16 @@ pub struct RunningDaemon {
     share_manager: Option<Arc<embedded::ShareManager>>,
     /// Answers devices on the network that search for a typed owner code.
     _announce: Option<burrata_remote::discover::Responder>,
-    _lock: DataDirLock,
+    /// Set by `POST /automation/quit` (see [`DaemonConfig::quit_on_request`]).
+    pub quit: Arc<tokio::sync::Notify>,
+    _lock: Arc<ProfileLock>,
 }
 
 impl RunningDaemon {
     /// Stop accepting calls, give streams [`SHUTDOWN_GRACE`], remove the
-    /// discovery files this process wrote.
-    pub async fn shutdown(self) {
+    /// discovery files this process wrote. `false`: a backup or restore did not end within
+    /// [`BACKUP_GRACE`]; end the process now, which releases the profile.
+    pub async fn shutdown(self) -> bool {
         self.service.stream.close();
         self.service.writers.send_replace(true);
         let _ = self.shutdown.send(true);
@@ -432,13 +446,56 @@ impl RunningDaemon {
         // still moves staged files or rewrites job rows.
         self.service.ctx.shutdown_workers().await;
         self.service.writers.closed().await;
+        let mut drained = true;
+        if let Some(backups) = &self.service.ctx.backups {
+            drained = backups.manager.shutdown(BACKUP_GRACE).await;
+            if !drained {
+                eprintln!(
+                    "burrata-daemon: a backup or restore has not ended after {} s; stopping anyway",
+                    BACKUP_GRACE.as_secs()
+                );
+            }
+        }
         // Persist the queue and position (writes are otherwise coalesced).
         if let Some(playback) = &self.service.ctx.playback {
             let playback = playback.clone();
             let _ = tokio::task::spawn_blocking(move || playback.flush_checkpoint_for_exit()).await;
         }
         self.devices.flush();
+        // The app keeps its discovery files, and with them the automation token.
         discovery::remove(&self.data_dir, &self.tokens);
+        if drained {
+            self._lock.retire();
+        }
+        drained
+    }
+
+    /// Whether anything still wants this daemon: sound, running work, or a request within `quiet`.
+    pub fn in_use(&self, quiet: Duration) -> bool {
+        let ctx = &self.service.ctx;
+        let playing = ctx.playback.as_ref().is_some_and(|playback| {
+            matches!(
+                playback.snapshot()["status"].as_str(),
+                Some("playing" | "buffering" | "resolving")
+            )
+        });
+        let work = || burrata_service::app_status::Work {
+            backup: ctx
+                .backups
+                .as_ref()
+                .is_some_and(|backups| matches!(backups.manager.active_job_status(), Ok(Some(_)))),
+            syncing: ctx
+                .device_sync
+                .as_ref()
+                .is_some_and(|sync| sync.exchanging()),
+            guests: guest_activity::listening(),
+            writing: self.service.writers.receiver_count() > 0,
+            analyses: ctx.analysis.pending_count() > 0
+                || ctx.analysis_jobs.as_ref().is_some_and(|jobs| jobs.active()),
+        };
+        playing
+            || quit::requested_within(quiet)
+            || burrata_service::app_status::work_running(&ctx.store, &work())
     }
 
     /// Resolve when the server task ends on its own (it only does so after
@@ -448,44 +505,74 @@ impl RunningDaemon {
     }
 }
 
-/// The exclusive claim on a data directory.
-///
-/// Closing the file is not enough to give it up: a helper process being started at that moment
-/// holds a copy of the descriptor until it has replaced itself, and the lock belongs to all
-/// copies. Unlocking releases it for every copy at once.
-pub(crate) struct DataDirLock(File);
-
-impl Drop for DataDirLock {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
+/// The lock for a server part: inside the app, the app's own.
+pub(crate) fn lock_for_host(data_dir: &Path) -> Result<Arc<ProfileLock>, String> {
+    profile_lock::join(data_dir).map_err(|error| error.to_string())
 }
 
-pub(crate) fn lock_data_dir(data_dir: &Path) -> Result<DataDirLock, String> {
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(data_dir.join(LOCK_FILE))
-        .map_err(|error| format!("cannot open the daemon lock file: {error}"))?;
-    file.try_lock()
-        .map_err(|_| format!("another burrata-daemon already uses {}", data_dir.display()))?;
-    Ok(DataDirLock(file))
+struct Listeners {
+    /// Loopback: plain HTTP for the discovery files and the local CLI. With a network
+    /// listen it has its own ephemeral port; the configured address then serves HTTPS only.
+    local: tokio::net::TcpListener,
+    network: Option<tokio::net::TcpListener>,
+    extra: Vec<tokio::net::TcpListener>,
+    plain: Option<tokio::net::TcpListener>,
 }
 
-#[cfg(test)]
-mod data_dir_lock_tests {
-    #[test]
-    fn dropping_the_lock_releases_it_while_a_copied_descriptor_is_still_open() {
-        let dir = tempfile::tempdir().unwrap();
-        let lock = super::lock_data_dir(dir.path()).unwrap();
-        // A starting child process shares the open file in the same way.
-        let copy = lock.0.try_clone().unwrap();
-        assert!(super::lock_data_dir(dir.path()).is_err());
-        drop(lock);
-        let again = super::lock_data_dir(dir.path());
-        assert!(again.is_ok(), "{:?}", again.err());
-        drop(copy);
+impl Listeners {
+    async fn bind(config: &DaemonConfig, networked: bool) -> Result<Self, String> {
+        let bind = |address: SocketAddr| async move {
+            tokio::net::TcpListener::bind(address)
+                .await
+                .map_err(|error| format!("cannot listen on {address}: {error}"))
+        };
+        let local = bind(if networked {
+            "127.0.0.1:0".parse().expect("loopback address")
+        } else {
+            config.listen
+        })
+        .await?;
+        let mut listeners = Self {
+            local,
+            network: None,
+            extra: Vec::new(),
+            plain: None,
+        };
+        if !networked {
+            return Ok(listeners);
+        }
+        let network = bind(config.listen).await?;
+        let port = network
+            .local_addr()
+            .map_err(|error| error.to_string())?
+            .port();
+        listeners.network = Some(network);
+        for address in &config.extra_listen {
+            // The same port on each address, so one name works on all of them.
+            listeners
+                .extra
+                .push(bind(SocketAddr::new(address.ip(), port)).await?);
+        }
+        if config.chain.allow_plain_http {
+            // Cleartext carries pairing codes and tokens: loopback only, never
+            // the network interface the HTTPS listener uses.
+            let ip = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+            let explicit = config.chain.plain_http_port;
+            // Unset: listen port + 1, or an ephemeral port when that is
+            // impossible (ephemeral listen port, or the neighbour is taken).
+            let first = explicit.unwrap_or(if config.listen.port() == 0 {
+                0
+            } else {
+                port.wrapping_add(1)
+            });
+            let plain = match bind(SocketAddr::new(ip, first)).await {
+                Ok(plain) => plain,
+                Err(_) if explicit.is_none() && first != 0 => bind(SocketAddr::new(ip, 0)).await?,
+                Err(error) => return Err(format!("{error} (plain HTTP)")),
+            };
+            listeners.plain = Some(plain);
+        }
+        Ok(listeners)
     }
 }
 
@@ -539,8 +626,26 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let data_dir = config.data_dir.clone();
     std::fs::create_dir_all(&data_dir)
         .map_err(|error| format!("cannot create {}: {error}", data_dir.display()))?;
-    let lock = lock_data_dir(&data_dir)?;
+    // The desktop app's library is opened only when nothing is left for the app to do first.
+    // Asked before the lock, so that a refused start leaves no file behind.
+    let app_version = version::server_info().app_version;
+    // A host that is the library's app (Android) owns it.
+    let claimed = config.server_library_claimed || config.own_device_label.is_some();
+    let examine = || profile_lock::examine(&data_dir, &app_version, claimed);
+    examine()?;
+    let lock = profile_lock::acquire(&data_dir, profile_lock::Owner::Server)
+        .map_err(|error| error.to_string())?;
+    let desktop = examine()? == profile_lock::Library::Desktop;
     burrata_store::sqlite_tmp::init(&data_dir);
+    // A server finishes its own factory reset; the app's library was refused above.
+    let reset = (!desktop)
+        .then(|| {
+            burrata_engine::factory_reset::prepare_startup(
+                &data_dir,
+                burrata_engine::backup_manager::pending_restore_exists(&data_dir)?,
+            )
+        })
+        .transpose()?;
 
     // A restore staged by `restore_backup` is applied now, before anything
     // opens the databases, and cleaned up once they are open.
@@ -549,30 +654,57 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     backup_staging
         .cleanup_abandoned()
         .map_err(|error| format!("cannot clean up the backup staging area: {error}"))?;
-    burrata_engine::backup_manager::apply_pending_restore_with_staging(&data_dir, &backup_staging)?;
+    if !desktop {
+        burrata_engine::backup_manager::apply_pending_restore_with_staging(
+            &data_dir,
+            &backup_staging,
+        )?;
+    }
 
     let bus = EventBus::new(None);
     let events: Arc<dyn EventSink> = bus.clone();
+    // Every address is taken before anything starts working on the library.
+    let Listeners {
+        local: listener,
+        network,
+        extra: extra_listeners,
+        plain,
+    } = Listeners::bind(&config, networked).await?;
     let store = Arc::new(
         Store::open(&data_dir.join("burrata.sqlite"), hooks::store_hooks())
             .map_err(|error| error.to_string())?,
     );
+    // The lock outlives every worker that can still write.
+    store.hold(lock.clone());
+    if !desktop {
+        profile_lock::record_server(&store)?;
+    }
     store.spawn_background_maintenance(std::time::Duration::from_secs(60));
     let history = Arc::new(PlaybackHistory::open_with_barrier(
         &data_dir.join("playback-history.sqlite"),
         store.library_write_barrier(),
     )?);
+    // Before the statistics thread, which holds the history alone.
+    history.hold(lock.clone());
     store.set_play_stats_source(history.clone());
     history.spawn_stats_backfill();
-    if let Err(error) = burrata_engine::backup_manager::finalize_pending_restore(&data_dir) {
-        eprintln!("burrata-daemon: restore cleanup needs review: {error}");
+    if !desktop {
+        if let Err(error) = burrata_engine::backup_manager::finalize_pending_restore(&data_dir) {
+            eprintln!("burrata-daemon: restore cleanup needs review: {error}");
+        }
     }
     burrata_engine::failure_log::initialize(&data_dir);
     // The recorder is off in a new process whatever the setting says.
     burrata_providers::playback_diagnostics::set_enabled(
         store.settings()?.playback_diagnostics_enabled,
     );
-    let credentials = select_credential_store(&config, &data_dir);
+    // Where the app keeps its secrets, unless the caller chose another place.
+    let app_keyring = desktop && config.credentials.is_none() && config.secrets_file.is_none();
+    let credentials = if app_keyring {
+        burrata_providers::connections::os_credential_store()
+    } else {
+        select_credential_store(&config, &data_dir)
+    };
     let connections = Arc::new(ConnectionManager::with_keyring(
         store.clone(),
         credentials.clone(),
@@ -586,12 +718,13 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     // hooks for every finished job, whoever queued it.
     // On Android the daemon is the phone's own host: its downloads land on the device, not on
     // a download server, and are recorded that way.
-    let downloads =
-        burrata_service::download_ops::DownloadService::new(if config.own_device_label.is_some() {
+    let downloads = burrata_service::download_ops::DownloadService::new(
+        if desktop || config.own_device_label.is_some() {
             burrata_service::download_ops::DESTINATION_DEVICE
         } else {
             burrata_service::download_ops::DESTINATION_SERVER
-        });
+        },
+    );
     burrata_service::download_ops::spawn_finished_cleanup(&store);
     // Files of folders granted through the Android folder picker are opened through the host.
     if let Some(host) = burrata_service::saf_library::host() {
@@ -794,7 +927,11 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         )
         .with_hooks(backups::hooks()),
     );
-    backup_manager.start_scheduler(events.clone());
+    // Not on the app's library: a backup made here lacks the window's preferences, and
+    // keeping only the newest few would delete the complete ones.
+    if !desktop {
+        backup_manager.start_scheduler(events.clone());
+    }
     let backup_service = Arc::new(burrata_service::backups::BackupService {
         manager: backup_manager,
         host: Arc::new(backups::DaemonRestoreHost {
@@ -806,9 +943,23 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let directory_browser = Arc::new(burrata_providers::directory_browser::DirectoryBrowser::new(
         store.clone(),
     ));
-    let media_secrets: Arc<dyn burrata_service::media_server::ServerSecrets> = Arc::new(
-        burrata_service::media_server::StoreSecrets(credentials.clone()),
-    );
+    let media_secrets: Arc<dyn burrata_service::media_server::ServerSecrets> = if app_keyring {
+        Arc::new(burrata_service::media_server::KeyringSecrets)
+    } else {
+        Arc::new(burrata_service::media_server::StoreSecrets(
+            credentials.clone(),
+        ))
+    };
+    if let Some(burrata_engine::factory_reset::Startup::ApplyCredentials { quarantine }) = reset {
+        let mut warnings =
+            burrata_providers::connections::reset_credentials_in(&store, credentials.as_ref())?;
+        warnings.extend(burrata_service::media_server::reset_profile_credentials(
+            &data_dir,
+            &quarantine,
+            media_secrets.as_ref(),
+        ));
+        burrata_engine::factory_reset::finish(&data_dir, warnings)?;
+    }
     let subsonic = burrata_service::media_server::Service::new(
         store.clone(),
         &data_dir,
@@ -880,15 +1031,20 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             },
         ),
         config.sync_name.clone().unwrap_or_else(|| {
-            std::env::var("HOSTNAME").unwrap_or_else(|_| "Burrata server".into())
+            std::env::var("HOSTNAME").unwrap_or_else(|_| {
+                if desktop {
+                    "Burrata desktop".into()
+                } else {
+                    "Burrata server".into()
+                }
+            })
         }),
-        config.sync_hub.unwrap_or(!config.share_toggle),
+        config.sync_hub.unwrap_or(!config.share_toggle && !desktop),
     );
     let _ = store.register_sync_domain(Arc::new(burrata_engine::playback_history::HistorySync(
         history.clone(),
     )));
     device_sync.set_event_sink(events.clone());
-    let sync_task = device_sync.spawn();
     let server_library: Option<Arc<dyn burrata_service::ServerLibraryHost>> =
         config.server_library.clone().or_else(|| {
             Some(Arc::new(burrata_service::media_server::MediaServers {
@@ -982,7 +1138,8 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     // Remote management enabled on the server (daemon.json `remoteManage` or
     // --remote-manage) also turns the manage permission switch on; without it
     // every manage tool answers PERMISSION_DENIED whatever the token tier.
-    if config.remote_manage {
+    // Not on the desktop library: its switches are the user's, set in the app.
+    if config.remote_manage && !desktop {
         enable_manage_permission(&ctx.store)?;
     }
     let service = DaemonService::new(ctx, bus.clone(), &data_dir);
@@ -995,7 +1152,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         ));
     }
     slice_host.bind(&service);
-    let tokens = discovery::load_or_create_tokens(&data_dir);
+    let tokens = discovery::new_tokens();
     let devices = Arc::new(tokens::TokenStore::open(&data_dir)?);
     device_sync.set_token_minter(Arc::new(sync_peers::OwnerMinter(devices.clone())));
     let ui_dir = config
@@ -1055,14 +1212,13 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         let _ = service.share_manager.set(manager.clone());
         manager
     });
-    // The one local credential, new at every start: the automation routes give it their usual
-    // rights, the window's routes the owner's.
-    let credential = burrata_service::local_credential::LocalCredential::generate()?;
-    let tokens = http::Tokens {
-        full: credential.expose().to_owned(),
-        ..tokens
-    };
+    // The window's own value, apart from the tools': neither opens the other's routes.
+    let window_credential = config
+        .window_access
+        .then(burrata_service::local_credential::LocalCredential::generate)
+        .transpose()?;
     let loopback_tokens = Arc::new(tokens.clone());
+    let quit = Arc::new(tokio::sync::Notify::new());
     let app = http::router(
         service.clone(),
         bus.clone(),
@@ -1077,28 +1233,22 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         false,
     ))
     .layer(axum::middleware::from_fn(version::negotiate))
+    .merge(if config.quit_on_request {
+        quit::router(tokens.full.clone(), quit.clone())
+    } else {
+        axum::Router::new()
+    })
     // The loopback audio relay the playback engine reads Subsonic and Jellyfin streams through
     // (lease tokens in the path; no other client is told the address).
     .merge(subsonic.router())
     .merge(jellyfin.router());
 
-    // Loopback listener: plain HTTP for the discovery files and the local CLI.
-    // With a network listen it binds its own ephemeral port; the configured
-    // address then serves HTTPS only.
-    let local_bind = if networked {
-        "127.0.0.1:0".parse().expect("loopback address")
-    } else {
-        config.listen
-    };
-    let listener = tokio::net::TcpListener::bind(local_bind)
-        .await
-        .map_err(|error| format!("cannot listen on {local_bind}: {error}"))?;
     let addr = listener.local_addr().map_err(|error| error.to_string())?;
     subsonic.set_base_url(format!("http://{addr}"));
     jellyfin.set_base_url(format!("http://{addr}"));
     let app = web::guard_host(app, addr, None);
     let (shutdown, mut stop) = watch::channel(false);
-    let app = if config.window_access {
+    let app = if let Some(credential) = window_credential.clone() {
         app.merge(window_access::router(
             service.clone(),
             bus.clone(),
@@ -1115,7 +1265,6 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let mut advertised_sans = Vec::new();
     let mut tls_fingerprint = None;
     let mut network_server = None;
-    let mut extra_listeners: Vec<tokio::net::TcpListener> = Vec::new();
     let mut extra_servers_pending = Vec::new();
     let mut guest_server_pending = None;
     let mut guest_http_addr = None;
@@ -1139,20 +1288,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         }
         let identity = Arc::new(tls::load_or_create(&data_dir, sans.clone())?);
         advertised_sans = sans;
-        let network = tokio::net::TcpListener::bind(config.listen)
-            .await
-            .map_err(|error| format!("cannot listen on {}: {error}", config.listen))?;
+        let network = network.ok_or("the network listener is missing")?;
         let bound = network.local_addr().map_err(|error| error.to_string())?;
         network_addr = Some(bound);
-        for address in &config.extra_listen {
-            // The same port on each address, so one name works on all of them.
-            let address = SocketAddr::new(address.ip(), bound.port());
-            extra_listeners.push(
-                tokio::net::TcpListener::bind(address)
-                    .await
-                    .map_err(|error| format!("cannot listen on {address}: {error}"))?,
-            );
-        }
         tls_fingerprint = Some(identity.fingerprint.clone());
         web.set_fingerprint(identity.fingerprint.clone());
         web.set_identity(identity.clone());
@@ -1168,28 +1306,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             bound,
             Some((web.clone(), advertised_sans.clone())),
         );
-        if config.chain.allow_plain_http {
-            // Cleartext carries pairing codes and tokens: loopback only, never
-            // the network interface the HTTPS listener uses.
-            let ip = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
-            let explicit = config.chain.plain_http_port;
-            // Unset: listen port + 1, or an ephemeral port when that is
-            // impossible (ephemeral listen port, or the neighbour is taken).
-            let first = explicit.unwrap_or(if config.listen.port() == 0 {
-                0
-            } else {
-                bound.port().wrapping_add(1)
-            });
-            let bind = SocketAddr::new(ip, first);
-            let plain = match tokio::net::TcpListener::bind(bind).await {
-                Ok(plain) => plain,
-                Err(_) if explicit.is_none() && first != 0 => {
-                    tokio::net::TcpListener::bind(SocketAddr::new(ip, 0))
-                        .await
-                        .map_err(|error| format!("cannot listen on {ip}:0 (plain HTTP): {error}"))?
-                }
-                Err(error) => return Err(format!("cannot listen on {bind} (plain HTTP): {error}")),
-            };
+        if let Some(plain) = plain {
             plain_http_addr = Some(plain.local_addr().map_err(|error| error.to_string())?);
             let plain_app = remote_http::router_with_shutdown(
                 bus.clone(),
@@ -1251,7 +1368,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             Arc::new(move |status| publisher.set_setup(status)),
         ));
         let acceptor = identity.acceptor();
-        for listener in extra_listeners.drain(..) {
+        for listener in extra_listeners {
             extra_servers_pending.push(tls::serve(
                 listener,
                 remote_app.clone(),
@@ -1361,7 +1478,14 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         let _ = service.visibility.set(running);
         let _ = service.restart_signal.set(restart.clone());
     }
-    discovery::write(&data_dir, addr, &tokens)?;
+    let identity = if desktop { "app" } else { "server" };
+    discovery::write(
+        &data_dir,
+        addr,
+        &tokens,
+        identity,
+        window_credential.as_ref(),
+    )?;
 
     // Restore only after every fallible startup step, under the host lease.
     let mut settings = service.ctx.store.settings()?;
@@ -1383,7 +1507,11 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
                 .map_err(|e| e.to_string())?;
         }
     }
-    if config.default_music_directory.is_none() && settings.music_directory.trim().is_empty() {
+    // Never on the desktop library, whose folders are the user's choice.
+    if !desktop
+        && config.default_music_directory.is_none()
+        && settings.music_directory.trim().is_empty()
+    {
         // A headless host has no folder picker: give it a working default under its data
         // directory instead of refusing every download, and say so.
         let default_dir = data_dir.join("music");
@@ -1402,6 +1530,8 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             resolved.display()
         );
     }
+    // The last step that can fail is behind: a start that failed has left no loop running.
+    let sync_task = device_sync.spawn();
     // Before anything reads or changes the music files: the workers below, the folder index and
     // the first request. A problem here (a read-only folder, a file changed by hand) is reported
     // and leaves its journal for the next start; it does not keep the server down.
@@ -1515,6 +1645,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         resume_task,
         share_manager,
         _announce: announce,
+        quit,
         _lock: lock,
     })
 }

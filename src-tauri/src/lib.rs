@@ -29,6 +29,7 @@ mod artwork_display;
 mod artwork_protocol_trace;
 mod artwork_resource_probe;
 pub mod automation;
+mod background_window;
 pub use burrata_engine::autotag;
 mod background_work_policy;
 pub use burrata_engine::backup;
@@ -38,6 +39,7 @@ pub use burrata_engine::backup_frontend_preferences;
 pub use burrata_engine::backup_manager;
 pub use burrata_engine::backup_staging;
 pub use burrata_engine::backup_state;
+use burrata_engine::profile_lock;
 pub use burrata_providers::bandcamp;
 pub use burrata_providers::bandcamp_artist_catalog;
 pub use burrata_providers::bandcamp_artist_http;
@@ -3882,7 +3884,7 @@ pub(crate) struct AppState {
     discovery: Arc<discovery::DiscoveryService>,
     autotag: Arc<autotag::AutoTagger>,
     store: Arc<Store>,
-    _profile_lock: backup_manager::ProfileLock,
+    _profile_lock: Arc<profile_lock::ProfileLock>,
     profile_dir: PathBuf,
     factory_reset_freeze: Arc<std::sync::Mutex<Option<storage::RestorePermit>>>,
     backup_manager: Arc<backup_manager::BackupManager>,
@@ -10074,15 +10076,77 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
         return builder;
     }
     builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.unminimize();
-            let _ = window.show();
-            let _ = window.set_focus();
+        let gone = app.get_webview_window("main").is_none();
+        let link = launch_spotify_link(argv.into_iter().skip(1));
+        // A page that is only being made takes the link when it asks, like a first start.
+        if let (true, Some(link)) = (gone, &link) {
+            if let Ok(mut pending) = LAUNCH_SPOTIFY_LINK.lock() {
+                *pending = Some(link.clone());
+            }
         }
-        if let Some(link) = launch_spotify_link(argv.into_iter().skip(1)) {
+        // Before the app state exists there is no window to remake.
+        if app.try_state::<AppState>().is_some() {
+            background_window::reopen(app);
+        }
+        if let (false, Some(link)) = (gone, link) {
             let _ = app.emit_to("main", "open-spotify-link", link);
         }
     }))
+}
+
+/// The library belongs to another program: say so and leave without touching it.
+fn quit_without_profile(app: &tauri::AppHandle, error: &profile_lock::LockError) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+    eprintln!("Burrata: {error}");
+    let message = match error {
+        profile_lock::LockError::Busy { holder: Some(profile_lock::Owner::Server), .. } =>
+            "Burrata's background player has your library open. Stop it (burrata-cli stop), then open Burrata again.".to_owned(),
+        profile_lock::LockError::Busy { .. } =>
+            "Your library is already open in another Burrata. Close it, then open Burrata again.".to_owned(),
+        profile_lock::LockError::Io(message) => message.clone(),
+    };
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+    let handle = app.clone();
+    app.dialog()
+        .message(message)
+        .title("Burrata")
+        .kind(MessageDialogKind::Error)
+        .show(move |_| handle.exit(1));
+}
+
+/// What every main window needs, also one made again after it was closed.
+fn attach_main_window(window: &tauri::WebviewWindow) {
+    let registry = window
+        .state::<Arc<import_drop::ImportDropRegistry>>()
+        .inner()
+        .clone();
+    let event_window = window.clone();
+    window.on_window_event(move |event| match event {
+        tauri::WindowEvent::CloseRequested { api, .. } => {
+            background_window::close_requested(&event_window, api)
+        }
+        tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop {
+            paths, position, ..
+        }) => {
+            let token = registry.register(paths);
+            let payload = import_drop::ImportFileDropEvent {
+                token: token.clone(),
+                kind: import_drop::event_kind_hint(paths),
+                coordinate_space: import_drop::native_drop_coordinate_space(),
+                position: import_drop::DropPoint {
+                    // The event declares whether native units are logical or physical.
+                    x: position.x,
+                    y: position.y,
+                },
+            };
+            if event_window.emit("import-file-drop", payload).is_err() {
+                registry.discard(&token);
+            }
+        }
+        _ => {}
+    });
 }
 
 /// Mark entry into the desktop executable before CLI mode selection.
@@ -10127,33 +10191,10 @@ pub fn run() {
             };
             startup_mark("setup.begin");
             let import_drops = Arc::new(import_drop::ImportDropRegistry::default());
+            app.manage(import_drops.clone());
             if let Some(main_window) = app.get_webview_window("main") {
                 startup_phases::mark(startup_phases::Phase::WindowCreated);
-                let registry = import_drops.clone();
-                let event_window = main_window.clone();
-                main_window.on_window_event(move |event| {
-                    if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop {
-                        paths,
-                        position,
-                        ..
-                    }) = event
-                    {
-                        let token = registry.register(paths);
-                        let payload = import_drop::ImportFileDropEvent {
-                            token: token.clone(),
-                            kind: import_drop::event_kind_hint(paths),
-                            coordinate_space: import_drop::native_drop_coordinate_space(),
-                            position: import_drop::DropPoint {
-                                // The event declares whether native units are logical or physical.
-                                x: position.x,
-                                y: position.y,
-                            },
-                        };
-                        if event_window.emit("import-file-drop", payload).is_err() {
-                            registry.discard(&token);
-                        }
-                    }
-                });
+                attach_main_window(&main_window);
             }
             app.manage(shutdown_signal::install(app.handle().clone())?);
             let resources=release_resource_root(app.handle()).map_err(std::io::Error::other)?;
@@ -10164,13 +10205,18 @@ pub fn run() {
             let dir = override_data_dir.map(PathBuf::from).unwrap_or(app.path().app_data_dir()?);
             std::fs::create_dir_all(&dir)?;
             let dir = std::fs::canonicalize(&dir)?;
+            // One owner, before anything touches the profile. Tauri restart starts
+            // its replacement process before this process exits; it waits here, so
+            // a restored database pair is never swapped under open writers.
+            let profile_lock = match profile_lock::acquire(&dir, profile_lock::Owner::App) {
+                Ok(lock) => lock,
+                Err(error) => {
+                    quit_without_profile(app.handle(), &error);
+                    return Ok(());
+                }
+            };
             burrata_store::sqlite_tmp::init(&dir);
             failure_log::initialize(&dir);
-            // Tauri restart starts its replacement process before this process
-            // exits. Keep the profile locked until process teardown so a
-            // restored database pair is never swapped under open writers.
-            let profile_lock = backup_manager::acquire_profile_lock(&dir)
-                .map_err(std::io::Error::other)?;
             let reset_at_startup = factory_reset::prepare_startup(
                 &dir, backup_manager::pending_restore_exists(&dir).map_err(std::io::Error::other)?,
             ).map_err(std::io::Error::other)?;
@@ -10259,7 +10305,12 @@ pub fn run() {
             ).map_err(std::io::Error::other)?);
             store.set_play_stats_source(history.clone());
             history.spawn_stats_backfill();
+            // Both databases are open and current: a daemon of this version may open them.
+            let recorded = profile_lock::record_app(&store, env!("CARGO_PKG_VERSION"));
             let mut diagnostics=Vec::new();
+            if let Err(error) = recorded {
+                diagnostics.push(error);
+            }
             if let Err(error) = backup_manager::finalize_pending_restore(&dir) {
                 diagnostics.push(format!("Restore cleanup needs review: {error}"));
             }
@@ -10391,6 +10442,7 @@ pub fn run() {
                 );
                 device_sync.set_event_sink(app_context::shared_events(app.handle().clone()));
                 { let sync = device_sync.clone(); tauri::async_runtime::block_on(async move { let _ = sync.spawn(); }); }
+                app.manage(device_sync.clone());
                 automation.set_device_sync(device_sync);
             }
             let webview_audio_transport = webview_audio_transport::WebviewAudioTransport::new();
@@ -10802,6 +10854,7 @@ pub fn run() {
             export_backup_settings,
             preview_backup_restore,
             submit_backup_checkpoint,
+            background_window::closed_window_report,
             inspect_backup_settings,
             apply_backup_settings,
             list_track_files,list_track_info_files,monochrome_check::get_monochrome_verification,monochrome_check::open_monochrome_verification,monochrome_check::submit_monochrome_verification,locate_missing_track_file,remove_missing_track_file_record,set_preferred_track_file,set_remote_playlist_write_sync_enabled,remote_playlist_connection_status,connect_remote_playlist_provider,disconnect_remote_playlist_provider,list_remote_playlists,browse_remote_playlist,browse_youtube_channel_videos,browse_remote_artist,browse_remote_artist_tracks,browse_remote_album_tracks,browse_spotify_track,prepare_spotify_recording_crosswalk,search_remote_playlists,cancel_remote_read,repair_spotify_durations_public,cancel_public_spotify_duration_repair,public_spotify_duration_repair_running,list_remote_playlist_bindings,import_remote_playlists,get_remote_playlist_import_job,cancel_remote_playlist_import,refresh_remote_playlist_binding,get_remote_playlist_sync_preview,search_remote_playlist_writeback_candidates,apply_remote_playlist_sync_preview,get_managed_provider_session_status,start_managed_provider_login,start_managed_provider_background,stop_managed_provider_session,confirm_managed_provider_account,create_verification_playlist,create_youtube_handoff_pairing_code,
@@ -10973,6 +11026,12 @@ pub fn run() {
                 let trace_start = trace.then(|| {
                     (invoke.message.command().to_owned(), std::time::Instant::now())
                 });
+                // A start that could not take the profile has no state; commands that
+                // look it up would panic.
+                if invoke.message.webview_ref().try_state::<AppState>().is_none() {
+                    invoke.resolver.reject("Burrata has not opened your library");
+                    return true;
+                }
                 let handled = handler(invoke);
                 if handled {
                     startup_phases::mark_ipc_served();
@@ -10989,8 +11048,21 @@ pub fn run() {
         .build(context)
         .expect("Cannot start Burrata")
         .run(|app, event| {
+            // Dropping the closed window must not end the app; a real quit has a code.
+            if let tauri::RunEvent::ExitRequested { code: None, api, .. } = &event {
+                if background_window::closed() {
+                    api.prevent_exit();
+                }
+            }
+            // macOS: a click on the Dock icon of a running app.
+            #[cfg(target_os = "macos")]
+            if matches!(event, tauri::RunEvent::Reopen { .. }) && background_window::closed() {
+                background_window::reopen(app);
+            }
             if matches!(event, tauri::RunEvent::Exit) {
-                let state = app.state::<AppState>();
+                // Absent when another program had the library.
+                let Some(state) = app.try_state::<AppState>() else { return };
+                state.automation.remove_discovery_files();
                 if let Some(share) = network_share::global() { share.shutdown_for_exit(); }
                 // Stop download workers so unfinished jobs are left resumable, not half-written.
                 let workers = state.automation.service_ctx();

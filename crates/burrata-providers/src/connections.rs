@@ -80,6 +80,14 @@ pub fn reset_profile_credentials(
     )
 }
 
+/// [`reset_profile_credentials`] for a host whose secrets are in its own store.
+pub fn reset_credentials_in(
+    store: &Store,
+    credentials: &dyn CredentialStore,
+) -> Result<Vec<String>, String> {
+    reset_credentials(store, Some(credentials))
+}
+
 fn reset_credentials(
     store: &Store,
     keyring: Option<&dyn CredentialStore>,
@@ -191,6 +199,51 @@ pub trait CredentialStore: Send + Sync {
 /// desktop's device token for a remote Burrata server.
 pub fn os_credential_store() -> Arc<dyn CredentialStore> {
     Arc::new(OsCredentialStore)
+}
+
+/// One OS keyring entry under another service name (the media-server passwords).
+#[cfg(not(target_os = "android"))]
+fn os_entry(service: &str, key: &str) -> Result<Entry, String> {
+    forbid_real_keyring_in_tests();
+    Entry::new(service, key).map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn os_secret_get(service: &str, key: &str) -> Result<Option<String>, String> {
+    match os_entry(service, key)?.get_password() {
+        Ok(secret) => Ok(Some(secret)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn os_secret_set(service: &str, key: &str, secret: &str) -> Result<(), String> {
+    os_entry(service, key)?
+        .set_password(secret)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn os_secret_delete(service: &str, key: &str) -> Result<(), String> {
+    match os_entry(service, key)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+// Android has no OS keyring; no profile there is a desktop app's.
+#[cfg(target_os = "android")]
+pub fn os_secret_get(_: &str, _: &str) -> Result<Option<String>, String> {
+    Ok(None)
+}
+#[cfg(target_os = "android")]
+pub fn os_secret_set(_: &str, _: &str, _: &str) -> Result<(), String> {
+    Err("No OS credential store on Android".into())
+}
+#[cfg(target_os = "android")]
+pub fn os_secret_delete(_: &str, _: &str) -> Result<(), String> {
+    Ok(())
 }
 
 #[cfg(not(target_os = "android"))]

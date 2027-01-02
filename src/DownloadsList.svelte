@@ -195,6 +195,7 @@
     const entry = (id: string, label: string, icon: MenuIconName, run: () => void, extra: { destructive?: boolean; detail?: string } = {}) =>
       ({ id, label, icon, run, destructive: false, primary: false, disabled: false, ...extra });
     const groups: ActionGroup[] = [{ id: "library", title: "Downloads", entries: [
+      entry("refresh", "Refresh", "refresh", () => void load()),
       entry("select", selecting ? "Done selecting" : "Select", "select", toggleSelecting),
       ...(onDownloadedTracks ? [entry("downloaded-tracks", "Downloaded tracks", "download", onDownloadedTracks, { detail: playlistTracks === undefined ? undefined : countLabel(playlistTracks, "track") })] : []),
       ...(onSavedSearches ? [entry("saved-searches", "Saved Soulseek searches…", "search", onSavedSearches)] : []),
@@ -241,6 +242,7 @@
     {#if rows.length || loadedOnce && !failure}<ListCount shown={rows.length} total={total > items.length ? total : undefined} noun="download" spec={filterSpec} filter={filterState} class="download-list-count"
       suffix={playlistTracks !== undefined && playlistTracks !== total ? ` · ${countLabel(playlistTracks, "track")} in the Downloads playlist` : ""} />{:else if loading}<p class="download-list-count" role="status">Loading downloads…</p>{/if}
     <button type="button" onclick={toggleSelecting}>{selecting ? "Done selecting" : "Select"}</button>
+    <button type="button" onclick={() => void load()} disabled={loading}>Refresh</button>
     {#if onSavedSearches}<button type="button" onclick={onSavedSearches}>Saved Soulseek searches…</button>{/if}
     <button type="button" class="clean-unavailable" onclick={() => void cleanUnavailable()}>Remove deleted or unavailable</button>
   </div>{/if}

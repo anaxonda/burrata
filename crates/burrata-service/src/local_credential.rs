@@ -1,8 +1,7 @@
-//! The one credential of programs on this computer: the owner's window, the CLI, MCP and daemon
-//! admin. A new value at every start of the player, valid for that process alone. The value alone
-//! decides nothing: the route does. The automation routes give it the automation surface's rights
-//! (no file paths, assistant switches); only the window's routes give it the owner's.
-//! Threat model: `docs/specs/player-split-functions.md`.
+//! Credentials of programs on this computer, new at every start of the player and valid for that
+//! process alone. There are two, in the one discovery file ([`crate::discovery`]): tools (CLI,
+//! MCP, daemon admin) read `token`, the owner's window reads `windowToken`. Neither is accepted on
+//! the other's routes. Threat model: `docs/specs/player-split-functions.md`.
 use axum::http::{header, HeaderMap};
 use ring::{
     hmac,

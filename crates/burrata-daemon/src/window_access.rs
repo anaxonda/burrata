@@ -2,8 +2,8 @@
 //! itself today: every tool, file paths, full playback rows. Threat model:
 //! `docs/specs/player-split-functions.md`.
 //!
-//! * The credential is the player's one local credential ([`LocalCredential`]). The same value on
-//!   the automation routes keeps the automation surface's rights: the route decides.
+//! * The window has its own value ([`LocalCredential`]), which only these routes accept; they
+//!   accept no other, so an assistant holding the tools' value cannot open them.
 //! * These routes are mounted on the loopback listener only, and only when the player is started
 //!   for a window.
 //! * The scope is decided here, once: every call runs as [`CallerScope::LocalApp`].

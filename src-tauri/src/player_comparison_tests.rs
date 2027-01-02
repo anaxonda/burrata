@@ -12,8 +12,8 @@ use crate::{
 use burrata_core::{event_sink::EventSink, models::Track};
 use burrata_daemon::{start, DaemonConfig, RunningDaemon};
 use burrata_service::{
+    discovery::read_window,
     events::{BusMessage, EventBus, NameFilter},
-    local_credential::LocalCredential,
 };
 use futures_util::StreamExt;
 use serde_json::{json, Value};
@@ -187,8 +187,8 @@ async fn the_window_gets_the_answers_the_app_gets() {
     );
 
     // The window's native side reads these two from the player's file.
-    let url = format!("http://{}", player.addr);
-    let token = player.tokens.full.clone();
+    let (url, credential) = read_window(&player_root.join("data")).unwrap();
+    let token = credential.expose().to_owned();
     let http = reqwest::Client::new();
     // The window's first step: the player proves it holds the value before it is sent.
     let nonce = "0123456789abcdef0123456789abcdef";
@@ -201,7 +201,6 @@ async fn the_window_gets_the_answers_the_app_gets() {
         .json()
         .await
         .unwrap();
-    let credential = LocalCredential::from_value(token.clone()).unwrap();
     assert_eq!(answer["proof"], credential.proof(nonce));
 
     let mut app_events = events.subscribe(None, NameFilter::parse(None));
