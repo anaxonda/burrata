@@ -26,6 +26,15 @@ def registered_command_names(handler):
     return names
 
 class Contracts(unittest.TestCase):
+    def test_published_tool_list_follows_the_command_registry(self):
+        """The Rust golden tests compare byte for byte, but take half an hour to get there in CI."""
+        golden = json.loads((ROOT / "src-tauri/tests/fixtures/automation_tools.golden.json").read_text(encoding="utf-8"))
+        commands = json.loads((ROOT / "crates/burrata-service/data/commands.json").read_text(encoding="utf-8"))
+        self.assertEqual([tool["name"] for tool in golden], [command["name"] for command in commands])
+        stale = [tool["name"] for tool, command in zip(golden, commands)
+                 if any(tool[key] != command[key] for key in tool.keys() & command.keys())]
+        self.assertEqual(stale, [], "update the golden: BURRATA_UPDATE_GOLDEN=1 cargo test -p burrata-service golden")
+
     def test_ipc_permissions_cover_registered_commands(self):
         core=(ROOT/'src-tauri/src/lib.rs').read_text(encoding='utf-8')
         declared=set().union(*(command_declarations(source.read_text(encoding='utf-8')) for source in (ROOT/'src-tauri/src').rglob('*.rs')))
