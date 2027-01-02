@@ -3927,6 +3927,12 @@ fn preserve_current_machine_state(
         staged.set_json_preference(binding, &url)?;
     }
     let skipped = (hooks.preserve_connection)(current, staged)?;
+    // The database stays this profile's whoever made the backup, also if a crash comes
+    // before its host writes that down again.
+    let identity = burrata_store::inspect::IDENTITY_KEY;
+    if let Some(owner) = current.get_json_preference(identity)? {
+        staged.set_json_preference(identity, &owner)?;
+    }
 
     if let Some(raw) = current.get_json_preference("connections_session_only")? {
         let accepted = [

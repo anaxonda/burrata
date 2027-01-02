@@ -455,6 +455,7 @@ async fn no_automatic_backups_run_on_the_apps_library() {
         let mut config = burrata_daemon::DaemonConfig::new(data);
         config.listen = "127.0.0.1:0".parse().unwrap();
         config.start_playback = false;
+        config.server_library_claimed = !app;
         // Never this computer's keyring.
         config.secrets_file = Some(dir.path().join(format!("{name}.enc")));
         let running = burrata_daemon::start(config).await.unwrap();

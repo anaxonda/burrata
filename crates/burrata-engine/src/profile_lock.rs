@@ -292,11 +292,6 @@ fn record(store: &Store, identity: serde_json::Value) -> Result<(), String> {
     store.set_json_preference(IDENTITY_KEY, &identity)
 }
 
-/// Whether the app's lock file is there. Ask before taking the lock, which creates it.
-pub fn app_has_run(dir: &Path) -> bool {
-    dir.join(APP_LOCK_FILE).try_exists().unwrap_or(true)
-}
-
 /// Where the desktop app keeps its library unless told otherwise.
 pub fn default_desktop_dir() -> Option<PathBuf> {
     if cfg!(target_os = "android") {
@@ -318,27 +313,34 @@ pub fn default_desktop_dir() -> Option<PathBuf> {
 /// Whose library `dir` is, and whether a server of version `own` may open it. A server must
 /// never upgrade the desktop library's database under an older app. This only reads, so a
 /// refused start changes nothing. `claimed`: the caller says it is a server's library.
-pub fn examine(dir: &Path, own: &str, claimed: bool, app_ran: bool) -> Result<Library, String> {
+pub fn examine(dir: &Path, own: &str, claimed: bool) -> Result<Library, String> {
+    if !dir.try_exists().map_err(|error| error.to_string())? {
+        return Ok(Library::Server);
+    }
+    // A relative path would name another file in the read-only address.
+    let dir = &fs::canonicalize(dir).map_err(|error| error.to_string())?;
     let default = default_desktop_dir().and_then(|dir| fs::canonicalize(dir).ok());
-    let default = default.is_some() && fs::canonicalize(dir).ok() == default;
+    let default = default.as_ref() == Some(dir);
     let database = dir.join(LIBRARY_FILE);
     let facts = inspect::inspect(&database)?;
-    let owner = facts
+    let mut identity = facts.as_ref().and_then(|facts| facts.identity.clone());
+    // A restore or factory reset cut short may have moved the database that says whose
+    // this is.
+    let moved = interrupted_databases(dir)?;
+    for database in &moved {
+        if identity.is_none() {
+            identity = inspect::inspect(database)?.and_then(|facts| facts.identity);
+        }
+    }
+    let owner = identity
         .as_ref()
-        .and_then(|facts| facts.identity.as_ref())
         .and_then(|identity| identity.get("owner"))
         .and_then(serde_json::Value::as_str);
     let server = !default
-        && match (&facts, owner) {
-            (None, _) | (_, Some("server")) => true,
-            (_, Some(_)) => false,
-            (Some(facts), None) => {
-                claimed
-                    || (!app_ran
-                        // Nothing to lose, or a server of before the identity was written:
-                        // every server start leaves this file, the app never does.
-                        && (!facts.has_content || dir.join("tls/status.json").is_file()))
-            }
+        && match owner {
+            Some(owner) => owner == "server",
+            // A database that says nothing is anybody's: someone has to claim it.
+            None => claimed || (facts.is_none() && moved.is_empty()),
         };
     if server {
         return Ok(Library::Server);
@@ -353,9 +355,8 @@ pub fn examine(dir: &Path, own: &str, claimed: bool, app_ran: bool) -> Result<Li
             "this is the Burrata app's library, or it cannot be told whose it is (start a server's own library once with --server-library)",
         );
     }
-    let app = facts
+    let app = identity
         .as_ref()
-        .and_then(|facts| facts.identity.as_ref())
         .and_then(|identity| identity.get("version"))
         .and_then(serde_json::Value::as_str)
         .and_then(release);
@@ -365,6 +366,10 @@ pub fn examine(dir: &Path, own: &str, claimed: bool, app_ran: bool) -> Result<Li
     if !current || !matches!((app, release(own)), (Some(app), Some(own)) if app >= own) {
         return refused("this is the Burrata app's library");
     }
+    // Asked again under the lock: only the app finishes what it has begun.
+    if crate::factory_reset::pending(dir)? {
+        return refused("a factory reset is waiting in the Burrata app's library");
+    }
     // A staged or half-applied restore swaps in other databases: only the app does that here.
     if crate::backup_manager::pending_restore_exists(dir)? {
         return refused("a backup restore is waiting in the Burrata app's library");
@@ -373,6 +378,37 @@ pub fn examine(dir: &Path, own: &str, claimed: bool, app_ran: bool) -> Result<Li
         return refused("the Burrata app has not finished moving its play queue");
     }
     Ok(Library::Desktop)
+}
+
+/// Databases set aside by a restore or a factory reset that has not finished.
+fn interrupted_databases(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let restoring = crate::backup_manager::pending_restore_exists(dir)?;
+    let resetting = crate::factory_reset::pending(dir)?;
+    let entries = |folder: &Path| {
+        fs::read_dir(folder)
+            .map_err(|error| error.to_string())?
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<std::io::Result<Vec<_>>>()
+            .map_err(|error| error.to_string())
+    };
+    let mut folders = Vec::new();
+    for path in entries(dir)? {
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        if resetting && name.starts_with(".burrata-factory-reset-") {
+            folders.push(path);
+        } else if restoring && name == ".backup-restore-recovery" {
+            folders.extend(entries(&path)?);
+        }
+    }
+    Ok(folders
+        .into_iter()
+        .map(|folder| folder.join(LIBRARY_FILE))
+        .filter(|database| database.is_file())
+        .collect())
 }
 
 fn release(version: &str) -> Option<(u64, u64, u64)> {
@@ -503,7 +539,7 @@ mod tests {
     }
 
     fn examined(dir: &Path) -> Result<Library, String> {
-        examine(dir, "0.1.69", false, app_has_run(dir))
+        examine(dir, "0.1.69", false)
     }
 
     /// One song: something a wrong guess could harm.
@@ -525,23 +561,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(examined(dir.path()), Ok(Library::Server), "nothing there");
         let store = open(dir.path());
-        assert_eq!(examined(dir.path()), Ok(Library::Server), "nothing to lose");
-        add_download(&store);
-        // Copied without its hidden files.
-        assert!(examined(dir.path()).is_err());
-        assert_eq!(
-            examine(dir.path(), "0.1.69", true, false),
-            Ok(Library::Server)
-        );
-        // A server of before the identity was written.
+        // Not even the file every server start writes makes it one.
         fs::create_dir_all(dir.path().join("tls")).unwrap();
         fs::write(dir.path().join("tls/status.json"), b"{}").unwrap();
-        assert_eq!(examined(dir.path()), Ok(Library::Server));
-        // An app has run there since.
-        fs::write(dir.path().join(APP_LOCK_FILE), b"").unwrap();
         assert!(examined(dir.path()).is_err());
+        assert_eq!(examine(dir.path(), "0.1.69", true), Ok(Library::Server));
         record_server(&store).unwrap();
         assert_eq!(examined(dir.path()), Ok(Library::Server));
+        // A restore cut short has moved the database away: the copy still tells.
+        record_app(&store, "0.1.68").unwrap();
+        drop(store);
+        let recovery = dir.path().join(".backup-restore-recovery/one");
+        fs::create_dir_all(&recovery).unwrap();
+        fs::rename(dir.path().join(LIBRARY_FILE), recovery.join(LIBRARY_FILE)).unwrap();
+        assert_eq!(
+            examined(dir.path()),
+            Ok(Library::Server),
+            "no restore waits"
+        );
+        fs::write(dir.path().join(".burrata-pending-restore.json"), b"{}").unwrap();
+        assert!(examined(dir.path()).is_err());
     }
 
     #[test]
@@ -557,10 +596,7 @@ mod tests {
             assert_eq!(examined(dir.path()), Ok(Library::Desktop), "{newer}");
         }
         // The identity is the app's whatever the caller claims.
-        assert_eq!(
-            examine(dir.path(), "0.1.69", true, false),
-            Ok(Library::Desktop)
-        );
+        assert_eq!(examine(dir.path(), "0.1.69", true), Ok(Library::Desktop));
         let journal = dir.path().join(".burrata-pending-restore.json");
         fs::write(&journal, b"{}").unwrap();
         assert!(

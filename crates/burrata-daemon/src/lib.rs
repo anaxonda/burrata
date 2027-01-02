@@ -493,22 +493,6 @@ impl RunningDaemon {
     }
 }
 
-struct Retire(Option<Arc<ProfileLock>>);
-
-impl Retire {
-    fn disarm(mut self) {
-        self.0 = None;
-    }
-}
-
-impl Drop for Retire {
-    fn drop(&mut self) {
-        if let Some(lock) = &self.0 {
-            lock.retire();
-        }
-    }
-}
-
 /// The lock for a server part: inside the app, the app's own.
 pub(crate) fn lock_for_host(data_dir: &Path) -> Result<Arc<ProfileLock>, String> {
     profile_lock::join(data_dir).map_err(|error| error.to_string())
@@ -635,16 +619,10 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let app_version = version::server_info().app_version;
     // A host that is the library's app (Android) owns it.
     let claimed = config.server_library_claimed || config.own_device_label.is_some();
-    let app_ran = profile_lock::app_has_run(&data_dir);
-    let examine = || profile_lock::examine(&data_dir, &app_version, claimed, app_ran);
+    let examine = || profile_lock::examine(&data_dir, &app_version, claimed);
     examine()?;
-    if burrata_engine::factory_reset::pending(&data_dir)? {
-        return Err("a factory reset is waiting: open the Burrata app to finish it".into());
-    }
     let lock = profile_lock::acquire(&data_dir, profile_lock::Owner::Server)
         .map_err(|error| error.to_string())?;
-    // A failed start may leave workers behind: a later start in this process takes over.
-    let failed_start = Retire(Some(lock.clone()));
     let desktop = examine()? == profile_lock::Library::Desktop;
     burrata_store::sqlite_tmp::init(&data_dir);
 
@@ -685,6 +663,8 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         &data_dir.join("playback-history.sqlite"),
         store.library_write_barrier(),
     )?);
+    // Before the statistics thread, which holds the history alone.
+    history.hold(lock.clone());
     store.set_play_stats_source(history.clone());
     history.spawn_stats_backfill();
     if !desktop {
@@ -1032,7 +1012,6 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         history.clone(),
     )));
     device_sync.set_event_sink(events.clone());
-    let sync_task = device_sync.spawn();
     let server_library: Option<Arc<dyn burrata_service::ServerLibraryHost>> =
         config.server_library.clone().or_else(|| {
             Some(Arc::new(burrata_service::media_server::MediaServers {
@@ -1495,6 +1474,8 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             resolved.display()
         );
     }
+    // The last step that can fail is behind: a start that failed has left no loop running.
+    let sync_task = device_sync.spawn();
     // Before anything reads or changes the music files: the workers below, the folder index and
     // the first request. A problem here (a read-only folder, a file changed by hand) is reported
     // and leaves its journal for the next start; it does not keep the server down.
@@ -1583,7 +1564,6 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         })
     };
     let announce = network_addr.and_then(|addr| web.announce_pairing(addr.port()));
-    failed_start.disarm();
     Ok(RunningDaemon {
         youtube_support,
         addr,
