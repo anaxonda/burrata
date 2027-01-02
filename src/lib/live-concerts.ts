@@ -1,10 +1,12 @@
 import { transport } from "./api";
+import type { Track } from "./types";
 import type { ConcertYoutubeState } from "./concert-youtube";
 
 export type LiveArtist = { id: string; name: string; slug: string; musicbrainzId: string | null; url: string };
 export type LiveVenue = { id: string | null; name: string; location: string | null; showCount: number | null };
 export type LiveShow = { id: string; date: string; venue: LiveVenue | null; sourceCount: number | null; url: string };
-export type LiveTrack = { id: string; title: string; durationSeconds: number | null };
+/** `track` is the ordinary playable track; a song the tape has no audio for has none. */
+export type LiveTrack = { id: string; title: string; durationSeconds: number | null; track?: Track; titleSource?: { name: string; url: string } };
 export type LiveSource = { id: string; name: string; url: string; tracks: LiveTrack[] };
 export type LiveSong = { id: string; title: string; performanceCount: number | null; shows: LiveShow[] };
 type LiveYear = { year: number; showCount: number };
@@ -17,18 +19,23 @@ export type LiveConcertsEntry = {
   song?: string;
 };
 
-type ArtistResults = { artists: LiveArtist[]; truncated: boolean };
+type ArtistResults = { artists: LiveArtist[]; truncated: boolean; nextOffset?: number | null };
 type ShowResults = { shows: LiveShow[]; years: LiveYear[]; truncated: boolean; nextCursor: string | null; nextOffset: number | null };
 type VenueResults = { venues: LiveVenue[]; truncated: boolean; nextOffset: number | null };
-type SongResults = { songs: LiveSong[]; coverage: "catalog" | "viewedShows" | "unavailable"; truncated: boolean };
-type ShowDetails = { show: LiveShow; sources: LiveSource[]; truncated: boolean };
+type SongResults = { songs: LiveSong[]; coverage: "catalog" | "viewedShows" | "unavailable"; truncated: boolean; nextOffset?: number | null };
+type ShowDetails = {
+  show: LiveShow; sources: LiveSource[]; truncated: boolean;
+  /** Song names are missing and a setlist.fm key is saved: ask again with `setlist`. */
+  setlistAvailable?: boolean;
+  setlist?: { url?: string; error?: string };
+};
 
 type LiveTools = {
-  search_live_artists: { args: { query: string; limit?: number }; result: ArtistResults };
+  search_live_artists: { args: { query: string; limit?: number; offset?: number }; result: ArtistResults };
   list_live_shows: { args: { artistId: string; year?: number; date?: string; venueId?: string; limit?: number; cursor?: string; offset?: number }; result: ShowResults };
   list_live_venues: { args: { artistId: string; query?: string; limit?: number; offset?: number }; result: VenueResults };
-  get_live_show: { args: { artistId: string; date: string; showId: string }; result: ShowDetails };
-  search_live_songs: { args: { artistId: string; query: string; limit?: number; viewedShows?: LiveShowRef[] }; result: SongResults };
+  get_live_show: { args: { artistId: string; date: string; showId: string; setlist?: boolean }; result: ShowDetails };
+  search_live_songs: { args: { artistId: string; query: string; limit?: number; offset?: number; viewedShows?: LiveShowRef[] }; result: SongResults };
 };
 
 export const MAX_LIVE_QUERY_LENGTH = 120;
@@ -63,6 +70,26 @@ export type LivePage =
 
 type PositionedPage = { page: LivePage; scroll: number };
 type ViewedShow = LiveShowRef & { artistId: string };
+
+/** What the app lets this person do with a concert's songs; the same handlers as any track list. */
+export type ConcertTrackActions = {
+  onPlay?: (track: Track, tracks: Track[], index: number) => void | Promise<void>;
+  onQueueTracks?: (tracks: Track[], mode: "next" | "append") => void | Promise<void>;
+  onFavorite?: (track: Track) => void | Promise<void>;
+  onPlaylist?: (track: Track) => void | Promise<void>;
+  onAddSelectedToPlaylist?: (tracks: Track[]) => void | Promise<void>;
+  onArtist?: (track: Track) => void | Promise<void>;
+  onInfo?: (track: Track) => void | Promise<void>;
+  onContext?: (track: Track, event: MouseEvent) => void;
+  onDownload?: (track: Track) => void | Promise<void>;
+  /** The whole concert, as for an album. */
+  onSaveAlbum?: (tracks: Track[]) => void | Promise<void>;
+  onDownloadAlbum?: (tracks: Track[]) => unknown;
+  onZipAlbum?: (tracks: Track[], name: string) => void | Promise<void>;
+  playingTrack?: Track | null;
+  bufferingTrack?: Track | null;
+  paused?: boolean;
+};
 
 /** In-memory navigation state. Keep it scoped to the active profile and grant. */
 export type LiveConcertsState = {
@@ -136,6 +163,16 @@ export function rememberViewedShow(viewed: ViewedShow[], artistId: string, show:
 
 export function viewedShowsForArtist(viewed: ViewedShow[], artistId: string): LiveShowRef[] {
   return viewed.filter(row => row.artistId === artistId).map(({ id, date }) => ({ id, date }));
+}
+
+export function setlistLink(value: string | undefined): string | null {
+  return value && /^https:\/\/www\.setlist\.fm\/[A-Za-z0-9\-._~%\/+]+$/.test(value) ? value : null;
+}
+
+/** "14 June 2026", as the reader writes dates; anything else is left as it came. */
+export function concertDate(value: string): string {
+  const time = /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T00:00:00Z`) : null;
+  return time && !Number.isNaN(time.getTime()) ? time.toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }) : value;
 }
 
 /** Accept only the expected canonical, public Relisten page for this row. */

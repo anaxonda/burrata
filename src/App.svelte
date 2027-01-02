@@ -16088,6 +16088,18 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <LazyView loader={loadLiveConcerts} label={view} pendingActions={phone ? mobileListPrelude : undefined} componentProps={{
           phoneNav: phone && discoveryDestinations.includes(view) ? { back: mobileListBack, party: partyButton, types: adjacentDiscoveryTypes, type: view, onType: chooseAdjacentType } : undefined,
           entry: active.entry, allowed: true, initialState: active.state, youtubeAllowed: concertYoutubeAllowed,
+          guest: !hostTools, mobileBack: phone ? mobilePartyBack : undefined, tracks: {
+            onDownload: webDevice.active?.guest && !webDevice.allowed.saveToDevice && !webDevice.allowed.downloadOnServer ? undefined : (track: Track) => void openDownloadChooser(track),
+            onSaveAlbum: hostTools ? saveTracksToLibrary : undefined,
+            onDownloadAlbum: webDevice.canDownloadAlbum ? (items: Track[]) => queueAlbumWithOwnership(items) : undefined,
+            onZipAlbum: webDevice.canZip ? (items: Track[], name: string) => webDevice.downloadZip({ kind: "album", name, tracks: items }) : undefined,
+            onPlay: playArtistTrack, onQueueTracks: queueArtistTracks, playingTrack, bufferingTrack: loadingPlaybackTrack, paused,
+            onFavorite: hostTools ? favorite : undefined, onPlaylist: webDevice.canAddToPlaylist ? addArtistTrack : undefined,
+            onAddSelectedToPlaylist: webDevice.canAddToPlaylist ? addTracksToPlaylist : undefined,
+            onArtist: hostTools ? (track: Track) => void discoverArtist(track) : undefined,
+            onInfo: hostTools ? (track: Track) => openPlayerPanel("info", track) : undefined,
+            onContext: hostTools ? (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; } : undefined,
+          },
           onStateChange: (state: LiveConcertsState) => {
             if (liveDiscovery?.key === active.key) liveDiscovery = { ...liveDiscovery, state };
           },

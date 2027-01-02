@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import LiveConcerts from "./LiveConcerts.svelte";
 import type { ConcertYoutubeRead } from "./lib/concert-youtube";
-import type { LiveConcertCall, LiveConcertsEntry } from "./lib/live-concerts";
+import { concertDate, type LiveConcertCall, type LiveConcertsEntry } from "./lib/live-concerts";
 
 const artist = { id: "a", name: "Example Artist", slug: "example-artist", musicbrainzId: null, url: "https://relisten.net/example-artist" };
 const venue = { id: "v", name: "Example Hall", location: "Example City", showCount: 1 };
@@ -14,6 +14,7 @@ const show = { id: "s", date: "1977-05-08", venue, sourceCount: 2, url: `${artis
 const sparseShow = { id: "t", date: "2017-05-27", venue: null, sourceCount: null, url: `${artist.url}/2017/05/27` };
 const payload = (data: object) => ({ provider: "relisten", truncated: false, ...data });
 const tapeId = "a".repeat(26);
+const song = (id: string, title: string) => ({ id, title, artist: artist.name, album: "1977-05-08 Example Hall", durationSeconds: 131 });
 let cleanup: (() => void) | undefined;
 
 afterEach(() => {
@@ -63,13 +64,20 @@ it("browses a selected artist by year, keeps tapes separate and restores the ori
         { year: 2017, showCount: 1 }, { year: 1977, showCount: 1 },
       ], nextCursor: null, nextOffset: null });
       case "get_live_show": return payload({ show, sources: [
-        { id: `source_${tapeId}`, name: "Soundboard", url: `${show.url}?source=${tapeId}`, tracks: [{ id: "song", title: "First Song", durationSeconds: 131 }] },
-        { id: "different", name: "Audience", url: "https://example.invalid/recording", tracks: [] },
+        { id: `source_${tapeId}`, name: "Mixing desk", url: `${show.url}?source=${tapeId}`, tracks: [
+          { id: "song", title: "First Song", durationSeconds: 131, track: song("one", "First Song") }, { id: "lost", title: "Lost Song", durationSeconds: null },
+        ] },
+        { id: "different", name: "Audience recording", url: "https://example.invalid/recording", tracks: [] },
       ] });
       default: throw new Error(`Unexpected tool ${tool}`);
     }
   });
-  const instance = await view(request, { artist: { name: artist.name } });
+  const onPlay = vi.fn(), onDownloadAlbum = vi.fn();
+  const open = vi.spyOn(window, "open").mockImplementation(() => null);
+  const main = document.body.appendChild(document.createElement("main"));
+  const instance = mount(LiveConcerts, { target: main, props: { allowed: true, entry: { artist: { name: artist.name } }, request: request as unknown as LiveConcertCall, tracks: { onPlay, onDownloadAlbum } } });
+  cleanup = () => { void unmount(instance); };
+  await settle();
   await settle();
   expect(request).toHaveBeenCalledTimes(1);
   expect(document.querySelectorAll(".listing a")).toHaveLength(1);
@@ -87,16 +95,40 @@ it("browses a selected artist by year, keeps tapes separate and restores the ori
   document.querySelector<HTMLButtonElement>("button.result")!.click();
   await settle();
   expect(request).toHaveBeenLastCalledWith("get_live_show", { artistId: "a", date: "1977-05-08", showId: "s" }, expect.any(AbortSignal));
-  expect(document.querySelector(".tracklist")?.textContent).toContain("First Song");
-  expect(document.querySelector(".tracklist")?.textContent).toContain("2:11");
-  expect([...document.querySelectorAll<HTMLAnchorElement>("a")].map(link => link.href)).toContain(`${show.url}?source=${tapeId}`);
+  // One concert is drawn like an album: its header, the shared song list, and no tabs or headings.
+  expect(document.querySelector(".album-hero h1")?.textContent).toContain(venue.name);
+  expect(document.body.textContent).toContain(concertDate("1977-05-08"));
+  expect(document.querySelector(".album-hero")?.textContent).not.toContain("1977-05-08");
+  expect(document.querySelector('[role="tablist"]')).toBeNull();
+  expect(document.body.textContent).toContain("First Song");
+  expect(document.body.textContent).toContain("2:11");
+  expect(document.body.textContent).toContain("Lost Song");
+  expect(document.body.textContent).not.toContain("★");
+  const playButton = document.querySelector<HTMLButtonElement>(".album-header-actions button")!;
+  playButton.click();
+  await settle();
+  expect(onPlay).toHaveBeenCalledWith(expect.objectContaining({ id: "one" }), [expect.objectContaining({ id: "one" })], 0);
+  const menu = async (label: string) => {
+    document.querySelector<HTMLButtonElement>('[aria-label="More concert actions"]')!.click();
+    await settle();
+    const item = [...document.querySelectorAll("button")].find(button => button.textContent?.trim() === label);
+    expect(item, label).toBeDefined();
+    item!.click();
+    await settle();
+  };
+  await menu("Show on Relisten");
+  expect(open).toHaveBeenCalledWith(`${show.url}?source=${tapeId}`, "_blank", "noopener,noreferrer");
+  await menu("Download concert");
+  expect(onDownloadAlbum).toHaveBeenCalledWith([expect.objectContaining({ id: "one" })]);
 
-  const source = document.querySelector<HTMLSelectElement>(".source-select select")!;
+  const source = document.querySelector<HTMLSelectElement>(".tape-choice select")!;
   source.value = "different";
   source.dispatchEvent(new Event("change", { bubbles: true }));
   await settle();
   expect(document.body.textContent).toContain("no published tracklist");
-  expect([...document.querySelectorAll<HTMLAnchorElement>("a")].map(link => link.href)).toEqual([show.url]);
+  await menu("Show on Relisten");
+  expect(open).toHaveBeenLastCalledWith(show.url, "_blank", "noopener,noreferrer");
+  open.mockRestore();
   const beforeBack = request.mock.calls.length;
   expect(instance.back()).toBe(true);
   await settle();
@@ -104,7 +136,7 @@ it("browses a selected artist by year, keeps tapes separate and restores the ori
   expect(document.body.textContent).toContain(venue.name);
   expect(instance.forward()).toBe(true);
   await settle();
-  expect(document.querySelector<HTMLSelectElement>(".source-select select")?.value).toBe("different");
+  expect(document.querySelector<HTMLSelectElement>(".tape-choice select")?.value).toBe("different");
   expect(request).toHaveBeenCalledTimes(beforeBack);
 });
 
@@ -119,7 +151,7 @@ it("uses artist-scoped venues and sends only opened show references with song lo
       default: throw new Error(`Unexpected tool ${tool}`);
     }
   });
-  await view(request, { mode: "venues", query: artist.name });
+  const page = await view(request, { mode: "venues", query: artist.name });
   await press("Search");
   await chooseArtist();
   await type("Example City");
@@ -129,6 +161,9 @@ it("uses artist-scoped venues and sends only opened show references with song lo
   await settle();
   expect(request).toHaveBeenLastCalledWith("list_live_shows", { artistId: "a", venueId: "v", limit: 20 }, expect.any(AbortSignal));
   document.querySelector<HTMLButtonElement>("button.result")!.click();
+  await settle();
+  // One concert has no tabs of its own: they are on the lists behind it.
+  page.back();
   await settle();
   await press("Live songs");
   await type("Song Title");

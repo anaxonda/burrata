@@ -13,14 +13,14 @@
   interface LyricsTranslationConfig { aiFirst?: boolean; provider?: "openaiCompatible" | "googleFree" | "auto"; enabled: boolean; baseUrl: string; model: string; targetLanguage: string; taskModels?: TaskModels; artistTexts?: "on" | "off"; /** For songs in that language; none: the last one used. */ secondLanguage?: string; lastLanguage?: string }
   interface Config { slskd: { enabled: boolean; baseUrl: string; downloadsPath: string; downloadSubfolder: string }; discogsEnabled: boolean; lastfmEnabled: boolean; acoustidEnabled?: boolean; lyricsTranslation?: LyricsTranslationConfig }
   interface Credential { present: boolean; sessionOnly: boolean; error?: string | null }
-  interface Status { aiMatchingError?: string; aiRevision?: string; settings: Config; slskdCredential: Credential; discogsCredential: Credential; lastfmCredential: Credential; acoustidCredential?: Credential; acoustidBuiltinKeyAvailable?: boolean; lyricsTranslationCredential?: Credential; contextLookupAvailable?: boolean }
+  interface Status { aiMatchingError?: string; aiRevision?: string; settings: Config; slskdCredential: Credential; discogsCredential: Credential; lastfmCredential: Credential; acoustidCredential?: Credential; setlistfmCredential?: Credential; acoustidBuiltinKeyAvailable?: boolean; lyricsTranslationCredential?: Credential; contextLookupAvailable?: boolean }
   interface SlskdShare { id: string; alias: string; localPath?: string | null; remotePath?: string | null; files: number; directories: number; excluded: boolean }
   interface SlskdSharesStatus { managed: boolean; canEdit: boolean; shares: SlskdShare[]; guidance: string; warning?:string|null }
   interface ManagedDownloadSettings { slots: number; speedLimitKib: number | null; retryAttempts: number; retryDelayMs: number; retryMaxDelayMs: number; partialPolicy: "resume" | "overwrite" }
   interface ManagedDownloadState { managed: boolean; canEdit: boolean; settings: ManagedDownloadSettings | null; guidance: string }
   let { matchingIssue, onChanged = (_status: Status) => {} }: { matchingIssue?: string; onChanged?: (status: Status) => void } = $props();
   let config = $state<Config>({ slskd: { enabled: false, baseUrl: "http://localhost:5030", downloadsPath: "", downloadSubfolder: "" }, discogsEnabled: true, lastfmEnabled: false, lyricsTranslation: { enabled: false, baseUrl: "https://api.openai.com/v1", model: "", targetLanguage: "en" } });
-  let status = $state<Status | null>(null), slskdKey = $state(""), discogsToken = $state(""), lastfmKey = $state(""), acoustidKey = $state(""), lyricsTranslationKey = $state(""), sessionOnly = $state(false);
+  let status = $state<Status | null>(null), slskdKey = $state(""), discogsToken = $state(""), lastfmKey = $state(""), acoustidKey = $state(""), lyricsTranslationKey = $state(""), setlistfmKey = $state(""), sessionOnly = $state(false);
   let clear = $state<Record<string, boolean>>({}), busy = $state(false), message = $state("");
   let checks = $state<{ provider: string; available: boolean; message: string }[]>([]);
   interface SoulseekShare { mode: "off" | "library" | "chosen"; chosenTracks: number; linkedFiles: number; managed: boolean; sharedWithSoulseek: boolean; guidance: string }
@@ -144,9 +144,10 @@
         ...(discogsToken || clear.discogs ? { discogsToken: clear.discogs ? "" : discogsToken } : {}),
         ...(lastfmKey || clear.lastfm ? { lastfmApiKey: clear.lastfm ? "" : lastfmKey } : {}),
         ...(acoustidKey || clear.acoustid ? { acoustidApiKey: clear.acoustid ? "" : acoustidKey } : {}),
+        ...(setlistfmKey || clear.setlistfm ? { setlistfmApiKey: clear.setlistfm ? "" : setlistfmKey } : {}),
         ...(lyricsTranslationKey || clear.lyricsTranslation ? { lyricsTranslationApiKey: clear.lyricsTranslation ? "" : lyricsTranslationKey } : {}),
       } }));
-      slskdKey = ""; discogsToken = ""; lastfmKey = ""; acoustidKey = ""; lyricsTranslationKey = ""; clear = {};
+      slskdKey = ""; discogsToken = ""; lastfmKey = ""; acoustidKey = ""; setlistfmKey = ""; lyricsTranslationKey = ""; clear = {};
       message = "Connections saved.";
     } catch (error) { message = String(error); }
     finally { busy = false; }
@@ -307,6 +308,13 @@
     <label>API key<input aria-label="Last.fm API key" type="password" autocomplete="off" bind:value={lastfmKey} placeholder={status?.lastfmCredential.present ? "Leave blank to keep saved key" : "Last.fm API key"} /></label>
     <label class="check"><input type="checkbox" bind:checked={clear.lastfm} /> Remove saved Last.fm key</label>
     <button onclick={() => void guide("https://www.last.fm/api/account/create")}>Get a Last.fm API key ↗︎</button>
+  </details>
+  <details id="setlistfm-connection">
+    <summary>setlist.fm · {credentialLabel(status?.setlistfmCredential)}</summary>
+    <div class="connection-intro"><p>Fills in missing song names on concert recordings.</p><InfoPopover label="About setlist.fm">setlist.fm is a shared list of what bands played. It needs your own free key.</InfoPopover></div>
+    <label>API key<input aria-label="setlist.fm API key" type="password" autocomplete="off" bind:value={setlistfmKey} placeholder={status?.setlistfmCredential?.present ? "Leave blank to keep saved key" : "setlist.fm API key"} /></label>
+    {#if status?.setlistfmCredential?.present}<label class="check"><input type="checkbox" bind:checked={clear.setlistfm} /> Remove saved setlist.fm key</label>{/if}
+    <button onclick={() => void guide("https://www.setlist.fm/settings/api")}>Get a setlist.fm key ↗︎</button>
   </details>
   <details id="acoustid-connection"><summary>AcoustID{status ? ` · ${status.acoustidBuiltinKeyAvailable && !status.acoustidCredential?.present ? "Built-in application key" : credentialLabel(status.acoustidCredential)}` : ""}</summary>
     <div class="connection-intro"><p>Identify new downloads by audio fingerprint.</p><InfoPopover label="About AcoustID">Burrata generates fingerprints locally and looks them up online. {#if status} {status.acoustidBuiltinKeyAvailable ? "This build includes an application key. You can use your own instead." : "Enter an AcoustID application key to enable lookups."}{/if}</InfoPopover></div>

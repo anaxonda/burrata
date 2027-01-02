@@ -1,23 +1,31 @@
 <script lang="ts">
   import ConcertYoutubeLinks from "./ConcertYoutubeLinks.svelte";
   import type { ConcertYoutubeRead } from "./lib/concert-youtube";
-  import { onDestroy, onMount, tick, untrack } from "svelte";
+  import { onDestroy, onMount, tick, untrack, type Snippet } from "svelte";
   import { getScrollTop, onPageScroll, setScrollTop } from "./lib/page-scroll";
   import ListHeader from "./ListHeader.svelte";
   import ListStatusLine from "./ListStatusLine.svelte";
   import Tabs from "./Tabs.svelte";
   import InfoPopover from "./InfoPopover.svelte";
   import PhoneSheet from "./PhoneSheet.svelte";
+  import ActionSheet from "./ActionSheet.svelte";
+  import AlbumHeader from "./AlbumHeader.svelte";
+  import MenuIcon from "./MenuIcon.svelte";
+  import TrackList from "./TrackList.svelte";
+  import { scrollPage } from "./lib/auto-page";
+  import { isPhoneLandscape, isSmallPhone } from "./lib/phone.svelte";
+  import { buildActionGroups, ZIP_LABEL } from "./lib/track-actions";
+  import type { Track } from "./lib/types";
   import { matchesListFilter } from "./lib/list-filter";
   import PhoneSearchHeader, { type PhoneSearchNav } from "./PhoneSearchHeader.svelte";
   import {
     initialLiveConcertsState, liveConcertCall, liveDuration, liveQueryFits, MAX_LIVE_QUERY_LENGTH, relistenLink,
-    rememberViewedShow, verifiedLiveArtist, viewedShowsForArtist, withoutConcertYoutube,
-    type LiveArtist, type LiveConcertCall, type LiveConcertsEntry, type LiveConcertsState,
+    rememberViewedShow, concertDate, setlistLink, verifiedLiveArtist, viewedShowsForArtist, withoutConcertYoutube,
+    type ConcertTrackActions, type LiveArtist, type LiveConcertCall, type LiveConcertsEntry, type LiveConcertsState,
     type LivePage, type LiveShow, type LiveVenue,
   } from "./lib/live-concerts";
 
-  let { phoneNav, entry = {}, allowed, youtubeAllowed = false, youtubeRequest, initialState, onStateChange, onNavigate, request = liveConcertCall }: {
+  let { phoneNav, entry = {}, allowed, youtubeAllowed = false, youtubeRequest, initialState, onStateChange, onNavigate, request = liveConcertCall, tracks = {}, mobileBack, guest = false }: {
     /** Phone: this page draws the one top row, with the field of the shown list in it. */
     phoneNav?: PhoneSearchNav;
     entry?: LiveConcertsEntry;
@@ -28,6 +36,10 @@
     onStateChange?: (state: LiveConcertsState) => void;
     onNavigate?: () => void;
     request?: LiveConcertCall;
+    tracks?: ConcertTrackActions;
+    /** Phone: the Back button of the album-style header of one concert. */
+    mobileBack?: Snippet;
+    guest?: boolean;
   } = $props();
 
   const pageSize = 20;
@@ -42,6 +54,9 @@
   let error = $state("");
   let retry = $state.raw<(() => void) | null>(null);
   let filtersOpen = $state(false);
+  // A new list starts paging afresh.
+  let pagingScope = $state(0);
+  let namesController: AbortController | null = null;
   // Narrows the loaded rows of the current page; it never asks Relisten again.
   let loadedFilter = $state("");
   const matchesShow = (show: LiveShow) => matchesListFilter(loadedFilter, show.date, show.venue?.name, show.venue?.location);
@@ -68,6 +83,8 @@
   }
 
   function stop() {
+    namesController?.abort();
+    namesController = null;
     controller?.abort();
     controller = null;
     loading = "";
@@ -113,7 +130,31 @@
     };
   });
 
-  onDestroy(() => { positionRevision++; controller?.abort(); });
+  onDestroy(() => { positionRevision++; controller?.abort(); namesController?.abort(); });
+
+  // A concert that comes back before its song names arrived asks again.
+  $effect(() => {
+    if (allowed && page.kind === "show" && page.details?.setlistAvailable) untrack(() => { if (!namesController) void fillNames(); });
+  });
+
+  /** The second, quiet step: setlist.fm answers later than the tape, and its names replace the blank ones in place. */
+  async function fillNames() {
+    const current = page;
+    if (current.kind !== "show") return;
+    const active = namesController = new AbortController();
+    try {
+      const result = await request("get_live_show", {
+        artistId: current.artist.id, date: current.show.date, showId: current.show.id, setlist: true,
+      }, active.signal);
+      const shown = page;
+      if (!allowed || active.signal.aborted || shown.kind !== "show" || shown.show.id !== current.show.id || result.show.id !== current.show.id) return;
+      updatePage({ ...shown, details: result });
+    } catch {
+      // The tape plays without these names.
+    } finally {
+      if (namesController === active) namesController = null;
+    }
+  }
 
   async function restorePosition(scroll: number) {
     const revision = ++positionRevision;
@@ -148,6 +189,7 @@
 
   function navigate(next: LivePage, step = true) {
     stop();
+    pagingScope++;
     loadedFilter = "";
     const current = { ...navigation.current, scroll: viewport ? getScrollTop(viewport) : navigation.current.scroll };
     if (onNavigate && step) {
@@ -167,6 +209,7 @@
     const previous = navigation.history[navigation.history.length - 1];
     if (!allowed || !previous) return false;
     stop();
+    pagingScope++;
     save({ ...navigation, current: previous, history: navigation.history.slice(0, -1), future: [navigation.current, ...navigation.future] });
     void restorePosition(previous.scroll);
     return true;
@@ -176,6 +219,7 @@
     const next = navigation.future[0];
     if (!allowed || !next) return false;
     stop();
+    pagingScope++;
     save({ ...navigation, current: next, history: [...navigation.history, navigation.current], future: navigation.future.slice(1) });
     void restorePosition(next.scroll);
     return true;
@@ -204,15 +248,28 @@
 
   function edit(next: LivePage) {
     stop();
+    pagingScope++;
     updatePage(next);
   }
 
-  function searchArtists(current: Extract<LivePage, { kind: "artists" }>) {
+  function forwardOffset(next: number | null | undefined, current: number | null | undefined): number | null {
+    return next != null && Number.isSafeInteger(next) && next > (current ?? 0) ? next : null;
+  }
+
+  function searchArtists(current: Extract<LivePage, { kind: "artists" }>, more = false) {
+    if (more && (loading || page !== current)) return;
+    if (!more) pagingScope++;
     const query = current.query.trim();
-    if (!query || !liveQueryFits(query)) return;
-    void load("Artists", signal => request("search_live_artists", { query, limit: pageSize }, signal), result => {
-      updatePage({ ...current, results: result });
-      if (query === entry.artist?.name.trim()) {
+    const offset = more ? current.results?.nextOffset : null;
+    const prior = more ? current.results?.artists ?? [] : [];
+    if (!query || !liveQueryFits(query) || (more && offset == null)) return;
+    void load("Artists", signal => request("search_live_artists", { query, limit: pageSize, ...(offset == null ? {} : { offset }) }, signal), result => {
+      updatePage({ ...current, results: {
+        ...result,
+        artists: [...new Map([...prior, ...result.artists].map(artist => [artist.id, artist])).values()].slice(0, maxRows),
+        nextOffset: forwardOffset(result.nextOffset, offset),
+      } });
+      if (!more && query === entry.artist?.name.trim()) {
         const verified = verifiedLiveArtist(result.artists, entry.artist.musicbrainzId);
         if (verified) selectArtist(verified);
       }
@@ -236,6 +293,8 @@
   }
 
   function searchShows(current: Extract<LivePage, { kind: "shows" }>, more = false) {
+    if (more && (loading || page !== current)) return;
+    if (!more) pagingScope++;
     const cursor = more ? current.results?.nextCursor : null;
     const offset = more ? current.results?.nextOffset : null;
     const prior = more ? current.results?.shows ?? [] : [];
@@ -267,6 +326,8 @@
   }
 
   function searchVenues(current: Extract<LivePage, { kind: "venues" }>, more = false) {
+    if (more && (loading || page !== current)) return;
+    if (!more) pagingScope++;
     const offset = more ? current.results?.nextOffset : null;
     const prior = more ? current.results?.venues ?? [] : [];
     const limit = Math.min(pageSize, maxRows - prior.length);
@@ -277,7 +338,7 @@
       ...(query ? { query } : {}),
       ...(offset == null ? {} : { offset }),
     }, signal), result => updatePage({
-      ...current, results: { ...result, venues: [...prior, ...result.venues].slice(0, maxRows) },
+      ...current, results: { ...result, venues: [...new Map([...prior, ...result.venues].map(venue => [venueKey(venue), venue])).values()].slice(0, maxRows), nextOffset: forwardOffset(result.nextOffset, offset) },
     }));
   }
 
@@ -287,13 +348,25 @@
     if (query) searchSongs(next);
   }
 
-  function searchSongs(current: Extract<LivePage, { kind: "songs" }>) {
+  function searchSongs(current: Extract<LivePage, { kind: "songs" }>, more = false) {
+    if (more && (loading || page !== current)) return;
+    if (!more) pagingScope++;
     const query = current.query.trim();
-    if (!query || !liveQueryFits(query)) return;
+    const offset = more ? current.results?.nextOffset : null;
+    const prior = more ? current.results?.songs ?? [] : [];
+    if (!query || !liveQueryFits(query) || (more && offset == null)) return;
     const viewedShows = viewedShowsForArtist(navigation.viewed, current.artist.id);
     void load("Live songs", signal => request("search_live_songs", {
-      artistId: current.artist.id, query, ...(viewedShows.length ? { viewedShows } : {}),
-    }, signal), result => updatePage({ ...current, results: result }));
+      artistId: current.artist.id, query, ...(viewedShows.length ? { viewedShows } : {}), ...(offset == null ? {} : { offset }),
+    }, signal), result => updatePage({ ...current, results: {
+      ...result,
+      songs: [...new Map([...prior, ...result.songs].map(song => [song.id, song])).values()].slice(0, maxRows),
+      nextOffset: forwardOffset(result.nextOffset, offset),
+    } }));
+  }
+
+  function venueKey(venue: LiveVenue): string {
+    return venue.id ?? JSON.stringify([venue.name, venue.location]);
   }
 
   function openShow(artist: LiveArtist, show: LiveShow, song?: string) {
@@ -303,7 +376,7 @@
   }
 
   function loadShow(current: Extract<LivePage, { kind: "show" }>) {
-    void load("Recording sources", signal => request("get_live_show", {
+    void load("Concert", signal => request("get_live_show", {
       artistId: current.artist.id, date: current.show.date, showId: current.show.id,
     }, signal), result => {
       if (result.show.id !== current.show.id || result.show.date !== current.show.date) throw new Error("Show identity changed");
@@ -317,7 +390,67 @@
           youtube: sourceId === shown.sourceId ? shown.youtube : undefined } },
         viewed: rememberViewedShow(navigation.viewed, current.artist.id, current.show),
       });
+      if (result.setlistAvailable) void fillNames();
     });
+  }
+
+  // One concert looks and behaves like an album page.
+  const compact = $derived(Boolean(mobileBack) && isSmallPhone() && !isPhoneLandscape());
+  const sources = $derived(page.kind === "show" ? page.details?.sources ?? [] : []);
+  const tape = $derived(page.kind === "show" ? sources.find(source => source.id === page.sourceId) : undefined);
+  const songs = $derived((tape?.tracks ?? []).flatMap(song => song.track ? [song.track] : []));
+  /** Songs the tape has no audio for keep their place in the list. */
+  const songRows = $derived.by(() => {
+    if (!tape || songs.length === tape.tracks.length) return undefined;
+    let trackIndex = 0;
+    return tape.tracks.map(song => song.track
+      ? { kind: "track" as const, key: song.id, trackIndex: trackIndex++ }
+      : { kind: "status" as const, key: song.id, title: song.title, detail: "No audio on this recording" });
+  });
+  const songNumbers = $derived(new Map((tape?.tracks ?? []).flatMap((song, index) => song.track ? [[song.track.id, index + 1] as const] : [])));
+  const fromSetlist = $derived(setlistLink(tape?.tracks.find(song => song.titleSource)?.titleSource?.url));
+  let menuAnchor = $state.raw<{ left: number; top: number; right: number; bottom: number } | null>(null);
+  let menuOpen = $state(false);
+  let selectRequest = $state(0);
+  let status = $state("");
+
+  function chooseTape(id: string) {
+    const current = page;
+    if (current.kind === "show") updatePage({ ...current, sourceId: id, youtube: undefined });
+  }
+  function play(list: Track[]) {
+    if (list.length) void tracks.onPlay?.(list[0]!, list, 0);
+  }
+  function shuffle() {
+    const list = [...songs];
+    for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [list[i], list[j]] = [list[j]!, list[i]!]; }
+    play(list);
+  }
+  async function act(failed: string, run: () => unknown, done = "") {
+    status = "";
+    try { await run(); status = done; }
+    catch (failure) { status = `${failed}: ${failure instanceof Error ? failure.message : String(failure)}`; }
+  }
+  const saveConcert = $derived(tracks.onSaveAlbum ? () => void act("Could not save the concert", () => tracks.onSaveAlbum!(songs), "Saved to Library.") : undefined);
+  function menuGroups(link: string | null) {
+    const title = songs[0]?.album || "Concert";
+    const off = !songs.length;
+    return buildActionGroups("album", {
+      shuffle: compact ? { run: shuffle, disabled: off } : undefined,
+      next: tracks.onQueueTracks ? { run: () => void act("Could not queue the concert", () => tracks.onQueueTracks!(songs, "next")), disabled: off } : undefined,
+      queue: tracks.onQueueTracks ? { run: () => void act("Could not queue the concert", () => tracks.onQueueTracks!(songs, "append")), disabled: off } : undefined,
+      playlist: tracks.onAddSelectedToPlaylist ? { run: () => void act("Could not add the concert to a playlist", () => tracks.onAddSelectedToPlaylist!(songs)), disabled: off } : undefined,
+      save: compact && saveConcert ? { run: saveConcert, disabled: off } : undefined,
+      select: songs.length ? () => { selectRequest++; } : undefined,
+      source: link ? { run: () => { window.open(link, "_blank", "noopener,noreferrer"); }, label: "Show on Relisten" } : undefined,
+      download: tracks.onDownloadAlbum ? { run: () => void act("Could not download the concert", () => tracks.onDownloadAlbum!(songs)), label: "Download concert", disabled: off } : undefined,
+      zip: tracks.onZipAlbum ? { run: () => void act("Could not download the concert", () => tracks.onZipAlbum!(songs, title)), label: ZIP_LABEL, disabled: off } : undefined,
+    }, { hideDisabled: true });
+  }
+  function openMenu(button: HTMLElement) {
+    const box = button.getBoundingClientRect();
+    menuAnchor = { left: box.left, top: box.top, right: box.right, bottom: box.bottom };
+    menuOpen = true;
   }
 </script>
 
@@ -327,10 +460,10 @@
       {@const url = phoneNav ? relistenLink(show.url, artist.slug, show.date) : ""}
       <li class:listing={Boolean(url)}>
         <button class="result" type="button" onclick={() => openShow(artist, show, song)}>
-          <span class="result-title"><time datetime={show.date}>{show.date}</time><strong>{show.venue?.name ?? "Venue unknown"}</strong></span>
+          <span class="result-title"><time datetime={show.date}>{concertDate(show.date)}</time><strong>{show.venue?.name ?? "Venue unknown"}</strong></span>
           {#if show.venue?.location || show.sourceCount !== null}<span class="detail">{[show.venue?.location, show.sourceCount === null ? "" : `${show.sourceCount} ${show.sourceCount === 1 ? "recording" : "recordings"}`].filter(Boolean).join(" · ")}</span>{/if}
         </button>
-        {#if url}{@render rowMore(`${show.date} · ${show.venue?.name ?? "Venue unknown"}`, url)}{/if}
+        {#if url}{@render rowMore(`${concertDate(show.date)} · ${show.venue?.name ?? "Venue unknown"}`, url)}{/if}
       </li>
     {/each}
   </ul>
@@ -348,7 +481,7 @@
       <button type="submit" class="sr-only" disabled={current.kind !== "venues" && !current.query.trim() || !liveQueryFits(current.query) || Boolean(loading)}>{current.kind === "artists" ? "Find artists" : current.kind === "venues" ? "Find venues" : "Find live songs"}</button>
     </form>
   {:else}
-    <span class="phone-title">{page.artist.name}{page.kind === "show" ? ` · ${page.show.date}` : ""}</span>
+    <span class="phone-title">{page.artist.name}</span>
   {/if}
 {/snippet}
 
@@ -409,6 +542,7 @@
 
 <section class="concert-view" class:wide={navigation.current.page.kind !== "show"} bind:this={element} aria-labelledby="live-concerts-heading">
   {#if allowed}
+    {#if page.kind !== "show"}
     {#if phoneNav}
       <PhoneSearchHeader {...phoneNav} field={phoneField} pages={concertPages} bind:filtersOpen onReset={resettable ? resetFilters : undefined}
         filters={filterable ? choices : undefined} badge={activeFilters} />
@@ -416,15 +550,10 @@
     <header class="page-heading" class:repeats-title={page.kind === "artists" || Boolean(phoneNav)} class:empty={page.kind === "artists" && !navigation.history.length && !navigation.future.length}>
       <div class="heading-text">
         <h1 id="live-concerts-heading" tabindex="-1" bind:this={heading}>
-          {#if page.kind === "artists"}Concerts
-          {:else if page.kind === "show"}{page.artist.name} · {page.show.date}
-          {:else}{page.artist.name}{/if}
+          {page.kind === "artists" ? "Concerts" : page.artist.name}
         </h1>
-        {#if page.kind === "show" && page.show.venue}
-          <p>{page.show.venue.name}{page.show.venue.location ? ` · ${page.show.venue.location}` : ""}</p>
-        {/if}
       </div>
-      {#if page.kind !== "artists" && page.kind !== "show"}{@render sourceInfo()}{/if}
+      {#if page.kind !== "artists"}{@render sourceInfo()}{/if}
       {#if navigation.history.length || navigation.future.length}
         <div class="actions">
           {#if navigation.history.length}<button type="button" onclick={() => back()}>Back</button>{/if}
@@ -432,8 +561,9 @@
         </div>
       {/if}
     </header>
+    {/if}
 
-    {#if page.kind !== "artists" && !phoneNav}
+    {#if page.kind !== "artists" && page.kind !== "show" && !phoneNav}
       <div class="choice-row">{@render sections(page.artist)}{#if page.kind === "shows"}{@render filterButton()}{/if}</div>
     {/if}
 
@@ -466,7 +596,10 @@
               </li>
             {/each}
           </ul>
-          {#if current.results.truncated}<p class="hint" role="status">More artists may match. Enter a more specific name.</p>{/if}
+          {#if current.results.nextOffset != null && current.results.artists.length < maxRows}
+            <button type="button" use:scrollPage={{ key: `${pagingScope}:${current.results.artists.length}`, enabled: allowed && !loading && !error, onMore: () => searchArtists(current, true) }}
+              disabled={Boolean(loading)} onclick={() => searchArtists(current, true)}>Load more artists</button>
+          {:else if current.results.truncated}<p class="hint" role="status">More artists may match. Enter a more specific name.</p>{/if}
         {:else}<p class="hint" role="status">Relisten has no matching artists.</p>{/if}
       {/if}
     {:else if page.kind === "shows"}
@@ -476,7 +609,8 @@
         {@render aboveRows()}
         {@render showRows(current.artist, current.results.shows.filter(matchesShow))}
         {#if current.results.nextCursor || current.results.nextOffset !== null}
-          {#if current.results.shows.length < maxRows}<button type="button" disabled={Boolean(loading)} onclick={() => searchShows(current, true)}>More shows</button>
+          {#if current.results.shows.length < maxRows}<button type="button" use:scrollPage={{ key: `${pagingScope}:${current.results.shows.length}`, enabled: allowed && !loading && !error, onMore: () => searchShows(current, true) }}
+              disabled={Boolean(loading)} onclick={() => searchShows(current, true)}>Load more shows</button>
           {:else}<p class="hint" role="status">Showing the first {maxRows} concerts. Use a year or venue to narrow the list.</p>{/if}
         {:else if current.results.truncated}<p class="hint" role="status">Some shows may be missing from this list.</p>{/if}
       {:else if !loading && !error}
@@ -512,7 +646,8 @@
             {/each}
           </ul>
           {#if current.results.nextOffset !== null}
-            {#if current.results.venues.length < maxRows}<button type="button" disabled={Boolean(loading)} onclick={() => searchVenues(current, true)}>More venues</button>
+            {#if current.results.venues.length < maxRows}<button type="button" use:scrollPage={{ key: `${pagingScope}:${current.results.venues.length}`, enabled: allowed && !loading && !error, onMore: () => searchVenues(current, true) }}
+              disabled={Boolean(loading)} onclick={() => searchVenues(current, true)}>Load more venues</button>
             {:else}<p class="hint" role="status">Showing the first {maxRows} venues. Enter a more specific venue or location.</p>{/if}
           {:else if current.results.truncated}<p class="hint" role="status">Some venues may be missing from this list.</p>{/if}
         {:else}<p class="hint" role="status">Relisten has no venues for this selection.</p>{/if}
@@ -542,50 +677,66 @@
               {:else}<p class="hint">Performance details are unavailable.</p>{/if}
             </section>
           {/each}
-          {#if current.results.truncated}<p class="hint" role="status">Some song or performance matches may be missing.</p>{/if}
+          {#if current.results.nextOffset != null && current.results.songs.length < maxRows}
+            <button type="button" use:scrollPage={{ key: `${pagingScope}:${current.results.songs.length}`, enabled: allowed && !loading && !error, onMore: () => searchSongs(current, true) }}
+              disabled={Boolean(loading)} onclick={() => searchSongs(current, true)}>Load more songs</button>
+          {:else if current.results.truncated}<p class="hint" role="status">Some song or performance matches may be missing.</p>{/if}
         {:else if current.results.coverage !== "unavailable"}<p class="hint" role="status">No matching songs in the available tracklists.</p>{/if}
       {/if}
     {:else}
       {@const current = page}
-      {@const showLink = relistenLink(current.show.url, current.artist.slug, current.show.date)}
-      {@const selected = current.details?.sources.find(source => source.id === current.sourceId)}
-      {#if phoneNav && current.show.venue}<p class="hint">{current.show.venue.name}{current.show.venue.location ? ` · ${current.show.venue.location}` : ""}</p>{/if}
-      <section class="show-details" aria-label="Recordings and tracklists">
-        <div class="actions">
-          <h2>Recording sources</h2>
-          {#if showLink}<a href={showLink} target="_blank" rel="noopener noreferrer">Show on Relisten ↗</a>{/if}
-        </div>
-        {#if current.details?.sources.length}
-          <label class="source-select">Source
-            <select value={current.sourceId ?? ""} onchange={(event) => updatePage({ ...current, sourceId: event.currentTarget.value, youtube: undefined })}>
-              {#each current.details.sources as source, index (source.id)}
-                <option value={source.id}>{index + 1}. {source.name}</option>
-              {/each}
-            </select>
-          </label>
-          {#if selected}
-            {@const sourceLink = relistenLink(selected.url, current.artist.slug, current.show.date, selected.id)}
-            {#if sourceLink}<a href={sourceLink} target="_blank" rel="noopener noreferrer">This source on Relisten ↗</a>{/if}
-            {#if selected.tracks.length}
-              <h3>Tracklist</h3>
-              <ol class="tracklist">
-                {#each selected.tracks as track}
-                  {@const duration = liveDuration(track.durationSeconds)}
-                  <li><span>{track.title}</span>{#if duration}<span class="detail">{duration}</span>{/if}</li>
-                {/each}
-              </ol>
-            {:else}<p class="hint" role="status">This source has no published tracklist.</p>{/if}
+      {@const link = relistenLink(tape?.url ?? "", current.artist.slug, current.show.date, tape?.id) ?? relistenLink(current.show.url, current.artist.slug, current.show.date)}
+      {@const tapeName = tape && tape.name !== "Recording" ? tape.name : ""}
+      <h1 id="live-concerts-heading" class="sr-only" tabindex="-1" bind:this={heading}>{current.artist.name} · {concertDate(current.show.date)}</h1>
+      <section class="album-detail concert-detail" aria-label={`${current.show.venue?.name ?? "Concert"} concert`}>
+        <AlbumHeader {compact} back={mobileBack} title={current.show.venue?.name ?? "Concert"} artists={[current.artist.name]}
+          onArtist={tracks.onArtist && songs[0] ? () => void tracks.onArtist!(songs[0]!) : undefined}
+          meta={[concertDate(current.show.date), current.show.venue?.location, (compact || sources.length < 2) && tapeName]}
+          artworkUrl={songs[0]?.artworkUrl} ariaLabel="Concert overview" disabled={!songs.length} onPlay={() => play(songs)} onShuffle={shuffle}
+          onSave={saveConcert} moreLabel="More concert actions" moreExpanded={menuOpen} onMore={openMenu}>
+          {#if !compact && sources.length > 1}
+            <label class="tape-choice">Recording
+              <select value={current.sourceId ?? ""} onchange={event => chooseTape(event.currentTarget.value)}>
+                {#each sources as source (source.id)}<option value={source.id}>{source.name}</option>{/each}
+              </select>
+            </label>
           {/if}
-          {#if current.details.truncated}<p class="hint" role="status">Some recording or track details are unavailable.</p>{/if}
+          {#if status}<p class="album-action-status" role="status">{status}</p>{/if}
+        </AlbumHeader>
+        {#if menuOpen}
+          <ActionSheet class="album-menu" label="Concert actions" title={current.show.venue?.name ?? "Concert"} subtitle={current.artist.name} closeLabel="Close concert actions"
+            anchorRect={menuAnchor} groups={menuGroups(link)} onClose={() => menuOpen = false}>
+            {#snippet extra()}
+              {#if compact && sources.length > 1}
+                <div role="group" aria-label="Recording">
+                  {#each sources as source (source.id)}
+                    <button type="button" class="sheet-row" aria-pressed={source.id === current.sourceId} onclick={() => { menuOpen = false; chooseTape(source.id); }}><MenuIcon name={source.id === current.sourceId ? "check" : "album"} /><span>{source.name}</span></button>
+                  {/each}
+                </div>
+              {/if}
+            {/snippet}
+          </ActionSheet>
+        {/if}
+        {#if tape?.tracks.length}
+          <TrackList tracks={songs} orderedRows={songRows} presentation="playlist" listLabel="Concert songs" {selectRequest} hideSelectStart={Boolean(mobileBack)}
+            position={song => songNumbers.get(song.id)} playingTrack={tracks.playingTrack} bufferingTrack={tracks.bufferingTrack} paused={tracks.paused}
+            onPlay={tracks.onPlay} onNext={tracks.onQueueTracks ? song => tracks.onQueueTracks!([song], "next") : undefined}
+            onQueue={tracks.onQueueTracks ? song => tracks.onQueueTracks!([song], "append") : undefined} onQueueSelected={tracks.onQueueTracks ? list => tracks.onQueueTracks!(list, "append") : undefined}
+            onDownload={tracks.onDownload} onFavorite={tracks.onFavorite} onPlaylist={tracks.onPlaylist} onAddSelectedToPlaylist={tracks.onAddSelectedToPlaylist}
+            onArtist={tracks.onArtist} onInfo={tracks.onInfo} onContext={tracks.onContext} />
+          {#if fromSetlist}<p class="detail">Song names from <a href={fromSetlist} target="_blank" rel="noopener noreferrer">setlist.fm ↗</a></p>
+          {:else if current.details?.setlist?.error && !guest}<p class="detail">{current.details.setlist.error}</p>{/if}
+          {#if current.details?.truncated}<p class="hint" role="status">Some recording or track details are unavailable.</p>{/if}
+        {:else if tape}<p class="hint" role="status">This recording has no published tracklist.</p>
         {:else if !loading && !error}
-          {#if current.details}<p class="hint" role="status">This show has no published recording sources.</p>
+          {#if current.details}<p class="hint" role="status">This concert has no published recordings.</p>
           {:else}<button type="button" class="primary" onclick={() => loadShow(current)}>Load recordings</button>{/if}
         {/if}
       </section>
       {#if youtubeAllowed}
         {#key `${current.artist.id}:${current.show.id}:${current.show.date}:${current.song ?? ""}:${current.sourceId ?? ""}`}
           <ConcertYoutubeLinks artist={current.artist.name} date={current.show.date} initialSong={current.song ?? entry.song}
-            trackTitles={selected?.tracks.slice(0, 100).map(track => track.title)} request={youtubeRequest}
+            trackTitles={tape?.tracks.slice(0, 100).map(track => track.title)} request={youtubeRequest}
             initialState={current.youtube} onStateChange={(youtube) => updatePage({ ...current, youtube })} />
         {/key}
       {/if}
@@ -628,7 +779,7 @@
   .page-heading, .actions, .feedback, .filter-label, .listing { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
   .page-heading { justify-content: space-between; padding: 0; }
   :global(.app-shell:not(.phone)) .page-heading { justify-content: flex-start; gap: 8px; }
-  .page-heading h1, .page-heading p, h2, h3, .hint, .detail, .feedback p, .filter-label { margin: 0; }
+  .page-heading h1, .page-heading p, h2, .hint, .detail, .feedback p, .filter-label { margin: 0; }
   .page-heading h1 { font-size: clamp(1.35rem, 4vw, 2rem); }
   /* On a phone the top bar already names the page and holds Back. */
   :global(.app-shell.phone) .page-heading.repeats-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
@@ -642,42 +793,31 @@
   :global(.app-shell:not(.phone)) .concert-view.wide { max-width: none; padding: .8rem .75rem 1.5rem; }
   .row-more { flex: none; min-width: 44px; border: 0; background: transparent; box-shadow: none; color: var(--muted); }
   h2 { font-size: 1rem; }
-  h3 { font-size: .9rem; }
   .page-heading p, .detail, .hint { font-size: .85rem; color: var(--muted); }
   .search-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; width: min(100%, 35rem); }
   label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin: 0; color: var(--muted); font-size: .85rem; min-width: 0; }
-  .source-select, .year-filter { width: fit-content; max-width: 100%; }
+  .year-filter { width: fit-content; max-width: 100%; }
   input, select { width: 100%; min-width: 0; box-sizing: border-box; border: 1px solid var(--line); border-radius: var(--preset-corner, 6px); background: var(--raised); color: var(--text); padding: 7px 10px; font: inherit; font-size: var(--concert-field-size, inherit); }
   select { text-overflow: ellipsis; }
   button, input, select { min-height: var(--concert-control-height, 34px); }
   button { max-width: 100%; white-space: normal; }
   a { display: inline-flex; align-items: center; width: fit-content; max-width: 100%; min-height: var(--concert-control-height, 24px); color: var(--text); text-underline-offset: .18em; }
-  .results, .tracklist { margin: 0; border-block: 1px solid var(--line); }
+  .tape-choice { display: flex; align-items: center; gap: 8px; width: fit-content; max-width: 100%; }
+  .results { margin: 0; border-block: 1px solid var(--line); }
   .results { list-style: none; padding: 0; }
-  .tracklist { padding-inline-start: 2.5em; }
-  .results > li + li, .tracklist > li + li { border-top: 1px solid var(--line); }
+  .results > li + li { border-top: 1px solid var(--line); }
   .result { width: 100%; display: grid; gap: 2px; text-align: left; padding: 8px 10px; color: var(--text); }
   button.result { border: 1px solid transparent; background: transparent; }
   button.result:hover, button.result:focus-visible { background: var(--raised); border-color: var(--line); }
   .result-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; }
-  time, .tracklist > li .detail { font-variant-numeric: tabular-nums; }
+  time { font-variant-numeric: tabular-nums; }
   .listing { padding-inline-end: 10px; }
   .listing .result { flex: 1 1 10rem; min-width: 0; }
-  .tracklist > li { padding: 6px 10px 6px 0; }
-  .tracklist > li .detail { margin-inline-start: 8px; }
-  .show-details, .song { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .concert-detail, .song { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .feedback { border-inline-start: 2px solid var(--line); padding-inline-start: 10px; }
   .feedback [role="alert"] { color: var(--danger); }
   :global(.app-shell.phone) .concert-view {
     --concert-control-height: 44px;
     --concert-field-size: 1rem;
   }
-  :global(.app-shell.phone) .section-switcher {
-    flex-wrap: wrap;
-    overflow: visible;
-    padding: 0;
-    -webkit-mask-image: none;
-    mask-image: none;
-  }
-  :global(.app-shell.phone) .section-switcher > button { white-space: normal; }
 </style>
