@@ -3001,13 +3001,13 @@
     </VirtualResults>
   {/snippet}
   {#if !phone || coverageNeedsAttention}{@render sourceCoverage(false)}{/if}
+  <!-- The start page lists the places; this only offers one for what was typed, as one ordinary first row. -->
+  {#if shortcut}
+    <ListRow class="intent" title={shortcut.label} onclick={() => onOpenDiscovery?.(shortcut.destination, shortcut.draft, shortcut.target)}>
+      {#snippet art()}<MenuIcon name={shortcut.destination === "radio" ? "radio" : shortcut.destination === "places" ? "place" : shortcut.destination === "concerts" ? "music" : "list"} />{/snippet}
+    </ListRow>
+  {/if}
   {#snippet extraRows()}
-    <!-- The start page lists the places; this only offers one for what was typed, as one ordinary row. -->
-    {#if shortcut}
-      <ListRow class="intent" title={shortcut.label} onclick={() => onOpenDiscovery?.(shortcut.destination, shortcut.draft, shortcut.target)}>
-        {#snippet art()}<MenuIcon name={shortcut.destination === "radio" ? "radio" : shortcut.destination === "places" ? "place" : shortcut.destination === "concerts" ? "music" : "list"} />{/snippet}
-      </ListRow>
-    {/if}
     {#each concertCollections as collection (collection.id)}
       <ListRow class="collection-row" title={collection.name} subtitle={`Collection · ${collection.recordings.toLocaleString("en-US")} ${collection.recordings === 1 ? "recording" : "recordings"}`}
         onclick={() => onOpenConcertCollection?.(collection.id, collection.name)}>

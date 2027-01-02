@@ -750,6 +750,7 @@
 
 <style>
   .view-choice { border: 0; margin: 0; padding: 0; min-width: 0; }
+  .view-choice legend { padding: 0; font-size: 12px; color: var(--muted); }
   .artists { list-style: none; margin: 0; padding: 0; }
   .mode-choice { display: grid; grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr)); gap: 6px; }
   .mode-choice button { min-width: 0; min-height: 44px; margin: 0; padding-inline: 4px; white-space: normal; }
