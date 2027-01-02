@@ -11191,6 +11191,9 @@ fn webview_header_policy_never_exposes_names_values_or_urls() {
 }
 
 #[cfg(test)]
+mod player_comparison_tests;
+
+#[cfg(test)]
 mod playback_candidate_prefetch_tests {
     use super::*;
     #[test]

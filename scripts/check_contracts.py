@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import subprocess
+import sys
 import unittest
 import uuid
 
@@ -26,6 +28,11 @@ def registered_command_names(handler):
     return names
 
 class Contracts(unittest.TestCase):
+    def test_player_split_table_lists_every_window_command(self):
+        run = subprocess.run([sys.executable, str(ROOT / "scripts/dev/player_split_functions.py"), "--check"],
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
     def test_window_rights_table_covers_the_command_registry(self):
         """The Rust test compares who may call what; this says early that it needs renewing."""
         table = (ROOT / "crates/burrata-daemon/tests/fixtures/window_rights.txt").read_text(encoding="utf-8")

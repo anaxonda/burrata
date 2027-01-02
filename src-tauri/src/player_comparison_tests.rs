@@ -1,0 +1,300 @@
+//! The same request to the app's own handlers and to the player's window route, on two copies of
+//! a made-up library. Both answers (and the events of a write) must be equal once what differs by
+//! nature is normalised. Design: `docs/specs/player-split-functions.md`.
+//!
+//! The app side is `AutomationService::service_ctx_local()` followed by `handlers::call`, which is
+//! what a delegating command does. Tauri's mock app cannot host the concrete `TauriAppContext` and
+//! `TauriWindowHost` (they name the real runtime), so the two traits behind them get test doubles.
+use crate::{
+    app_context::{AppContext, WindowHost},
+    automation::AutomationService,
+};
+use burrata_core::{event_sink::EventSink, models::Track};
+use burrata_daemon::{start, DaemonConfig, RunningDaemon};
+use burrata_service::{
+    events::{BusMessage, EventBus, NameFilter},
+    local_credential::LocalCredential,
+};
+use futures_util::StreamExt;
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+struct TestContext {
+    events: Arc<EventBus>,
+    data_dir: PathBuf,
+}
+
+impl AppContext for TestContext {
+    fn events(&self) -> Arc<dyn EventSink> {
+        self.events.clone()
+    }
+    fn app_data_dir(&self) -> Result<PathBuf, String> {
+        Ok(self.data_dir.clone())
+    }
+    fn restart(&self) {
+        panic!("no restart in a comparison")
+    }
+    fn allow_asset_file(&self, _: &Path) -> Result<(), String> {
+        Ok(())
+    }
+    fn asset_file_allowed(&self, _: &Path) -> bool {
+        false
+    }
+    fn visit_app_state(&self, _: &mut dyn FnMut(&crate::AppState)) -> bool {
+        false
+    }
+}
+
+struct NoWindow;
+
+#[async_trait::async_trait]
+impl WindowHost for NoWindow {
+    fn main_window_available(&self) -> bool {
+        false
+    }
+    fn main_window_is_maximized(&self) -> Result<bool, String> {
+        Err("no window".into())
+    }
+    fn main_window_logical_size(&self) -> Result<Value, String> {
+        Err("no window".into())
+    }
+    fn set_main_window_logical_size(&self, _: f64, _: f64) -> Result<(), String> {
+        Err("no window".into())
+    }
+    fn set_main_window_maximized(&self, _: bool) -> Result<(), String> {
+        Err("no window".into())
+    }
+    async fn capture_main_ui(&self) -> Result<Value, String> {
+        Err("no window".into())
+    }
+    async fn start_artwork_probe(
+        &self,
+        _: Option<PathBuf>,
+    ) -> crate::artwork_resource_probe::Observation {
+        unimplemented!("no window to measure")
+    }
+}
+
+async fn profile(root: &Path, window_access: bool) -> RunningDaemon {
+    let mut config = DaemonConfig::new(root.join("data"));
+    config.start_playback = false;
+    config.window_access = window_access;
+    config.use_memory_credentials();
+    start(config).await.unwrap()
+}
+
+/// The made-up library, written the same way into both profiles.
+fn seed(daemon: &RunningDaemon, root: &Path) {
+    let store = &daemon.service.ctx.store;
+    let music = root.join("music");
+    std::fs::create_dir_all(&music).unwrap();
+    let mut settings = store.settings().unwrap();
+    settings.music_directory = music.to_string_lossy().into_owned();
+    store.save_settings(&settings).unwrap();
+    for (id, title) in [("one", "First Song"), ("two", "Second Song")] {
+        let path = music.join(format!("{id}.wav"));
+        std::fs::write(&path, b"made up").unwrap();
+        store
+            .save_track(&Track {
+                id: format!("local:{id}"),
+                provider: "local".into(),
+                provider_id: id.into(),
+                source_url: format!("https://example.test/{id}"),
+                artist: "Made Up Artist".into(),
+                title: title.into(),
+                duration_seconds: Some(4.0),
+                local_path: Some(path.to_string_lossy().into_owned()),
+                local_availability: "available".into(),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+}
+
+/// `$LIB` for the profile's own folder, times and build facts dropped, generated ids numbered by
+/// first appearance. Everything else, including which keys exist, must match.
+fn normalise(value: &mut Value, root: &str, ids: &mut Vec<String>) {
+    match value {
+        Value::Object(object) => {
+            object.retain(|key, _| {
+                !(key.ends_with("At")
+                    || key.ends_with("AtUnixMs")
+                    || key.starts_with("elapsed")
+                    || matches!(
+                        key.as_str(),
+                        "at" | "revision"
+                            | "queueRevision"
+                            | "generation"
+                            | "seq"
+                            | "version"
+                            | "buildId"
+                    ))
+            });
+            for child in object.values_mut() {
+                normalise(child, root, ids);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                normalise(child, root, ids);
+            }
+        }
+        Value::String(text) => {
+            *text = text.replace(root, "$LIB");
+            if uuid::Uuid::parse_str(text).is_ok() {
+                let at = ids.iter().position(|id| id == text).unwrap_or_else(|| {
+                    ids.push(text.clone());
+                    ids.len() - 1
+                });
+                *text = format!("$ID{at}");
+            }
+        }
+        _ => {}
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_window_gets_the_answers_the_app_gets() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let (app_root, player_root) = (root.join("app"), root.join("player"));
+    // The app's parts are taken from a second, windowless player so they are wired alike.
+    let parts = profile(&app_root, false).await;
+    let player = profile(&player_root, true).await;
+    seed(&parts, &app_root);
+    seed(&player, &player_root);
+
+    let events = EventBus::new(None);
+    let ctx = &parts.service.ctx;
+    let app = AutomationService::new(
+        Arc::new(NoWindow),
+        Arc::new(TestContext {
+            events: events.clone(),
+            data_dir: app_root.join("data"),
+        }),
+        ctx.store.clone(),
+        ctx.acquisition.clone(),
+        ctx.artists.clone(),
+        ctx.connections.clone(),
+        ctx.analysis.clone(),
+        ctx.history.clone(),
+        app_root.join("data"),
+    );
+
+    // The window's native side reads these two from the player's file.
+    let url = format!("http://{}", player.addr);
+    let token = player.tokens.full.clone();
+    let http = reqwest::Client::new();
+    // The window's first step: the player proves it holds the value before it is sent.
+    let nonce = "0123456789abcdef0123456789abcdef";
+    let answer: Value = http
+        .post(format!("{url}/v1/window/hello"))
+        .json(&json!({"nonce": nonce}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let credential = LocalCredential::from_value(token.clone()).unwrap();
+    assert_eq!(answer["proof"], credential.proof(nonce));
+
+    let mut app_events = events.subscribe(None, NameFilter::parse(None));
+    let mut player_events = http
+        .get(format!("{url}/v1/window/events"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .bytes_stream();
+
+    // Nine reads and writes in order, then the write that is checked for its event. A write is
+    // followed by the read that shows its effect.
+    let cases: [(&str, Value); 10] = [
+        ("count_assets", json!({})),
+        ("list_assets", json!({})),
+        ("get_settings", json!({})),
+        (
+            "ui_list_tracks_page",
+            json!({"view": "library", "limit": 50, "offset": 0}),
+        ),
+        ("get_track_details", json!({"trackId": "local:one"})),
+        ("list_favorite_track_ids", json!({})),
+        ("list_radio_stations", json!({})),
+        ("create_collection", json!({"name": "Made Up List"})),
+        ("list_collections", json!({})),
+        (
+            "set_favorite",
+            json!({"trackId": "local:two", "value": true}),
+        ),
+    ];
+    let mut differences = Vec::new();
+    for (tool, arguments) in cases {
+        let mut app_answer =
+            burrata_service::handlers::call(&app.service_ctx_local(), tool, arguments.clone())
+                .await
+                .unwrap_or_else(|error| json!({"error": error.code.as_str()}));
+        let reply: Value = http
+            .post(format!("{url}/v1/window/call"))
+            .bearer_auth(&token)
+            .json(&json!({"name": tool, "arguments": arguments}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reply["isError"], false, "{tool}: {reply}");
+        let mut player_answer = reply["structuredContent"]["result"].clone();
+        normalise(
+            &mut app_answer,
+            &app_root.to_string_lossy(),
+            &mut Vec::new(),
+        );
+        normalise(
+            &mut player_answer,
+            &player_root.to_string_lossy(),
+            &mut Vec::new(),
+        );
+        if app_answer != player_answer {
+            differences.push(format!(
+                "{tool}\n app:    {app_answer}\n player: {player_answer}"
+            ));
+        }
+    }
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+
+    // Events of the writes: the same names on both sides.
+    let mut app_names = BTreeSet::new();
+    while let Ok(Some(message)) =
+        tokio::time::timeout(Duration::from_millis(500), app_events.next()).await
+    {
+        if let BusMessage::Event(event) = message {
+            app_names.insert(event.name.clone());
+        }
+    }
+    let mut text = String::new();
+    while let Ok(Some(chunk)) =
+        tokio::time::timeout(Duration::from_millis(500), player_events.next()).await
+    {
+        text.push_str(&String::from_utf8_lossy(&chunk.unwrap()));
+    }
+    let player_names: BTreeSet<String> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter_map(|event| event["name"].as_str().map(str::to_owned))
+        .collect();
+    assert!(!app_names.is_empty(), "no write raised an event");
+    assert!(
+        app_names.is_subset(&player_names),
+        "app {app_names:?}, player {player_names:?}"
+    );
+    parts.shutdown().await;
+    player.shutdown().await;
+}
