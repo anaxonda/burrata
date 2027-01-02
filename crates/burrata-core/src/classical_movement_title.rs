@@ -152,6 +152,11 @@ pub struct CatalogueNumber {
 }
 
 impl CatalogueNumber {
+    /// Byte range of the number in the parsed title.
+    pub(crate) fn span(&self) -> (usize, usize) {
+        (self.start, self.end)
+    }
+
     pub fn composer(&self) -> Option<&'static CatalogueComposer> {
         composer_for_prefix(self.prefix)
     }
@@ -1360,6 +1365,14 @@ pub fn classical_titles_equivalent_with_composers(
     declared_composers: &[String],
     observed_credits: &[String],
 ) -> bool {
+    if crate::classical_work_title::work_titles_equivalent(
+        requested,
+        observed,
+        requested_credits,
+        declared_composers,
+    ) {
+        return true;
+    }
     let credits = ClassicalRequestCredits::new(requested_credits, declared_composers);
     let requested_credits = &credits;
     if classical_titles_equivalent_exact(requested, observed, requested_credits, observed_credits) {

@@ -1060,6 +1060,10 @@ tbody tr.rejected {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* With the note about another version, the lines under it are one too many. */
+.app-shell:not(.phone) .player-track-copy:has(.alternative-source) .idle-status {
+  display: none;
+}
 .transport {
   display: flex;
   align-items: center;
