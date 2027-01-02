@@ -143,7 +143,7 @@
         });
         if (lookup !== trackAlbumLookupRequest || route !== routeRestorationEpoch || sourceRoute !== navigationRequest || origin !== libraryBrowser.entity?.id) return;
         if (!result.tracks[0]) { setNotice("Could not find this album."); return; }
-        return await openTrackAlbum(result.tracks[0], { preferLocal: false, allowExternal: false });
+        return await openTrackAlbum(result.tracks[0], { preferLocal: false, allowExternal: false, searchOnMiss: true });
       } finally {
         if (lookup === trackAlbumLookupRequest && noticeState.owner === "albumLookup") setNotice("");
       }
@@ -159,7 +159,7 @@
         availableSources = freshSources;
         const spotifyAlbumsAvailable = freshSources.some(source => source.id === "spotify" && source.enabled === true && source.kinds?.includes("album"));
         if (spotifyAlbumsAvailable) await resolveSpotifyAlbum(entry.name, entry.artist, sourceRoute);
-        else offerAlbumSearch(entry.name, entry.artist, "musicbrainz", sourceRoute);
+        else await openAlbumSearchByTitle(entry.name, entry.artist, "musicbrainz", sourceRoute);
       }
     } else if (entry.provider === "spotify" && entry.providerId) {
       await openSpotifyTrackArtist({ provider: "spotify", id: entry.providerId, name: entry.name });
@@ -3035,24 +3035,25 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     } catch {
       if (request !== trackAlbumLookupRequest || sourceNavigationRequest !== navigationRequest) return;
     }
-    if (fallbackToSearch) offerAlbumSearch(albumTitle, creditedArtist, "spotify", sourceNavigationRequest);
+    if (fallbackToSearch) await openAlbumSearchByTitle(albumTitle, creditedArtist, "spotify", sourceNavigationRequest, request);
     return false;
   }
-  function offerAlbumSearch(title: string, artistName: string, sourceId: "spotify" | "musicbrainz", sourceNavigationRequest: number) {
+  /** For "Browse catalog", which asks to look in the catalog: without one certain match, Search opens with the names filled in. */
+  async function openAlbumSearchByTitle(title: string, artistName: string, sourceId: "spotify" | "musicbrainz", sourceNavigationRequest: number, existingRequest?: number) {
     const album = albumHint(title), artist = albumHint(artistName);
     if (!album || sourceNavigationRequest !== navigationRequest) return;
-    offerSearch(`Couldn't find "${album}"${artist ? ` by ${artist}` : ""}`, async () => {
-      rememberRoute();
-      await navigate("search", false);
-      searchNavigationSnapshotKey = null;
-      query = [album, artist].filter(Boolean).join(" ");
-      catalogSearchSource = sourceId;
-      catalogSearchKind = "albums";
-      catalogSearchRequest++;
-      searchRelease = null;
-      searchReleaseTracks = [];
-      searchReleaseRequest++;
-    });
+    const request = existingRequest ?? ++trackAlbumLookupRequest;
+    rememberRoute();
+    await navigate("search", false);
+    if (request !== trackAlbumLookupRequest || view !== "search" || navigationRequest !== sourceNavigationRequest + 1) return;
+    searchNavigationSnapshotKey = null;
+    query = [album, artist].filter(Boolean).join(" ");
+    catalogSearchSource = sourceId;
+    catalogSearchKind = "albums";
+    catalogSearchRequest++;
+    searchRelease = null;
+    searchReleaseTracks = [];
+    searchReleaseRequest++;
   }
   function localAlbumTrack(track: Track) {
     return track.provider === "local" || track.provider !== "catalog" && track.assetId && filePresence(track) === "present" && !track.playbackRange;
@@ -3064,7 +3065,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       return track.album?.trim() ? { kind: "server" as const } : null;
     return target;
   }
-  async function openTrackAlbum(track: Track, { allowExternal = true, preferLocal = true } = {}) {
+  async function openTrackAlbum(track: Track, { allowExternal = true, preferLocal = true, searchOnMiss = false } = {}) {
     leaveNowPlaying();
     const isrc = isrcFromTrack(track);
     if (isrc && !track.isrc && (track.provenance as { manualFields?: { isrc?: boolean } } | null)?.manualFields?.isrc !== true) track = { ...track, isrc };
@@ -3098,7 +3099,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         if (request !== trackAlbumLookupRequest) return;
         cancelAlbumLookup();
         trackAlbumLookupRequest++;
-        albumLookupRetry = () => void openTrackAlbum(track, { allowExternal, preferLocal });
+        albumLookupRetry = () => void openTrackAlbum(track, { allowExternal, preferLocal, searchOnMiss });
         setNotice("Couldn't find the album", "persistent", "albumTimeout");
       }, albumLookupTimeout.ms);
     }
@@ -3211,7 +3212,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         return;
       }
       const albumName = (target.album || track.album || "").trim(), artistName = albumLookupArtist(track).trim();
-      if (albumName && artistName) {
+      if (albumName && artistName && searchOnMiss) {
+        const spotify = availableSources.some(source => source.id === "spotify" && source.enabled && source.kinds?.includes("album"));
+        await openAlbumSearchByTitle(albumName, artistName, spotify ? "spotify" : "musicbrainz", navigationRequest, request);
+      } else if (albumName && artistName) {
         offerSearch(`Couldn't find "${albumName}" by ${artistName}${spotifyLookupError || resolved.reason ? `. ${spotifyLookupError || resolved.reason}` : ""}`, () => searchText(`${artistName} ${albumName}`));
       } else setNotice(`Couldn't find this album.${spotifyLookupError || resolved.reason ? ` ${spotifyLookupError || resolved.reason}` : ""}`);
     } catch (failure) {
