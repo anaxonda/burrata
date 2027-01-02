@@ -50,6 +50,58 @@ function setup(options: { stationDetails?: WebPlaybackDeps["stationDetails"]; tr
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("WebPlaybackBackend", () => {
+  describe("fade out and pause", () => {
+    const playing = async () => {
+      const made = setup();
+      await made.backend.command({ action: "play", tracks: [track("a")], index: 0 });
+      await settle();
+      await made.backend.command({ action: "volume", volume: 0.8 });
+      vi.useFakeTimers();
+      return made;
+    };
+    afterEach(() => vi.useRealTimers());
+
+    it("fades the sound out, then pauses, and leaves the volume setting alone", async () => {
+      const { backend, audios } = await playing();
+      await backend.command({ action: "pause", fade: true, fadeSeconds: 1 });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(backend.snapshot()).toMatchObject({ paused: false, fading: true, volume: 0.8 });
+      expect(audios[0].volume).toBeLessThan(0.5);
+      await vi.advanceTimersByTimeAsync(700);
+      expect(backend.snapshot()).toMatchObject({ paused: true, fading: false, volume: 0.8 });
+      expect(audios[0].volume).toBeCloseTo(0.8);
+      backend.dispose();
+    });
+
+    it("comes back on resume and pauses at once on a second press", async () => {
+      const { backend, audios } = await playing();
+      await backend.command({ action: "pause", fade: true, fadeSeconds: 3 });
+      await vi.advanceTimersByTimeAsync(1500);
+      await backend.command({ action: "resume" });
+      await vi.advanceTimersByTimeAsync(400);
+      expect(backend.snapshot()).toMatchObject({ paused: false, fading: false });
+      expect(audios[0].volume).toBeCloseTo(0.8);
+      await backend.command({ action: "pause", fade: true, fadeSeconds: 3 });
+      await backend.command({ action: "pause" });
+      expect(backend.snapshot()).toMatchObject({ paused: true, fading: false });
+      expect(audios[0].volume).toBeCloseTo(0.8);
+      backend.dispose();
+    });
+
+    it("pauses normally where the volume cannot be changed", async () => {
+      const made = setup();
+      // An iPhone: the volume reads 1 whatever is written.
+      for (const audio of made.audios) Object.defineProperty(audio, "volume", { get: () => 1, set: () => {} });
+      await made.backend.command({ action: "play", tracks: [track("a")], index: 0 });
+      await settle();
+      expect(made.audios.length).toBeGreaterThan(0);
+      expect(made.backend.snapshot().canFade).toBe(false);
+      await made.backend.command({ action: "pause", fade: true, fadeSeconds: 3 });
+      expect(made.backend.snapshot()).toMatchObject({ paused: true });
+      made.backend.dispose();
+    });
+  });
+
   describe("pause after a queue entry", () => {
     it("rejects a stale current request after repeat-all wraps, while explicit upcoming IDs remain valid", async () => {
       const { backend } = setup();
