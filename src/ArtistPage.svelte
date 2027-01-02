@@ -1299,10 +1299,11 @@ import { compareTrackText } from "./lib/track-sort";
   }
 
   // Track lists use the shared Sort & filter controls; these adapt the page's own variables ("on this device" = Downloaded).
-  const trackLists = (id: string, firstLabel: string, availability: Partial<Record<TrackSortField, boolean>>, notes: boolean) => trackListSpec({
+  // The page keeps these lists' sort and filters itself, per artist: nothing is saved across artists.
+  const trackLists = (id: string, firstLabel: string, availability: Partial<Record<TrackSortField, boolean>>, notes: boolean): ListFilterSpec => ({ unsaved: true, ...trackListSpec({
     id, defaultSort: "sourceOrder", downloads: true, length: true, release: true, notes,
     sorts: trackSortChoices({ id: "sourceOrder", label: firstLabel }, availability, (field, label) => trackSortOptionLabel(availability as never, field as TrackSortField, label)),
-  });
+  }) });
   type OnDevice = "all" | "on-device" | "not-on-device";
   const asDownloaded = (value: OnDevice) => value === "on-device" ? "downloaded" : value === "not-on-device" ? "not-downloaded" : "all";
   const asOnDevice = (value: LegacyFilterVars["availability"]): OnDevice => value === "downloaded" ? "on-device" : value === "not-downloaded" ? "not-on-device" : "all";
