@@ -97,7 +97,9 @@ fn first_tape(shapes: [(usize, usize); 2], listed_backwards: bool) -> usize {
     let details = show_details(serde_json::from_value(row).unwrap(), &artist).unwrap();
     let json = serde_json::to_string(&details).unwrap().to_lowercase();
     assert!(!json.contains("rating") && !json.contains("soundboard"));
-    ids.iter().position(|id| *id == details.sources[0].id).unwrap()
+    ids.iter()
+        .position(|id| *id == details.sources[0].id)
+        .unwrap()
 }
 
 #[test]

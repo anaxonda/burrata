@@ -1053,7 +1053,7 @@ fn show(row: wire::Show, artist: &Artist) -> Option<Show> {
 
 fn show_details(row: wire::ShowDetails, artist: &Artist) -> Option<ShowDetails> {
     let show = show(row.show, artist)?;
-    let mut sources: Vec<(f64, usize, Source)> = Vec::new();
+    let mut sources: Vec<(bool, usize, Source)> = Vec::new();
     let raw_sources = row.sources.unwrap_or_default();
     let mut truncated = raw_sources.len() > MAX_SOURCES;
     let mut seen_sources = HashSet::new();
@@ -1108,6 +1108,7 @@ fn show_details(row: wire::ShowDetails, artist: &Artist) -> Option<ShowDetails> 
                 });
             }
         }
+        let playable = tracks.iter().filter(|track| track.playable).count();
         let every_song_plays = playable > 0 && playable == tracks.len();
         sources.push((
             every_song_plays,
@@ -1123,7 +1124,11 @@ fn show_details(row: wire::ShowDetails, artist: &Artist) -> Option<ShowDetails> 
     }
     // The page opens with the first: complete recordings (every song plays, and not a
     // fragment under three quarters of the fullest one), then more songs, then the id.
-    let fullest = sources.iter().map(|tape| tape.2.tracks.len()).max().unwrap_or(0);
+    let fullest = sources
+        .iter()
+        .map(|tape| tape.2.tracks.len())
+        .max()
+        .unwrap_or(0);
     let complete = |tape: &(bool, usize, Source)| tape.0 && tape.2.tracks.len() * 4 >= fullest * 3;
     sources.sort_by(|a, b| {
         (complete(b), b.1)
