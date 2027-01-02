@@ -157,6 +157,9 @@ it("uses only the party session for search, playback, history and ownership on t
   expect(button(".collection-play, .collection-shuffle")).toBeNull();
   button(".album-artist-link").click();
   await vi.waitFor(() => expect(button(".artist-page")?.textContent).toContain("Fixture biography"), { timeout: 4000 });
+  // A party guest has no Concerts: no tab to fail, and Relisten is not asked.
+  expect(button('[data-testid="artist-tab-concerts"]')).toBeNull();
+  expect(sent.map(row => row.name)).not.toContain("search_live_artists");
   expect(button(".collection-play, .collection-shuffle")).toBeNull();
   offline = true;
   await webDevice.party!.refresh();
