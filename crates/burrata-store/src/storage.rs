@@ -1182,12 +1182,21 @@ fn locally_derived(metadata: &serde_json::Value) -> bool {
             .is_some_and(|fields| fields.values().any(|field| *field == true))
 }
 
-/// A guest's playlist or a guests' queued song names it: kept, and outside the cap.
+/// The songs of a party's server output, which the saved playback queue does not hold.
+pub const GUEST_PARTY_SONGS: &str = "guest.partyOutputSongs.v1";
+
+/// Holds for a `provider_cache` key that a guest's playlist or a queue names now.
+const GUEST_PINNED: &str = "(EXISTS(SELECT 1 FROM playlist_guest_entries g
+     WHERE g.listing_id=provider_cache.key AND g.guest=1)
+ OR EXISTS(SELECT 1 FROM settings s
+     WHERE s.key IN ('nativePlaybackQueue.v1','guest.partyOutputSongs.v1')
+     AND instr(s.value,json_quote(provider_cache.key))>0))";
+
+/// A guest's playlist or a queue names it: kept, and outside the cap.
 fn guest_listing_pinned(conn: &Connection, id: &str) -> Result<bool> {
     conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM playlist_guest_entries WHERE listing_id=?1 AND guest=1)
-             OR EXISTS(SELECT 1 FROM provider_cache WHERE namespace=?2 AND key=?1)",
-        params![id, ai_match::GUEST_SONGS],
+        &format!("SELECT {GUEST_PINNED} FROM (SELECT ?1 AS key) provider_cache"),
+        [id],
         |r| r.get(0),
     )
     .map_err(err)
@@ -1210,16 +1219,12 @@ fn write_guest_listings(conn: &Connection, tracks: impl IntoIterator<Item = Trac
     }
     if written {
         conn.execute(
-            "DELETE FROM provider_cache WHERE namespace=?1 AND key IN (SELECT key FROM provider_cache
-             WHERE namespace=?1
-               AND key NOT IN (SELECT listing_id FROM playlist_guest_entries WHERE guest=1)
-               AND key NOT IN (SELECT key FROM provider_cache WHERE namespace=?3)
-             ORDER BY expires_at DESC,key LIMIT -1 OFFSET ?2)",
-            params![
-                GUEST_CATALOG_TRACKS,
-                GUEST_LISTING_LIMIT as i64,
-                ai_match::GUEST_SONGS
-            ],
+            &format!(
+                "DELETE FROM provider_cache WHERE namespace=?1 AND key IN (SELECT key FROM provider_cache
+                 WHERE namespace=?1 AND NOT {GUEST_PINNED}
+                 ORDER BY expires_at DESC,key LIMIT -1 OFFSET ?2)"
+            ),
+            params![GUEST_CATALOG_TRACKS, GUEST_LISTING_LIMIT as i64],
         )
         .map_err(err)?;
     }
@@ -19856,9 +19861,9 @@ mod tests {
             )
             .unwrap();
         assert!(store.public_catalog_track("itunes:2").unwrap().is_some());
-        // A guests' queued song is kept, however long unused, and does not count.
+        // A queued song is kept, however long unused, and does not count.
         store
-            .remember_guest_songs_from(["itunes:3"], "guest")
+            .set_json_preference(GUEST_PARTY_SONGS, &serde_json::json!(["itunes:3"]))
             .unwrap();
         store
             .lock_connection()
@@ -19879,6 +19884,14 @@ mod tests {
         assert!(store.public_catalog_track("itunes:1").unwrap().is_none());
         assert!(store.public_catalog_track("itunes:2").unwrap().is_some());
         assert!(store.public_catalog_track("itunes:3").unwrap().is_some());
+        // Ordinary cache cleanup keeps it too, and lets it go once it left the queue.
+        store.prune_provider_cache(1).unwrap();
+        assert!(store.public_catalog_track("itunes:3").unwrap().is_some());
+        store
+            .set_json_preference(GUEST_PARTY_SONGS, &serde_json::json!([]))
+            .unwrap();
+        store.prune_provider_cache(1).unwrap();
+        assert!(store.public_catalog_track("itunes:3").unwrap().is_none());
     }
 
     #[test]

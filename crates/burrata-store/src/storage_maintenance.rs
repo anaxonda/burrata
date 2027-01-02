@@ -436,8 +436,16 @@ impl Store {
         // non-ASCII metadata against a byte budget). The live total is read once; what is removed is
         // subtracted as it goes instead of scanning every payload again.
         const BYTES: &str = "COALESCE(SUM(length(CAST(payload AS BLOB))),0)";
-        const EXPIRED: &str =
-            "expires_at<=?1 AND expires_at<>?2 AND (namespace NOT LIKE 'library.%' OR namespace=?3)";
+        // A guest listing a playlist or queue names is no cache while it does.
+        let kept = format!(
+            "(namespace='{}' AND {})",
+            super::GUEST_CATALOG_TRACKS,
+            super::GUEST_PINNED
+        );
+        let expired = format!(
+            "expires_at<=?1 AND expires_at<>?2 AND (namespace NOT LIKE 'library.%' OR namespace=?3)
+             AND NOT {kept}"
+        );
         const BATCH: usize = 500;
         let conn = self.lock_connection()?;
         let tx = conn.unchecked_transaction().map_err(err)?;
@@ -454,7 +462,7 @@ impl Store {
         };
         let expired_bytes = tx
             .query_row(
-                &format!("SELECT {BYTES} FROM provider_cache WHERE {EXPIRED}"),
+                &format!("SELECT {BYTES} FROM provider_cache WHERE {expired}"),
                 params![now, PERMANENT, super::ai_match::SOULSEEK_QUESTIONS],
                 |row| row.get::<_, i64>(0),
             )
@@ -462,7 +470,7 @@ impl Store {
             .map_err(err)?;
         report.expired_deleted = tx
             .execute(
-                &format!("DELETE FROM provider_cache WHERE {EXPIRED}"),
+                &format!("DELETE FROM provider_cache WHERE {expired}"),
                 params![now, PERMANENT, super::ai_match::SOULSEEK_QUESTIONS],
             )
             .map_err(err)?;
@@ -473,9 +481,9 @@ impl Store {
             while size > target {
                 let victims: Vec<(String, String, u64)> = {
                     let mut stmt = tx
-                        .prepare_cached(
-                            "SELECT namespace,key,length(CAST(payload AS BLOB)) FROM provider_cache WHERE namespace NOT LIKE 'library.%' AND namespace<>?3 ORDER BY expires_at=?1, expires_at LIMIT ?2",
-                        )
+                        .prepare_cached(&format!(
+                            "SELECT namespace,key,length(CAST(payload AS BLOB)) FROM provider_cache WHERE namespace NOT LIKE 'library.%' AND namespace<>?3 AND NOT {kept} ORDER BY expires_at=?1, expires_at LIMIT ?2"
+                        ))
                         .map_err(err)?;
                     let rows = stmt
                         .query_map(

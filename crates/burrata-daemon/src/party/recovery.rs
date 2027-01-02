@@ -86,10 +86,15 @@ pub(super) struct Journal {
     path: PathBuf,
     key: hmac::Key,
     engine: Arc<PlaybackService>,
+    store: Arc<burrata_store::storage::Store>,
 }
 
 impl Journal {
-    fn open(web: &Web, engine: Arc<PlaybackService>) -> Option<Self> {
+    fn open(
+        web: &Web,
+        engine: Arc<PlaybackService>,
+        store: Arc<burrata_store::storage::Store>,
+    ) -> Option<Self> {
         let path = web.data_dir.join("party-v1.bin");
         let key_path = web.data_dir.join("party-v1.key");
         let bytes = match fs::read(&key_path) {
@@ -106,10 +111,31 @@ impl Journal {
             path,
             key: hmac::Key::new(hmac::HMAC_SHA256, &bytes),
             engine,
+            store,
         })
     }
 
+    /// Name the server output's songs, so their guest listings are kept while they are queued.
+    fn pin(&self, a: Option<&Active>) -> Result<(), String> {
+        let ids: Vec<&str> = a
+            .and_then(|a| a.output.as_ref())
+            .into_iter()
+            .flat_map(|out| out.rows.iter())
+            .filter_map(|row| row["track"]["id"].as_str())
+            .collect();
+        let value = json!(ids);
+        let kept = self
+            .store
+            .get_json_preference(burrata_store::storage::GUEST_PARTY_SONGS)?;
+        if kept.as_ref() != Some(&value) && (kept.is_some() || !ids.is_empty()) {
+            self.store
+                .set_json_preference(burrata_store::storage::GUEST_PARTY_SONGS, &value)?;
+        }
+        Ok(())
+    }
+
     fn save(&self, a: &Active) -> Result<(), String> {
+        self.pin(Some(a))?;
         let queue = if a.output.is_none() {
             self.engine.flush_checkpoint_for_exit();
             self.engine.party_queue_identity()
@@ -299,7 +325,10 @@ impl Party {
             return;
         }
         let b = self.bound.get().unwrap();
-        let journal = ctx.playback.clone().and_then(|e| Journal::open(&b.web, e));
+        let journal = ctx
+            .playback
+            .clone()
+            .and_then(|e| Journal::open(&b.web, e, ctx.store.clone()));
         let recovered = match &journal {
             Some(j) => j.read(ctx, b).await,
             None => None,
@@ -366,6 +395,9 @@ impl Party {
 
     pub(super) fn clear_checkpoint(&self) {
         if let Some(j) = self.recovery.get() {
+            if let Err(e) = j.pin(None) {
+                eprintln!("Party songs were not released: {e}");
+            }
             if let Err(e) = fs::remove_file(&j.path) {
                 if e.kind() != std::io::ErrorKind::NotFound {
                     let _ = write_atomic(&j.path, &[]);
