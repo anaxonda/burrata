@@ -346,7 +346,10 @@ impl NetworkShare {
             }
             None => {
                 let running = visibility::Running {
-                    tailscale_ip: burrata_daemon::tailscale::own_ipv4(),
+                    tailscale_ip: tokio::task::spawn_blocking(burrata_daemon::tailscale::own_ipv4)
+                        .await
+                        .ok()
+                        .flatten(),
                     lan_ip: visibility::desktop_lan_ip(),
                     ..Default::default()
                 };
@@ -389,7 +392,7 @@ impl NetworkShare {
                 json!({"tailscale": was.tailscale, "localNetwork": was.local_network});
         }
         let running = visibility::Running {
-            tailscale_ip: burrata_daemon::tailscale::own_ipv4(),
+            tailscale_ip: burrata_daemon::tailscale::own_ipv4_to_bind().await,
             lan_ip: visibility::desktop_lan_ip(),
             port: config.port,
             ..Default::default()
@@ -678,8 +681,9 @@ pub(crate) async fn party_tool(
     name: &str,
     arguments: Value,
 ) -> Result<Value, burrata_service::page_requests::ToolError> {
-    let share = global()
-        .ok_or_else(|| burrata_service::page_requests::ToolError::failed("Share on network is not ready"))?;
+    let share = global().ok_or_else(|| {
+        burrata_service::page_requests::ToolError::failed("Share on network is not ready")
+    })?;
     share
         .party(name, arguments)
         .await
