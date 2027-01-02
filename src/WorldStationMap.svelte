@@ -6,8 +6,8 @@
   import MenuIcon from "./MenuIcon.svelte";
   import PlaceMap, { type MapLayer } from "./PlaceMap.svelte";
   import { call } from "./lib/api";
-  import type { MapProjection, MapView } from "./lib/radio-map";
-  import { drawGroups, groupAt, groupLevel, groupWorld, readWorld, visibleStations, zoomIntoGroup,
+  import { maxMapZoom, type MapProjection, type MapView } from "./lib/radio-map";
+  import { drawGroups, groupAt, groupLevel, groupMembers, groupWorld, readWorld, visibleStations, zoomIntoGroup,
     type Group, type World, type WorldStationList } from "./lib/radio-world";
 
   const stationPageSize = 24;
@@ -15,7 +15,7 @@
     view: MapView;
     projection: MapProjection;
     expanded?: boolean;
-    saved?: readonly { id: string }[];
+    saved?: readonly RadioStation[];
     savedOnly?: boolean;
     onView: (view: MapView) => void;
     onOpen: (station: RadioStation) => void;
@@ -37,21 +37,40 @@
   onMount(() => { void load(); });
 
   const savedIds = $derived(new Set(saved.map(station => station.id)));
-  const world = $derived(list ? readWorld(list, savedIds) : undefined);
+  // Until the list arrives (or when it cannot), the saved stations that say where they are.
+  const own = $derived.by((): WorldStationList => {
+    const placed = saved.filter(station => station.id.startsWith("rb:") && station.id.length === 39 &&
+      typeof station.location?.latitude === "number" && typeof station.location.longitude === "number");
+    return { fetchedAt: 0, ids: placed.map(station => station.id.slice(3)).join(""),
+      names: placed.map(station => station.name.replace(/\s+/g, " ")).join("\n"),
+      countries: placed.map(station => (station.location!.countryCode ?? "").padEnd(2).slice(0, 2)).join(""),
+      points: placed.flatMap(station => [station.location!.latitude! * 1000, station.location!.longitude! * 1000]) };
+  });
+  const world = $derived(readWorld(list ?? own, savedIds));
   const include = $derived.by(() => {
     const current = world;
-    return current && savedOnly ? (index: number) => current.saved[index] === 1 : undefined;
+    return savedOnly ? (index: number) => current.saved[index] === 1 : undefined;
   });
-  const unplaced = $derived(world ? savedIds.size - world.saved.reduce((sum, value) => sum + value, 0) : 0);
+  const unplaced = $derived(list ? savedIds.size - world.saved.reduce((sum, value) => sum + value, 0) : 0);
 
   // Groups are worked out once per zoom step and width, never while dragging.
   const cache = $derived.by(() => { void world; void include; return new Map<string, Group[]>(); });
   function groups(level: number, width: number) {
     const key = `${level}/${Math.round(width / 40)}`;
     let found = cache.get(key);
-    if (!found && world) cache.set(key, found = groupWorld(world, level, width, include));
-    return found ?? [];
+    if (!found) cache.set(key, found = groupWorld(world, level, width, include));
+    return found!;
   }
+  // The other zoom steps are worked out one per task once the list is in, so no zoom waits for them.
+  let preparing: ReturnType<typeof setTimeout> | undefined;
+  function prepare(level = 1) {
+    preparing = setTimeout(() => {
+      if (!size.width) return;
+      groups(level, size.width);
+      if (level < maxMapZoom) prepare(level * 2);
+    }, 50);
+  }
+  $effect(() => { void cache; if (list) prepare(); return () => clearTimeout(preparing); });
 
   let size = { width: 0, height: 0 };
   const layer: MapLayer = $derived.by(() => {
@@ -59,7 +78,6 @@
     void include;
     return (context, at, mode, width, height) => {
       if (size.width !== width) { size = { width, height }; settle(); } else size = { width, height };
-      if (!current) return context.clearRect(0, 0, width, height);
       const style = getComputedStyle(context.canvas);
       drawGroups(context, groups(groupLevel(at.zoom), width), at, mode, width, height, {
         pin: style.getPropertyValue("--map-pin") || "#3d8bfd",
@@ -78,7 +96,7 @@
   function settle(wait = 0) {
     clearTimeout(timer);
     timer = setTimeout(() => {
-      shown = world && size.width ? visibleStations(world, view, projection, size.width, size.height, include) : [];
+      shown = size.width ? visibleStations(world, view, projection, size.width, size.height, include) : [];
       limit = stationPageSize;
     }, wait);
   }
@@ -87,12 +105,13 @@
 
   let pickedList = $state<HTMLUListElement>();
   async function tap(x: number, y: number, width: number, height: number) {
-    if (!world) return;
-    const group = groupAt(groups(groupLevel(view.zoom), width), x, y, view, projection, width, height);
+    const level = groupLevel(view.zoom);
+    const group = groupAt(groups(level, width), x, y, view, projection, width, height);
     if (!group) { picked = undefined; return; }
-    const closer = zoomIntoGroup(world, group, view, width);
+    const members = groupMembers(world, group, level, width, include);
+    const closer = zoomIntoGroup(world, group, members, view, width);
     if (closer) { picked = undefined; onView(closer); return; }
-    picked = group.members;
+    picked = members;
     await tick();
     pickedList?.scrollIntoView?.({ block: "nearest" });
   }
@@ -129,9 +148,10 @@
     pinLabel={() => ""} groupLabel={() => ""} controlsLabel="Station map controls" onSelect={() => {}} {onView} />
   {#if failed}
     <p class="world-status" role="alert">Could not load the stations. <button type="button" onclick={() => void load()}>Retry</button></p>
-  {:else if !world}
+  {:else if !list}
     <p class="world-status" role="status">Loading stations around the world…</p>
-  {:else}
+  {/if}
+  {#if list || world.count}
     <div class="world-heading">
       <h2>{count.toLocaleString()} {count === 1 ? "station" : "stations"} {picked ? "here" : "in view"}</h2>
       {#if picked}<button type="button" onclick={() => { picked = undefined; }}>Show all in view</button>{/if}

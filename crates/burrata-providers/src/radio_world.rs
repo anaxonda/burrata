@@ -256,20 +256,24 @@ async fn download_from(server: &str) -> Result<WorldStations, String> {
     let mut response = crate::radio::radio_http_client(Duration::from_secs(60))?
         .get(format!("{server}/json/stations/search"))
         .query(&[("has_geo_info", "true"), ("hidebroken", "true")])
+        // About a fifth of the size on the wire. Asked for here alone, so no other request changes.
+        .header(reqwest::header::ACCEPT_ENCODING, "gzip")
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
         .map_err(failed)?;
+    let packed = response
+        .headers()
+        .get(reqwest::header::CONTENT_ENCODING)
+        .is_some_and(|encoding| encoding == "gzip");
     let (chunks, from) = mpsc::sync_channel::<Vec<u8>>(4);
     let parsing = tokio::task::spawn_blocking(move || {
-        parse(
-            Chunks {
-                from,
-                chunk: Vec::new(),
-                at: 0,
-            },
-            now(),
-        )
+        let chunks = Chunks {
+            from,
+            chunk: Vec::new(),
+            at: 0,
+        };
+        parse(unpacked(chunks, packed), now())
     });
     let mut received = 0usize;
     while let Some(chunk) = response.chunk().await.map_err(failed)? {
@@ -291,6 +295,15 @@ async fn download_from(server: &str) -> Result<WorldStations, String> {
     parsing
         .await
         .map_err(|_| "Could not read the station list".to_string())?
+}
+
+/// The reply as text, still within the download limit after unpacking.
+fn unpacked(reply: impl Read + 'static, packed: bool) -> Box<dyn Read> {
+    if packed {
+        Box::new(flate2::read::MultiGzDecoder::new(reply).take(MAX_BYTES as u64))
+    } else {
+        Box::new(reply)
+    }
 }
 
 /// The kept list, when it is whole: every column must speak of the same stations.
@@ -326,6 +339,16 @@ fn due(world: &WorldStations) -> bool {
     now().saturating_sub(world.fetched_at) >= REFRESH_AFTER
 }
 
+/// Android's own metered-network check; other devices count as unmetered.
+fn unmetered() -> bool {
+    #[cfg(target_os = "android")]
+    return burrata_core::audio_quality::UNMETERED_NOW
+        .get()
+        .is_none_or(|check| check());
+    #[cfg(not(target_os = "android"))]
+    true
+}
+
 /// The kept list, or a first download. A list older than a week is returned at once and replaced
 /// behind it; when that fails it simply stays.
 pub async fn stations(directory: PathBuf) -> Result<Arc<WorldStations>, String> {
@@ -336,7 +359,8 @@ pub async fn stations(directory: PathBuf) -> Result<Arc<WorldStations>, String> 
         .await
         .map_err(|_| "Could not read the station list".to_string())?;
     if let Some(world) = kept {
-        if due(&world) {
+        // On mobile data the old list stays; it is replaced on a later visit over Wi-Fi.
+        if due(&world) && unmetered() {
             tokio::spawn(async move {
                 if let Ok(_one) = ONE_DOWNLOAD.try_lock() {
                     if let Ok(fresh) = download().await {
@@ -459,6 +483,21 @@ mod tests {
         assert!(due(&world));
         world.fetched_at = now();
         assert!(!due(&world));
+    }
+
+    #[test]
+    fn a_packed_reply_is_unpacked() {
+        let list = Value::Array(vec![row(
+            "96062001-0601-11e8-ae97-52543be04c81",
+            1,
+            "60",
+            "https://radio.example.com/live",
+        )])
+        .to_string();
+        let mut packed = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+        std::io::Write::write_all(&mut packed, list.as_bytes()).unwrap();
+        let packed = std::io::Cursor::new(packed.finish().unwrap());
+        assert_eq!(parse(unpacked(packed, true), 0).unwrap().names, "Station 1");
     }
 
     #[test]

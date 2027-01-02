@@ -56,37 +56,49 @@ export interface Group {
   x: number;
   y: number;
   count: number;
-  saved: number;
-  /** Station indexes, most listened first. */
-  members: number[];
+  /** Saved stations are never counted in with others: a group is all saved (one place) or none. */
+  saved: boolean;
+  /** The first station; the rest are looked up only when the group is tapped. */
+  first: number;
 }
 
 /** The zoom a set of groups is worked out for: halves, so that groups hold still between steps. */
 export const groupLevel = (zoom: number) => Math.min(maxMapZoom, 2 ** Math.floor(Math.log2(Math.max(1, zoom))));
 
+function cells(level: number, width: number) {
+  const columns = Math.max(1, Math.round(width * level / groupSize)), rows = Math.max(1, Math.round(columns / 2));
+  return (world: World, i: number) => world.saved[i] ? -1 - (world.y[i]! * 180_000 | 0) * 360_001 - (world.x[i]! * 360_000 | 0)
+    : Math.min(rows - 1, world.y[i]! * rows | 0) * columns + Math.min(columns - 1, world.x[i]! * columns | 0);
+}
+
 /** Stations sharing a square of the flat map at this zoom. The globe draws the same groups. */
 export function groupWorld(world: World, level: number, width: number, include?: (index: number) => boolean): Group[] {
-  const columns = Math.max(1, Math.round(width * level / groupSize)), rows = Math.max(1, Math.round(columns / 2));
-  const cells = new Map<number, Group>();
-  for (let i = 0; i < world.x.length; i++) {
+  const cell = cells(level, width), found = new Map<number, Group>();
+  for (let i = 0; i < world.count; i++) {
     if (include && !include(i)) continue;
-    const x = world.x[i]!, y = world.y[i]!;
-    const key = Math.min(rows - 1, Math.floor(y * rows)) * columns + Math.min(columns - 1, Math.floor(x * columns));
-    let group = cells.get(key);
-    if (!group) cells.set(key, group = { x: 0, y: 0, count: 0, saved: 0, members: [] });
-    group.x += x;
-    group.y += y;
+    const key = cell(world, i);
+    let group = found.get(key);
+    if (!group) found.set(key, group = { x: 0, y: 0, count: 0, saved: world.saved[i] === 1, first: i });
+    group.x += world.x[i]!;
+    group.y += world.y[i]!;
     group.count++;
-    group.saved += world.saved[i]!;
-    group.members.push(i);
   }
-  const groups = [...cells.values()];
+  const groups = [...found.values()];
   for (const group of groups) {
     group.x /= group.count;
     group.y /= group.count;
   }
-  // Drawn in this order, so that groups with a saved station end up on top.
-  return groups.sort((a, b) => a.saved - b.saved);
+  // Drawn in this order, so that saved stations are on top of everything.
+  return groups.sort((a, b) => Number(a.saved) - Number(b.saved));
+}
+
+/** The stations of one group, most voted first. */
+export function groupMembers(world: World, group: Group, level: number, width: number, include?: (index: number) => boolean): number[] {
+  const cell = cells(level, width), key = cell(world, group.first), members: number[] = [];
+  for (let i = group.first; i < world.count && members.length < group.count; i++) {
+    if ((!include || include(i)) && cell(world, i) === key) members.push(i);
+  }
+  return members;
 }
 
 function projected(point: { x: number; y: number }, view: MapView, projection: MapProjection, width: number, height: number) {
@@ -122,7 +134,7 @@ function heart(context: CanvasRenderingContext2D, x: number, y: number, size: nu
   context.closePath();
 }
 
-/** One canvas, no element per station. A saved station is a heart, also inside a group. */
+/** One canvas, no element per station. A saved station is a heart at every zoom. */
 export function drawGroups(context: CanvasRenderingContext2D, groups: readonly Group[], view: MapView, projection: MapProjection,
   width: number, height: number, colours: GroupColours) {
   context.clearRect(0, 0, width, height);
@@ -130,41 +142,41 @@ export function drawGroups(context: CanvasRenderingContext2D, groups: readonly G
   context.textAlign = "center";
   context.textBaseline = "middle";
   context.lineWidth = 2;
+  context.fillStyle = colours.pin;
+  context.strokeStyle = colours.ink;
+  // Single stations share one path: thousands can be on screen at once.
+  const marked: [Group, number, number][] = [];
+  context.beginPath();
   for (const group of groups) {
     const at = projected(group, view, projection, width, height);
     if (!at) continue;
+    if (group.count === 1 && !group.saved) {
+      context.moveTo(at.x + radius(1), at.y);
+      context.arc(at.x, at.y, radius(1), 0, Math.PI * 2);
+    } else marked.push([group, at.x, at.y]);
+  }
+  context.fill();
+  context.stroke();
+  for (const [group, x, y] of marked) {
+    const label = group.count === 1 ? "" : `${group.count}`;
     context.fillStyle = colours.pin;
-    context.strokeStyle = colours.ink;
-    if (group.count === 1) {
-      if (group.saved) heart(context, at.x, at.y, 8);
-      else {
-        context.beginPath();
-        context.arc(at.x, at.y, radius(1), 0, Math.PI * 2);
-      }
-      context.fill();
-      context.stroke();
-      continue;
+    context.strokeStyle = group.saved ? colours.edge : colours.ink;
+    if (group.saved) heart(context, x, y, label ? 13 : 8);
+    else {
+      const round = radius(group.count), half = Math.max(round, label.length * 3.4 + 5);
+      context.beginPath();
+      context.roundRect(x - half, y - round, half * 2, round * 2, round);
     }
-    const label = group.saved ? `${group.count} · ${group.saved}` : `${group.count}`;
-    const half = Math.max(radius(group.count), label.length * 3.4 + 5 + (group.saved ? 6 : 0)), round = radius(group.count);
-    context.beginPath();
-    context.roundRect(at.x - half, at.y - round, half * 2, round * 2, round);
     context.fill();
     context.stroke();
-    if (group.saved) {
-      context.strokeStyle = colours.edge;
-      context.stroke();
-    }
-    context.fillStyle = colours.ink;
-    context.fillText(label, at.x - (group.saved ? 6 : 0), at.y);
-    if (group.saved) {
-      heart(context, at.x - 6 + label.length * 3.4 + 7, at.y - 1, 4);
-      context.fill();
+    if (label) {
+      context.fillStyle = colours.ink;
+      context.fillText(label, x, y);
     }
   }
 }
 
-/** The group under a tap, nearest first. */
+/** The group under a tap, nearest first; of two at one spot, the one drawn on top. */
 export function groupAt(groups: readonly Group[], x: number, y: number, view: MapView, projection: MapProjection,
   width: number, height: number): Group | undefined {
   let found: Group | undefined, best = 22 * 22;
@@ -178,11 +190,11 @@ export function groupAt(groups: readonly Group[], x: number, y: number, view: Ma
 }
 
 /** Closer in on a tapped group until it comes apart; null when only a list can show its stations. */
-export function zoomIntoGroup(world: World, group: Group, view: MapView, width: number): MapView | null {
+export function zoomIntoGroup(world: World, group: Group, members: readonly number[], view: MapView, width: number): MapView | null {
   if (group.count < 2) return null;
-  const members = new Set(group.members);
+  const among = new Set(members);
   for (let level = groupLevel(view.zoom) * 2; level <= maxMapZoom; level *= 2) {
-    const parts = groupWorld(world, level, width, index => members.has(index));
+    const parts = groupWorld(world, level, width, index => among.has(index));
     if (parts.length > 1) return { x: group.x, y: group.y, zoom: level };
   }
   return null;

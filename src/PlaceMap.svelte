@@ -164,7 +164,7 @@
           onpointerdown={event => { pressed = { x: event.clientX, y: event.clientY }; }}
           onclick={event => {
             // A mouse click; touches arrive through the gestures.
-            if ((event as PointerEvent).pointerType === "touch" || !pressed || Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) > 5) return;
+            if (("pointerType" in event && event.pointerType === "touch") || !pressed || Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) > 5) return;
             const rect = event.currentTarget.getBoundingClientRect();
             if (rect.width && rect.height) point({ x: (event.clientX - rect.left) / rect.width, y: (event.clientY - rect.top) / rect.height });
           }}></canvas>

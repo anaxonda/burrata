@@ -66,7 +66,7 @@
     maxLookups?: number;
     map?: { onOpen: (station: RadioStation) => void; onPlay?: (station: RadioStation) => void;
       /** Marked on the world map. Left out where the caller has none of their own. */
-      saved?: readonly { id: string }[] };
+      saved?: readonly RadioStation[] };
   } = $props();
 
   const kept = untrack(() => initial);
@@ -135,6 +135,8 @@
   const values = (text: string) => text.split(",").map(value => value.trim()).filter(Boolean);
   const lookups = (country: string, tag: string, all: boolean) => Math.max(1, values(country).length) * (all ? 1 : Math.max(1, values(tag).length));
   // The app's filter window; each search goes online, so nothing is sent before "Show results".
+  // With nothing typed or chosen, the map and globe hold every located station.
+  const worldMap = $derived(Boolean(map) && mapOpen && browseWorldwide && worldDraft && !regionFilter);
   const filterSpec: ListFilterSpec = $derived({
     id: "radio-directory",
     extras: [
@@ -159,8 +161,6 @@
   });
   const filterState: ListFilterState = $derived({ ...defaultState(filterSpec),
     extras: { country: countryFilter, genre: tagFilter, match: allGenres ? "all" : "any", region: regionFilter, saved: savedOnly ? "only" : "" } });
-  // With nothing typed or chosen, the map and globe hold every located station.
-  const worldMap = $derived(Boolean(map) && mapOpen && browseWorldwide && worldDraft && !regionFilter);
   const mapName = $derived(mapProjection === "globe" ? "station globe" : "station map");
   const worldStatus = $derived(browseWorldwide && worldDraft && (loadingWorldwide || failedWorldwide || (searched && resultFromWorldwide && !currentResults.length)));
 
