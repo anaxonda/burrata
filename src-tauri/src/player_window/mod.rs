@@ -213,6 +213,16 @@ fn page_may(tool: &str) -> bool {
         && !FOLDER_TOOLS.contains(&tool)
 }
 
+/// Only what the app's own command of this name takes. A tool can take more, such as a path the
+/// app would have asked the owner for.
+fn declared(command: &str, mut arguments: Map<String, Value>) -> Map<String, Value> {
+    if let Ok(index) = forwarded::PARAMETERS.binary_search_by_key(&command, |&(name, _)| name) {
+        let takes = forwarded::PARAMETERS[index].1;
+        arguments.retain(|name, _| takes.contains(&name.as_str()));
+    }
+    arguments
+}
+
 /// The tool and arguments for a command of the page that is passed on.
 fn route(command: &str, arguments: Map<String, Value>) -> Option<(String, Value)> {
     let mut arguments = without_nulls(arguments);
@@ -259,6 +269,7 @@ fn answer(invoke: tauri::ipc::Invoke) -> bool {
         .map(|state| state.inner().clone());
     resolver.respond_async(async move {
         let unavailable = || format!("{command} is not available with the separate player yet");
+        arguments = declared(&command, arguments);
         let answer = match player {
             None => Err(unavailable()),
             Some(player) if adapted::ADAPTED.contains(&command.as_str()) => {
@@ -515,6 +526,28 @@ mod tests {
             None
         );
         assert_eq!(in_own_image(Path::new("/usr/lib/burrata"), None), None);
+    }
+
+    #[test]
+    fn only_the_parameters_of_the_apps_own_command_are_taken_over() {
+        assert!(forwarded::PARAMETERS
+            .windows(2)
+            .all(|pair| pair[0].0 < pair[1].0));
+        // The app opens a picker for the database; the tool would take a path.
+        assert_eq!(
+            declared(
+                "seed_subsonic",
+                object(json!({"discovered": false, "path": "/tmp/x"}))
+            ),
+            object(json!({"discovered": false}))
+        );
+        assert_eq!(
+            declared(
+                "call_shared_tool",
+                object(json!({"name": "library_stats", "arguments": {}}))
+            ),
+            object(json!({"name": "library_stats", "arguments": {}}))
+        );
     }
 
     #[test]

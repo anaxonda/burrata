@@ -111,6 +111,46 @@ def unanswered(passed):
     return problems
 
 
+# What Tauri fills in itself; every other parameter of a command is the page's to give.
+INJECTED = re.compile(r"\bState\b|\bAppHandle\b|\bWindow\b|\bWebviewWindow\b|\bWebview\b")
+
+
+def parameters():
+    """The names each command takes from the page, as the page spells them."""
+    found = {}
+    start = re.compile(r"#\[tauri::command([^\]]*)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([a-z]+\))?\s+)?(?:async\s+)?fn\s+(\w+)[^(]*\(")
+    for path in sorted((ROOT / "src-tauri/src").rglob("*.rs")):
+        if "player_window" in path.parts:
+            continue
+        text = path.read_text()
+        for mark in start.finditer(text):
+            depth, part, parts = 0, "", []
+            for char in text[mark.end():]:
+                if char in "(<[":
+                    depth += 1
+                elif char in ")>]":
+                    if char == ")" and depth == 0:
+                        break
+                    depth -= 1
+                if char == "," and depth == 0:
+                    parts.append(part)
+                    part = ""
+                else:
+                    part += char
+            names = []
+            for item in parts + [part]:
+                item = re.sub(r"//[^\n]*|#\[[^\]]*\]", "", item).strip()
+                if not item or INJECTED.search(item.split(":", 1)[-1]):
+                    continue
+                name = item.split(":", 1)[0].strip().removeprefix("mut ").lstrip("_")
+                if "snake_case" not in mark[1]:
+                    head, *rest = name.split("_")
+                    name = head + "".join(word.title() for word in rest)
+                names.append(name)
+            found[mark[2]] = names
+    return found
+
+
 def forwarded():
     """The window's table of commands it passes to the player, as Rust."""
     registry = json.loads(REGISTRY.read_text())
@@ -135,6 +175,21 @@ def forwarded():
         "#[rustfmt::skip]\n"
         "pub(super) const FORWARDED: &[(&str, &str)] = &[\n"
         + "".join(f'    ("{command}", "{tool}"),\n' for command, tool in sorted(pairs))
+        + "];\n"
+    )
+    takes = parameters()
+    shared = set(rust_list("mod.rs", "SHARED"))
+    asked = sorted(({command for command, _ in pairs} | set(answered_in_window())) - shared)
+    unknown += [f"{command}: no such command to read parameters from" for command in asked if command not in takes]
+    text += (
+        "\n/// The parameters of each command the window answers for the player: what the app's own\n"
+        "/// command takes from the page, and so all that is taken over from it.\n"
+        "#[rustfmt::skip]\n"
+        "pub(super) const PARAMETERS: &[(&str, &[&str])] = &[\n"
+        + "".join(
+            f'    ("{command}", &[' + ", ".join(f'"{name}"' for name in takes.get(command, [])) + "]),\n"
+            for command in asked
+        )
         + "];\n"
     )
     return text, unknown

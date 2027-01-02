@@ -15,12 +15,14 @@ pub(super) const NATIVE: &[&str] = &[
     "create_backup",
     "export_backup_settings",
     "export_current_track_lyrics_text",
+    "export_playback_diagnostics",
     "inspect_backup",
     "inspect_backup_settings",
     "open_in_file_manager",
     "open_in_mpv",
     "register_browser_host",
     "remote_set_enabled",
+    "seed_subsonic",
     "unregister_browser_host",
 ];
 
@@ -32,6 +34,7 @@ enum Pick {
     Folder(&'static str),
     File((&'static str, &'static str)),
     Save((&'static str, &'static str), &'static str),
+    Strawberry,
 }
 
 /// What the owner chose, or `None` when the dialog was closed.
@@ -41,6 +44,9 @@ async fn pick(app: &tauri::AppHandle, pick: Pick) -> Result<Option<PathBuf>, Str
         let dialog = app.dialog().file();
         let chosen = match pick {
             Pick::Folder(title) => dialog.set_title(title).blocking_pick_folder(),
+            Pick::Strawberry => dialog
+                .add_filter("Strawberry database", &["db", "sqlite", "sqlite3"])
+                .blocking_pick_file(),
             Pick::File((name, extension)) => {
                 dialog.add_filter(name, &[extension]).blocking_pick_file()
             }
@@ -161,6 +167,33 @@ pub(super) async fn run(
                 return Ok(Value::Null);
             };
             player.call(command, json!({"path": text(path)?})).await
+        }
+        // The app asks for the database itself; a path is never taken from the page.
+        "seed_subsonic" => {
+            let discovered = a.get("discovered").is_some_and(|value| value == true);
+            let mut arguments = Map::new();
+            arguments.insert("discovered".into(), discovered.into());
+            if !discovered {
+                let Some(path) = pick(app, Pick::Strawberry).await? else {
+                    return Ok(Value::Null);
+                };
+                arguments.insert("path".into(), text(path)?.into());
+            }
+            player.call("seed_subsonic", Value::Object(arguments)).await
+        }
+        // The player writes no file at a place of the page's choosing: the window saves it.
+        "export_playback_diagnostics" => {
+            let result = player
+                .call("export_playback_diagnostics", Value::Object(a))
+                .await?;
+            let file = Pick::Save(("JSON report", "json"), "burrata-playback-diagnostics.json");
+            let Some(path) = pick(app, file).await? else {
+                return Ok(json!({"cancelled": true}));
+            };
+            let bytes = serde_json::to_vec_pretty(&result["report"])
+                .map_err(|_| "Could not serialize diagnostic report")?;
+            std::fs::write(&path, bytes).map_err(|_| "Could not write diagnostic report")?;
+            Ok(json!({"cancelled": false, "path": text(path)?, "eventCount": result["eventCount"]}))
         }
         "export_backup_settings" => {
             let file = Pick::Save(SETTINGS, "Burrata-settings.json");
