@@ -2119,6 +2119,92 @@ async fn spotify_call(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_guest_saves_a_song_the_host_never_saw_and_hears_the_same_either_way() {
+    use crate::{guest_access::GuestPermissions, tokens::Tier};
+    let song = Track {
+        id: "youtube:neverSeen01".into(),
+        provider: "youtube".into(),
+        provider_id: "neverSeen01".into(),
+        title: "Public song".into(),
+        artist: "Public artist".into(),
+        ..Default::default()
+    };
+    let mut replies = Vec::new();
+    for owned in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = crate::DaemonConfig::new(dir.path().join("data"));
+        config.start_playback = false;
+        config.use_memory_credentials();
+        let daemon = crate::start(config).await.unwrap();
+        let store = &daemon.service.ctx.store;
+        store.cache_guest_lookup(&song).unwrap();
+        if owned {
+            store
+                .save_track(&Track {
+                    title: "Private host edit".into(),
+                    ..song.clone()
+                })
+                .unwrap();
+        } else {
+            assert!(store.get_track(&song.id).unwrap().is_none());
+        }
+        let remote = crate::remote_http::RemoteState::new(
+            daemon.service.clone(),
+            daemon.devices.clone(),
+            crate::remote::RemotePolicy {
+                remote_manage: false,
+            },
+            Arc::new(StreamSigner::new(vec![1; 32], daemon.devices.clone())),
+        );
+        let (_, token) = daemon
+            .devices
+            .create_guest(
+                "guest-saver",
+                Tier::Read,
+                None,
+                Some(GuestPermissions {
+                    save_playlists_on_server: true,
+                    ..may_save(false)
+                }),
+            )
+            .unwrap();
+        let reserved = spotify_call(
+            &remote,
+            &token,
+            "create_playlist",
+            serde_json::json!({"name":"Mine"}),
+        )
+        .await;
+        let id = reserved
+            .split("\"playlistId\":\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or_else(|| panic!("{reserved}"))
+            .to_owned();
+        let saved = spotify_call(
+            &remote,
+            &token,
+            "add_tracks_to_playlist",
+            serde_json::json!({"playlistId":id,"trackIds":[song.id]}),
+        )
+        .await;
+        assert!(saved.contains("\"added\":1"), "{saved}");
+        replies.push(saved.replace(&id, "playlist"));
+        let kept = store.get_track(&song.id).unwrap().unwrap();
+        assert_eq!(
+            kept.title,
+            if owned {
+                "Private host edit"
+            } else {
+                "Public song"
+            }
+        );
+        daemon.shutdown().await;
+    }
+    assert_eq!(replies[0], replies[1]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn spotify_public_search_excludes_playlist_bindings_and_edit_state() {
     use crate::guest_access::SpotifyAccess;
     use serde_json::json;

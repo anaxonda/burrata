@@ -7804,11 +7804,13 @@ impl Store {
             if !allowed {
                 return Err("Unshared listing".into());
             }
-            tx.execute("INSERT INTO playlist_ordered_entries(collection_id,position,listing_id,occurrence_id) VALUES(?1,?2,?3,?4)",params![id,position,listing,uuid::Uuid::new_v4().to_string()]).map_err(err)?;
-            // A guest's entry never grants anyone the host's copy.
+            // The entry refers to a catalog row: a song the host never saw gets one from the
+            // checked listing, in the same transaction. A row already there is left as it is.
             if let Some(found) = Self::public_listing(&tx, listing)?.filter(|_| *public) {
                 insert_missing_listings(&tx, [&found])?;
             }
+            // A guest's entry never grants anyone the host's copy.
+            tx.execute("INSERT INTO playlist_ordered_entries(collection_id,position,listing_id,occurrence_id) VALUES(?1,?2,?3,?4)",params![id,position,listing,uuid::Uuid::new_v4().to_string()]).map_err(err)?;
             tx.execute("INSERT OR REPLACE INTO playlist_guest_entries(collection_id,listing_id,guest) VALUES(?1,?2,1)",params![id,listing]).map_err(err)?;
             tx.execute("INSERT OR IGNORE INTO collection_members(collection_id,recording_id,position) SELECT ?1,recording_id,?2 FROM catalog_listings WHERE id=?3",params![id,position,listing]).map_err(err)?;
         }
