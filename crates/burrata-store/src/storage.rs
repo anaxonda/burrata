@@ -3962,6 +3962,7 @@ impl Store {
                     | "itunes"
                     | "deezer"
                     | "musicbrainz"
+                    | "relisten"
             )
         {
             return Ok(None);
@@ -4003,6 +4004,18 @@ impl Store {
                     u.to_string()
                 })
                 .unwrap_or_default(),
+            // The public concert page and the tape chosen on it.
+            "relisten" => url::Url::parse(&url)
+                .ok()
+                .filter(|u| {
+                    u.scheme() == "https"
+                        && u.username().is_empty()
+                        && u.password().is_none()
+                        && u.port().is_none()
+                        && u.host_str() == Some("relisten.net")
+                })
+                .map(String::from)
+                .unwrap_or_default(),
             _ => String::new(),
         };
         // Older imports can carry field-level overrides directly in a listing.
@@ -4022,6 +4035,7 @@ impl Store {
             title: text("title").unwrap_or_default(),
             artist: text("artist").unwrap_or_default(),
             album: text("album"),
+            version: text("version").filter(|_| provider == "relisten"),
             duration_seconds: metadata["durationSeconds"]
                 .as_f64()
                 .filter(|_| public("durationSeconds")),
