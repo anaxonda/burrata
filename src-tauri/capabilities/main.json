@@ -435,6 +435,7 @@
     "allow-export-backup-settings",
     "allow-preview-backup-restore",
     "allow-submit-backup-checkpoint",
+    "allow-closed-window-report",
     "allow-inspect-backup-settings",
     "allow-apply-backup-settings",
     "allow-get-local-waveform-analysis",

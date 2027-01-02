@@ -867,6 +867,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   };
   import { call, desktop, playable, listen, capabilities, supports, transport } from "./lib/api";
   import { watchWindowIdle } from "./lib/window-idle.svelte";
+  import { takeReopenState, watchClosedWindow } from "./lib/closed-window";
   import { stepMotion } from "./lib/step-motion";
   import { confirmDialog } from "./lib/confirm.svelte";
   /** True only inside the Tauri app (the startup handshake, backup hydration and native playback adoption are desktop-only). */
@@ -3590,6 +3591,31 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return cancelPlayingTrackDetection;
   });
   onMount(()=>capabilities().tauri ? watchWindowIdle() : undefined);
+  // "Keep playing when the window is closed" exists in the desktop app only.
+  const keepPlayingOffered=capabilities().tauri && !inAndroidApp();
+  type ReopenState={route:Route;queue:boolean;nowPlaying:boolean};
+  onMount(()=>keepPlayingOffered ? watchClosedWindow({
+    listen:(event,handler)=>listen(event,handler),
+    report:report=>call("closed_window_report",{report}),
+    pagePlaying:()=>Boolean(playingTrack)&&!paused&&nativeSnapshot?.engine!=="native",
+    use:()=>({
+      nativePlayback:!playingTrack||nativeSnapshot?.engine==="native",
+      recordingLoaded:Boolean(playingTrack),
+      autoplayRadio:autoQueueRadio,
+      radioStation:Boolean(playingRadioStation||currentRadioSong),
+      trackDetection:Boolean(playingTrackDetectionView?.enabled)||keepTrackDetectionForQueue,
+      otherTabs:inactiveWorkspaceTabs.size>0,
+      dialogOpen:Boolean(document.querySelector('dialog[open], [aria-modal="true"]')),
+      unsavedText:[...document.querySelectorAll("textarea")].some(field=>field.value.trim()!==""),
+      pageWork:busy>0||radioRecognizing||queuedPlaybackOutbox.pendingCount()>0,
+    }),
+    remember:():ReopenState=>({route:captureRoute(),queue:showQueue,nowPlaying:showFullNowPlaying}),
+    checkpoint:()=>({frontendPreferences:captureBackupFrontendPreferences(),webviewPlayback:captureBackupPlayback()}),
+  }) : undefined);
+  onMount(()=>{
+    const kept=keepPlayingOffered ? takeReopenState<ReopenState>() : null;
+    if(kept) afterStartup(()=>{void restoreRoute(kept.route).then(()=>{showQueue=kept.queue;showFullNowPlaying=kept.nowPlaying;});});
+  });
   // The second-by-second look is only for a loaded recording.
   const trackDetectionHasOwner=$derived(Boolean(currentPlayingTrackDetectionOwner()));
   $effect(()=>{
@@ -15726,6 +15752,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <SettingChoice id="output-buffer" label="Output buffer" value={settings.outputBuffer ?? "automatic"} options={[{value:"automatic",label:"Automatic"},{value:"low",label:"Low"},{value:"large",label:"Large"}]} onchange={(value) => { settings.outputBuffer = value as "automatic" | "low" | "large"; void saveSettingsFields(["outputBuffer"], "Output buffer saved."); }} />
           </SettingRow>
           {#if !refreshingLoudness}<LoudnessSettings settings={loudnessSettings} onSettingsSaved={refreshNormalizationSettings} playbackStatus={(nativeSnapshot as (NativePlaybackSnapshot & {loudnessNormalization?: LoudnessPlaybackStatus}) | null)?.loudnessNormalization ?? null} analysisJob={loudnessAnalysisJob} pendingAnalysisCount={pendingLoudnessAssetIds.length} analysisMessage={loudnessAnalysisMessage} onCancelAnalysis={cancelLoudnessAnalysis} onRetryAnalysis={retryQueuedLoudnessAnalysis} />{/if}
+          {#if capabilities().tauri && !inAndroidApp()}<SettingRow label="Keep playing when the window is closed" hint="Frees memory. Open Burrata again to get the window back."><input id="keep-playing-closed-setting" class="setting-switch" role="switch" type="checkbox" aria-label="Keep playing when the window is closed" checked={settings.keepPlayingWhenClosed === true} onchange={(event) => { settings.keepPlayingWhenClosed = event.currentTarget.checked; void saveSettingsFields(["keepPlayingWhenClosed"], "Playback preference saved."); }} /></SettingRow>{/if}
           <SettingRow label="Play on arrow-key selection" hint="Starts the selected song after a short pause."><input id="auto-preview-setting" class="setting-switch" role="switch" type="checkbox" bind:checked={settings.autoPreview} onchange={()=>void saveSettingsFields(["autoPreview"],"Playback preference saved.")} /></SettingRow>
         </SettingsDisclosure>
         <SettingsDisclosure headingId="radio-settings-title" title="Radio">
