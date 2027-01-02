@@ -9,7 +9,7 @@
   import ListRow, { type RowMenuPoint } from "./ListRow.svelte";
   import ArtistRow from "./ArtistRow.svelte";
   import { artistPictures, linkedArtistPicture } from "./lib/artist-pictures.svelte";
-  import { transport } from "./api";
+  import { transport } from "./lib/api";
   import { chosenValues, defaultState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
   import ListStatusLine from "./ListStatusLine.svelte";
   import Tabs from "./Tabs.svelte";
