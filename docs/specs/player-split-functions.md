@@ -564,7 +564,7 @@ These stay for guests and paired devices and must never apply to the window: all
 | `remote_audio_control` | UI ONLY |  |  |  | Remote mode plays in this process: the window must keep a native player (built only in remote mode) or hand it to the daemon. Decision needed. | T/remote_mode.rs:719 |
 | `remote_proxy_base` | UI ONLY |  |  |  | Client of ANOTHER server; stays in the window as today. | T/remote_mode.rs:688 |
 | `get_network_share` | SAME | same name |  |  |  | T/network_share.rs:804 |
-| `set_network_share` | ADAPTED | same name |  |  | Daemon answers only when its runtime share switch is on (D/lib.rs:1028-1045); the player must set it. | T/network_share.rs:816 |
+| `set_network_share` | ADAPTED | same name |  |  | A player behind a window runs the app's own sharing (D/app_share.rs): same saved file, same answers, party included. It is the only listener on the network; the window has none. | T/network_share.rs:816 |
 | `create_share_invite` | SAME | same name |  |  |  | T/network_share.rs:829 |
 | `party_start` | ADAPTED | same name |  |  | Same party tools; app wraps them in {arguments} (src/lib/party.ts:193). | T/network_share.rs:842 |
 | `party_end` | ADAPTED | same name |  |  | Same party tools; app wraps them in {arguments} (src/lib/party.ts:193). | T/network_share.rs:853 |

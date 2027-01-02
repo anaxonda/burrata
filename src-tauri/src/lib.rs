@@ -9961,6 +9961,43 @@ fn attach_main_window(window: &tauri::WebviewWindow) {
     });
 }
 
+/// The one place that embeds the interface: a second expansion would store it twice.
+fn build_context() -> tauri::Context {
+    tauri::generate_context!()
+}
+
+/// The interface as the player's "Share on network" serves it to browsers. Nothing of the
+/// window system is started for it; a development build has none and gets `None`.
+#[cfg(not(target_os = "android"))]
+fn built_in_web_ui() -> Option<Arc<dyn burrata_daemon::web::UiAssets>> {
+    struct Built(Box<dyn tauri::Assets<tauri::Wry>>);
+    impl burrata_daemon::web::UiAssets for Built {
+        fn get(&self, path: &str) -> Option<Vec<u8>> {
+            let key = tauri::utils::assets::AssetKey::from(path);
+            self.0.get(&key).map(|bytes| bytes.into_owned())
+        }
+    }
+    struct Empty;
+    impl tauri::Assets<tauri::Wry> for Empty {
+        fn get(&self, _: &tauri::utils::assets::AssetKey) -> Option<std::borrow::Cow<'_, [u8]>> {
+            None
+        }
+        fn iter(&self) -> Box<tauri::utils::assets::AssetsIter<'_>> {
+            Box::new(std::iter::empty())
+        }
+        fn csp_hashes(
+            &self,
+            _: &tauri::utils::assets::AssetKey,
+        ) -> Box<dyn Iterator<Item = tauri::utils::assets::CspHash<'_>> + '_> {
+            Box::new(std::iter::empty())
+        }
+    }
+    let built = Built(build_context().set_assets(Box::new(Empty)));
+    burrata_daemon::web::UiAssets::get(&built, "index.html")
+        .is_some()
+        .then(|| Arc::new(built) as Arc<dyn burrata_daemon::web::UiAssets>)
+}
+
 /// `burrata --player ...`: the headless player with `burrata-daemon`'s arguments.
 pub fn player_main(arguments: Vec<String>) -> i32 {
     #[cfg(not(target_os = "android"))]
@@ -9969,7 +10006,7 @@ pub fn player_main(arguments: Vec<String>) -> i32 {
         if let Some(resources) = std::env::var_os(player_window::RESOURCES_VARIABLE) {
             tools::initialize(provider_env(PathBuf::from(resources)));
         }
-        let code = burrata_daemon::cli::run(arguments);
+        let code = burrata_daemon::cli::run_with_assets(arguments, built_in_web_ui());
         i32::from(code != std::process::ExitCode::SUCCESS)
     }
     #[cfg(target_os = "android")]
@@ -9994,7 +10031,7 @@ pub fn run() {
             *pending = Some(link);
         }
     }
-    let mut context = tauri::generate_context!();
+    let mut context = build_context();
     if let Some(main_window) = context
         .config_mut()
         .app
@@ -10897,7 +10934,7 @@ pub fn run() {
                 // Absent when another program had the library.
                 let Some(state) = app.try_state::<AppState>() else { return };
                 state.automation.remove_discovery_files();
-                if let Some(share) = network_share::global() { share.shutdown_for_exit(); }
+                if let Some(share) = network_share::global() { network_share::shutdown_for_exit(&share); }
                 // Stop download workers so unfinished jobs are left resumable, not half-written.
                 let workers = state.automation.service_ctx();
                 drain_downloads_for_exit(workers.shutdown_workers());

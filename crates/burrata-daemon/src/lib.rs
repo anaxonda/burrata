@@ -12,6 +12,7 @@ mod test_script;
 
 pub mod acme;
 pub mod admin;
+pub mod app_share;
 pub mod artwork;
 pub mod backups;
 pub mod ca;
@@ -139,6 +140,8 @@ pub struct DaemonConfig {
     /// Mount the owner window's routes (`window_access`). Off unless a window will use
     /// this player: a headless server has none.
     pub window_access: bool,
+    /// The web interface built into the program, for a player's "Share on network".
+    pub web_assets: Option<Arc<dyn web::UiAssets>>,
     /// `--server-library`: take a database that cannot tell whose it is as this server's.
     pub server_library_claimed: bool,
     /// Connected Subsonic/Jellyfin sessions, when the host owns them (the desktop app does).
@@ -219,6 +222,7 @@ impl DaemonConfig {
             storage_exporter: None,
             share_toggle: false,
             window_access: false,
+            web_assets: None,
             server_library_claimed: false,
             server_library: None,
             speakers: true,
@@ -382,6 +386,22 @@ async fn within<T>(
     done.ok()
 }
 
+struct PlayerLender {
+    ctx: ServiceCtx,
+    bus: Arc<EventBus>,
+    web_ui: Option<Arc<dyn web::UiAssets>>,
+}
+
+impl app_share::ShareHost for PlayerLender {
+    fn services(&self) -> Result<(ServiceCtx, Arc<EventBus>), String> {
+        Ok((self.ctx.clone(), self.bus.clone()))
+    }
+
+    fn web_ui(&self) -> Option<Arc<dyn web::UiAssets>> {
+        self.web_ui.clone()
+    }
+}
+
 pub struct RunningDaemon {
     youtube_support: burrata_providers::youtube_support::YouTubeSupportManager,
     /// The loopback HTTP listener (discovery files, the local CLI).
@@ -415,6 +435,8 @@ pub struct RunningDaemon {
     /// Takes up interrupted Soulseek downloads after the start.
     resume_task: JoinHandle<()>,
     share_manager: Option<Arc<embedded::ShareManager>>,
+    app_share: Option<Arc<app_share::AppShare>>,
+    app_share_task: Option<JoinHandle<()>>,
     /// Answers devices on the network that search for a typed owner code.
     _announce: Option<burrata_remote::discover::Responder>,
     /// Set by `POST /automation/quit` (see [`DaemonConfig::quit_on_request`]).
@@ -471,6 +493,12 @@ impl RunningDaemon {
         // process-wide broker and idle monitor can outlive both.
         if let Some(share) = &self.share_manager {
             share.disable().await;
+        }
+        if let Some(share) = &self.app_share {
+            share.shutdown().await;
+        }
+        if let Some(task) = self.app_share_task {
+            task.abort();
         }
         if let Err(error) = self.youtube_support.shutdown_for_exit().await {
             eprintln!("burrata-daemon: {error}");
@@ -1406,6 +1434,20 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
         let _ = service.share_manager.set(manager.clone());
         manager
     });
+    // A player behind a window shares as the desktop app does: same saved choice, same answers.
+    let app_share = config.window_access.then(|| {
+        let share = app_share::AppShare::new(
+            data_dir.clone(),
+            Box::new(PlayerLender {
+                // Taken before the service knows the share, so neither holds the other.
+                ctx: service.ctx.clone(),
+                bus: bus.clone(),
+                web_ui: config.web_assets.clone(),
+            }),
+        );
+        let _ = service.app_share.set(share.clone());
+        share
+    });
     // The window's own value, apart from the tools': neither opens the other's routes.
     let window_credential = config
         .window_access
@@ -1807,6 +1849,10 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
         // Back on after a restart when the owner left it on (needs the earlier acknowledgement).
         tokio::spawn(async move { manager.restore().await });
     }
+    let app_share_task = app_share.clone().map(|share| {
+        // Back on when it was left on, and moved along with the network after that.
+        tokio::spawn(async move { share.resume().await })
+    });
     // Accept no network commands while startup can still return an error.
     let network_server = network_server.map(tokio::spawn);
     let extra_servers: Vec<JoinHandle<()>> = extra_servers_pending
@@ -1873,6 +1919,8 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
         sync_task,
         resume_task,
         share_manager,
+        app_share,
+        app_share_task,
         _announce: announce,
         quit,
         workers,

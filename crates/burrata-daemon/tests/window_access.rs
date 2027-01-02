@@ -305,3 +305,38 @@ fn tool_names(value: &Value, names: &mut Vec<String>) {
         _ => {}
     }
 }
+
+/// A player behind a window answers for sharing as the desktop app does: from the same file, with
+/// the same shape, and with no listener until the switch is turned on and confirmed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_windows_player_shares_as_the_app_does() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("network-share.json"),
+        br#"{"enabled":false,"port":9123,"portChosen":true,"acknowledged":false}"#,
+    )
+    .unwrap();
+    let running = daemon(dir.path(), true).await;
+    let window = window_of(dir.path());
+    let http = Client::new();
+    let reply = window_call(&http, &window, "get_network_share", json!({})).await;
+    let shown = &reply["structuredContent"]["result"];
+    assert_eq!(shown["running"], false, "{reply}");
+    assert_eq!(shown["enabled"], false, "{reply}");
+    assert_eq!(shown["configuredPort"], 9123, "{reply}");
+    assert_eq!(shown["portChosen"], true, "{reply}");
+    let refused = window_call(
+        &http,
+        &window,
+        "set_network_share",
+        json!({"enabled": true}),
+    )
+    .await;
+    assert_eq!(refused["isError"], true, "{refused}");
+    let message = refused["structuredContent"]["error"]["message"].to_string();
+    assert!(message.contains("needs your confirmation"), "{refused}");
+    let off = window_call(&http, &window, "get_party", json!({})).await;
+    let message = off["structuredContent"]["error"]["message"].to_string();
+    assert!(message.contains("Share on network is off"), "{off}");
+    running.shutdown().await;
+}

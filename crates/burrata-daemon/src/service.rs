@@ -45,6 +45,8 @@ pub struct DaemonService {
     /// "Share on network" control, set by the desktop's embedded host only.
     pub share: std::sync::OnceLock<Arc<dyn crate::embedded::ShareControl>>,
     /// Runtime on/off for the daemon's own network listener (the Android app).
+    /// "Share on network" as the desktop app does it, on a player behind a window.
+    pub(crate) app_share: std::sync::OnceLock<Arc<crate::app_share::AppShare>>,
     pub share_manager: std::sync::OnceLock<Arc<crate::embedded::ShareManager>>,
     /// The paired-device tools on a daemon without an embedded share host.
     pub device_tools: std::sync::OnceLock<Arc<dyn crate::embedded::ShareControl>>,
@@ -90,6 +92,7 @@ impl DaemonService {
             bus,
             share: std::sync::OnceLock::new(),
             share_manager: std::sync::OnceLock::new(),
+            app_share: std::sync::OnceLock::new(),
             device_tools: std::sync::OnceLock::new(),
             visibility: std::sync::OnceLock::new(),
             restart_signal: std::sync::OnceLock::new(),
@@ -440,6 +443,15 @@ impl Handler for DaemonService {
                     let store = self.ctx.store.clone();
                     self.stream.beats.guest_answer(&arguments, &store).await;
                     self.stream.beats.command(arguments, call.principal, store)
+                }
+                name if self.app_share.get().is_some()
+                    && crate::app_share::AppShare::handles(name) =>
+                {
+                    self.app_share
+                        .get()
+                        .unwrap()
+                        .call(name, arguments)
+                        .await
                 }
                 name if crate::party::TOOLS.contains(&name) => {
                     self.party.tool(&self.ctx, name, &arguments).await
