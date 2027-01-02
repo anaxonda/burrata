@@ -43,12 +43,12 @@ async function press(label: string) {
 
 /** Opens the filter window, if it is closed, and returns one of its fields. */
 async function field<T extends Element = HTMLSelectElement>(label: string) {
-  const opener = document.querySelector<HTMLButtonElement>('[data-testid="list-header"] button[aria-haspopup="dialog"]')!;
+  const opener = document.querySelector<HTMLButtonElement>('button.list-header-options')!;
   if (opener.getAttribute("aria-expanded") === "false") {
     opener.click();
     await settle();
   }
-  return document.querySelector<T>(`[data-testid="filter-panel"] [aria-label="${label}"] select, [data-testid="filter-panel"] select[aria-label="${label}"], [data-testid="filter-panel"] input[aria-label="${label}"]`)!;
+  return document.querySelector<T>(`[data-testid="filter-panel"] [aria-label="${label}"] select, select[aria-label="${label}"], [data-testid="filter-panel"] input[aria-label="${label}"]`)!;
 }
 async function choose(label: string, value: string) {
   const select = await field(label);
@@ -263,6 +263,30 @@ it("asks Relisten for each chosen venue and year, and for a typed song", async (
   await settle();
   expect(request).toHaveBeenLastCalledWith("search_live_songs", { artistId: "a", query: "Song Title" }, expect.any(AbortSignal));
   expect(rows()).toEqual(["Other Room"]);
+});
+
+it("opens a collection from the filter window, narrows it there and opens one of its recordings", async () => {
+  const crew = { ...artist, id: "c", name: "North Crew", slug: "north-crew", recordings: 2 };
+  const request = vi.fn(async (tool: string) => {
+    switch (tool) {
+      case "list_live_collections": return payload({ collections: [{ id: "collection_x", name: "Scene Tapes", showCount: 2, artistCount: 1 }] });
+      case "list_live_collection_shows": return payload({ shows: [{ ...show, artist: crew }], total: 1, years: [{ year: 1977, showCount: 1 }], venues: [{ id: null, name: "Example Hall", location: null, showCount: 1 }], nextOffset: null });
+      case "get_live_show": return payload({ show, sources: [] });
+      default: throw new Error(`Unexpected tool ${tool}`);
+    }
+  });
+  await view(request);
+  await field("Collection");
+  await settle();
+  await choose("Collection", "collection_x");
+  expect(request).toHaveBeenLastCalledWith("list_live_collection_shows", { collectionId: "collection_x", limit: 20 }, expect.any(AbortSignal));
+  expect(document.querySelector("h1")?.textContent?.trim()).toBe("Scene Tapes");
+  expect(document.querySelector("button.result strong")?.textContent).toBe("North Crew");
+  await choose("Years from", "1977");
+  expect(request).toHaveBeenLastCalledWith("list_live_collection_shows", { collectionId: "collection_x", limit: 20, yearFrom: 1977 }, expect.any(AbortSignal));
+  document.querySelector<HTMLButtonElement>("button.result")!.click();
+  await settle();
+  expect(request).toHaveBeenLastCalledWith("get_live_show", { artistId: "c", date: "1977-05-08", showId: "s" }, expect.any(AbortSignal));
 });
 
 it("cancels a pending search, ignores a late answer and retries the current query", async () => {

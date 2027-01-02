@@ -22,8 +22,8 @@
   import PhoneSearchHeader, { type PhoneSearchNav } from "./PhoneSearchHeader.svelte";
   import {
     initialLiveConcertsState, liveConcertCall, liveDuration, liveQueryFits, MAX_LIVE_QUERY_LENGTH, relistenLink,
-    rememberViewedShow, concertDate, setlistLink, verifiedLiveArtist, viewedShowsForArtist, withoutConcertYoutube,
-    type ConcertTrackActions, type LiveArtist, type LiveConcertCall, type LiveConcertsEntry, type LiveConcertsState,
+    collectionPage, rememberViewedShow, concertDate, setlistLink, verifiedLiveArtist, viewedShowsForArtist, withoutConcertYoutube,
+    type ConcertTrackActions, type LiveArtist, type LiveCollection, type LiveCollectionShow, type LiveConcertCall, type LiveConcertsEntry, type LiveConcertsState,
     type LivePage, type LiveShow, type LiveVenue, type ShowList, type ShowQuery,
   } from "./lib/live-concerts";
 
@@ -62,6 +62,10 @@
   let allVenues = $state.raw<{ artistId: string; venues: LiveVenue[] } | null>(null);
   let venueController: AbortController | null = null;
   let songTimer: ReturnType<typeof setTimeout> | undefined;
+  type CollectionView = Extract<LivePage, { kind: "collection" }>;
+  /** Read when the filter window is first opened. */
+  let collections = $state.raw<LiveCollection[] | null>(null);
+  let collectionsAsked = false;
   // A new list starts paging afresh.
   let pagingScope = $state(0);
   let namesController: AbortController | null = null;
@@ -72,6 +76,8 @@
   const loaded = $derived.by(() => {
     const current = navigation.current.page;
     if (current.kind === "show" || !current.results) return { total: 0, shown: 0, more: false, noun: "show" };
+    // A collection is narrowed where it is kept, so every loaded row is shown.
+    if (current.kind === "collection") return { total: current.results.total, shown: current.results.total, more: false, noun: "recording" };
     if (current.kind === "shows") return { total: current.results.shows.length, shown: listed(current).length, more: current.results.truncated || current.results.next.length > 0, noun: "show" };
     switch (current.kind) {
       case "artists": return { total: current.results.artists.length, shown: current.results.artists.filter(row => matchesListFilter(loadedFilter, row.name)).length, more: current.results.truncated, noun: "artist" };
@@ -132,6 +138,7 @@
     // Opened for a named artist (artist page, "Find live versions"): search at once. A page returned to by Back
     // already holds its results, so it is not read again and keeps its place.
     const first = navigation.current.page;
+    if (first.kind === "collection" && !first.results) searchCollection(first);
     if (entry.artist && !navigation.history.length && first.kind === "artists" && !first.results && first.query === entry.artist.name.trim()) searchArtists(first);
     scrollOwner.addEventListener("scroll", recordScroll, { passive: true });
     return () => {
@@ -143,7 +150,7 @@
   onDestroy(() => { positionRevision++; clearTimeout(songTimer); controller?.abort(); namesController?.abort(); venueController?.abort(); });
 
   $effect(() => {
-    if (filtersOpen) untrack(() => void loadVenues());
+    if (filtersOpen) untrack(() => { void loadVenues(); void loadCollections(); });
   });
 
   // A concert that comes back before its song names arrived asks again.
@@ -179,9 +186,10 @@
   }
 
   /** `step` is a page Back returns from. Switching a tab or a filter replaces the page instead. */
-  const filterable = $derived(navigation.current.page.kind === "shows" || Boolean(loaded.total));
+  const filterable = $derived(["artists", "collection", "shows"].includes(navigation.current.page.kind) || Boolean(loaded.total));
   const serverFilters = (current: ShowsPage) => Number(current.venues.length > 0) + Number(Boolean(current.from || current.to)) + Number(Boolean(current.song.trim()));
-  const activeFilters = $derived(navigation.current.page.kind === "shows"
+  const collectionFilters = (current: CollectionView) => Number(Boolean(current.query.trim())) + Number(current.venues.length > 0) + Number(Boolean(current.from || current.to));
+  const activeFilters = $derived(navigation.current.page.kind === "collection" ? collectionFilters(navigation.current.page) : navigation.current.page.kind === "shows"
     ? serverFilters(navigation.current.page) + Number(Boolean(navigation.current.page.find.trim()))
     : Number(Boolean(loadedFilter.trim())));
   let rowMenu = $state<{ title: string; url: string } | null>(null);
@@ -189,9 +197,92 @@
   function resetFilters() {
     loadedFilter = "";
     const current = navigation.current.page;
+    if (current.kind === "collection") applyCollection(collectionPage(current.collection));
     if (current.kind !== "shows") return;
     if (serverFilters(current)) applyShows({ ...current, venues: [], from: "", to: "", song: "", find: "" });
     else updatePage({ ...current, find: "" });
+  }
+
+  async function loadCollections() {
+    if (collectionsAsked || !allowed) return;
+    collectionsAsked = true;
+    try { collections = (await request("list_live_collections", {}, new AbortController().signal)).collections; }
+    catch { collectionsAsked = false; }
+  }
+
+  function openCollection(collection: { id: string; name: string }, step = true) {
+    const next = collectionPage(collection);
+    navigate(next, step);
+    searchCollection(next);
+  }
+
+  function searchCollection(current: CollectionView, more = false) {
+    if (more && (loading || page !== current)) return;
+    if (!more) pagingScope++;
+    const offset = more ? current.results?.nextOffset : null;
+    const prior = more ? current.results?.shows ?? [] : [];
+    const limit = Math.min(pageSize, maxRows - prior.length);
+    if (limit <= 0 || (more && offset == null)) return;
+    const [from, to] = current.from && current.to && current.from > current.to ? [current.to, current.from] : [current.from, current.to];
+    void load("Recordings", signal => request("list_live_collection_shows", {
+      collectionId: current.collection.id, limit,
+      ...(current.query.trim() ? { query: current.query.trim() } : {}),
+      ...(current.venues.length ? { venues: current.venues } : {}),
+      ...(from ? { yearFrom: Number(from) } : {}), ...(to ? { yearTo: Number(to) } : {}),
+      ...(offset == null ? {} : { offset }),
+    }, signal), result => updatePage({ ...current, results: { ...result, shows: [...prior, ...result.shows].slice(0, maxRows), nextOffset: forwardOffset(result.nextOffset, offset) } }));
+  }
+
+  function applyCollection(changed: CollectionView) {
+    stop();
+    // Keep what the filter window offers while the new rows are on their way.
+    const next = { ...changed, results: changed.results ? { ...changed.results, shows: [], total: 0, nextOffset: null } : null };
+    updatePage(next);
+    searchCollection(next);
+  }
+
+  function collectionSpec(current: CollectionView): ListFilterSpec {
+    const halls = new Map<string, string>();
+    for (const venue of current.results?.venues ?? []) halls.set(venue.name.replaceAll(",", " "), `${venue.name} (${venue.showCount ?? 0})`);
+    for (const name of current.venues) if (!halls.has(name)) halls.set(name, name);
+    const years = [{ id: "", label: "Any" }, ...(current.results?.years ?? []).map(year => ({ id: String(year.year), label: String(year.year) }))];
+    const known = collections ?? [];
+    return {
+      id: "concert-collection",
+      extras: [
+        { id: "collection", label: "Collection", section: "source", none: "", select: true, transient: true,
+          choices: [{ id: "", label: "All" }, ...(known.some(row => row.id === current.collection.id) ? [] : [current.collection]), ...known].map(row => ({ id: row.id, label: "name" in row ? row.name : row.label })) },
+        { id: "artist", label: "Artist or event", section: "source", none: "", input: "text", maxLength: MAX_LIVE_QUERY_LENGTH, transient: true, choices: [] },
+        { id: "venue", label: "Venue", section: "source", none: "", multi: {}, placeholder: "All venues", transient: true, choices: [...halls].map(([id, label]) => ({ id, label })) },
+        { id: "from", label: "Years from", section: "source", none: "", select: true, half: true, transient: true, choices: years },
+        { id: "to", label: "to", ariaLabel: "Years to", section: "source", none: "", select: true, half: true, transient: true, choices: years },
+      ],
+    };
+  }
+
+  function collectionFilter(current: CollectionView, spec: ListFilterSpec): ListFilterState {
+    return { ...defaultState(spec), extras: { collection: current.collection.id, artist: current.query, venue: current.venues.join(","), from: current.from, to: current.to } };
+  }
+
+  function chooseCollection(id: string) {
+    const chosen = collections?.find(row => row.id === id);
+    if (chosen) openCollection({ id: chosen.id, name: chosen.name }, navigation.current.page.kind !== "collection");
+    else if (!id) { stop(); navigate({ kind: "artists", query: "", results: null }, false); }
+  }
+
+  function changeCollection(next: ListFilterState) {
+    const current = page;
+    if (current.kind !== "collection") return;
+    const id = next.extras.collection ?? "";
+    // Reset gives back every field's default, the collection's included: that stays.
+    if (id && id !== current.collection.id) { chooseCollection(id); return; }
+    if (next.extras.collection === "") { chooseCollection(""); return; }
+    const changed: CollectionView = { ...current, query: next.extras.artist ?? "", venues: chosenValues(next, "venue"), from: next.extras.from ?? "", to: next.extras.to ?? "" };
+    if (changed.query !== current.query) {
+      stop();
+      updatePage(changed);
+      songTimer = setTimeout(() => applyCollection(changed), 500);
+    } else applyCollection(changed);
   }
 
   function showsSpec(current: ShowsPage): ListFilterSpec {
@@ -266,7 +357,7 @@
   /** Shows, Venues and Live songs are pages of one artist: the phone chooses them in the type button. */
   const concertPages = $derived.by(() => {
     const current = navigation.current.page;
-    if (current.kind === "artists") return undefined;
+    if (current.kind === "artists" || current.kind === "collection") return undefined;
     return { title: "Concerts", value: current.kind === "show" ? "shows" : current.kind,
       items: [{ id: "shows", label: "Shows" }, { id: "venues", label: "Venues" }, { id: "songs", label: "Live songs" }],
       onPage: (id: string) => {
@@ -610,7 +701,7 @@
       <button type="submit" class="sr-only" disabled={current.kind !== "venues" && !current.query.trim() || !liveQueryFits(current.query) || Boolean(loading)}>{current.kind === "artists" ? "Find artists" : current.kind === "venues" ? "Find venues" : "Find live songs"}</button>
     </form>
   {:else}
-    <span class="phone-title">{page.artist.name}</span>
+    <span class="phone-title">{page.kind === "collection" ? page.collection.name : page.artist.name}</span>
   {/if}
 {/snippet}
 
@@ -640,6 +731,13 @@
   <button type="button" class="row-more" aria-label={`More actions for ${title}`} aria-haspopup="dialog" onclick={() => rowMenu = { title, url }}>⋯</button>
 {/snippet}
 
+{#snippet collectionWindow()}
+  {#if page.kind === "collection"}
+    {@const spec = collectionSpec(page)}
+    <FilterPanel noDefaults {spec} bind:filter={() => collectionFilter(page as CollectionView, spec), changeCollection} externalActive={resettable} onExternalReset={resetFilters} />
+  {/if}
+{/snippet}
+
 {#snippet showsWindow()}
   {#if page.kind === "shows"}
     {@const spec = showsSpec(page)}
@@ -650,11 +748,14 @@
 <!-- Wide layouts: the same filter window, behind one button beside the field or the section choice. -->
 {#snippet filterButton()}
   {#if !phoneNav && filterable}
-    {#if page.kind === "shows"}
+    {#if page.kind === "collection"}
+      {@const spec = collectionSpec(page)}
+      <ListHeader compact {spec} ariaLabel="Filters" listName="concerts" onOptionsOpen={() => void loadCollections()} bind:filter={() => collectionFilter(page as CollectionView, spec), changeCollection} />
+    {:else if page.kind === "shows"}
       {@const spec = showsSpec(page)}
       <ListHeader compact {spec} ariaLabel="Filters" listName="concerts" onOptionsOpen={() => void loadVenues()} bind:filter={() => showsFilter(page as ShowsPage, spec), changeShows} />
     {:else}
-      <ListHeader compact ariaLabel="Filters" listName="concerts" options={choices} activeCount={activeFilters} onClear={resettable ? resetFilters : undefined} />
+      <ListHeader compact ariaLabel="Filters" listName="concerts" options={choices} activeCount={activeFilters} onOptionsOpen={() => void loadCollections()} onClear={resettable ? resetFilters : undefined} />
     {/if}
   {/if}
 {/snippet}
@@ -666,6 +767,14 @@
 <!-- The window's order: text filter, then filters. -->
 {#snippet choices()}
   {@render narrowLoaded()}
+  {#if page.kind === "artists"}
+    <label class="collection-choice">Collection
+      <select aria-label="Collection" value="" onchange={(event) => chooseCollection(event.currentTarget.value)}>
+        <option value="">All</option>
+        {#each collections ?? [] as collection (collection.id)}<option value={collection.id}>{collection.name}</option>{/each}
+      </select>
+    </label>
+  {/if}
 {/snippet}
 
 <section class="concert-view" class:wide={navigation.current.page.kind !== "show"} bind:this={element} aria-labelledby="live-concerts-heading">
@@ -673,12 +782,12 @@
     {#if page.kind !== "show"}
     {#if phoneNav}
       <PhoneSearchHeader {...phoneNav} field={phoneField} pages={concertPages} bind:filtersOpen onReset={resettable ? resetFilters : undefined}
-        filters={filterable ? (page.kind === "shows" ? showsWindow : choices) : undefined} badge={activeFilters} />
+        filters={filterable ? (page.kind === "shows" ? showsWindow : page.kind === "collection" ? collectionWindow : choices) : undefined} badge={activeFilters} />
     {/if}
     <header class="page-heading" class:repeats-title={page.kind === "artists" || Boolean(phoneNav)} class:empty={page.kind === "artists" && !navigation.history.length && !navigation.future.length}>
       <div class="heading-text">
         <h1 id="live-concerts-heading" tabindex="-1" bind:this={heading}>
-          {page.kind === "artists" ? "Concerts" : page.artist.name}
+          {page.kind === "artists" ? "Concerts" : page.kind === "collection" ? page.collection.name : page.artist.name}
         </h1>
       </div>
       {#if page.kind !== "artists"}{@render sourceInfo()}{/if}
@@ -691,7 +800,9 @@
     </header>
     {/if}
 
-    {#if page.kind !== "artists" && page.kind !== "show" && !phoneNav}
+    {#if page.kind === "collection" && !phoneNav}
+      <div class="choice-row">{@render filterButton()}</div>
+    {:else if page.kind !== "artists" && page.kind !== "show" && page.kind !== "collection" && !phoneNav}
       <div class="choice-row">{@render sections(page.artist)}{#if page.kind === "shows"}{@render filterButton()}{/if}</div>
     {/if}
 
@@ -718,7 +829,7 @@
               {@const url = relistenLink(artist.url, artist.slug)}
               {@const namesake = current.results.artists.some(other => other.id !== artist.id && other.name === artist.name)}
               <li class="listing">
-                <button class="result" type="button" onclick={() => selectArtist(artist)}><strong>{artist.name}</strong>{#if namesake}<span class="detail">relisten.net/{artist.slug}</span>{/if}</button>
+                <button class="result" type="button" onclick={() => selectArtist(artist)}><strong>{artist.name}</strong>{#if artist.recordings}<span class="detail">{artist.recordings} {artist.recordings === 1 ? "recording" : "recordings"}</span>{:else if namesake}<span class="detail">relisten.net/{artist.slug}</span>{/if}</button>
                 {#if url && phoneNav}{@render rowMore(artist.name, url)}
                 {:else if url}<a href={url} target="_blank" rel="noopener noreferrer" aria-label={`Open ${artist.name} on Relisten`}>Relisten ↗</a>{/if}
               </li>
@@ -729,6 +840,33 @@
               disabled={Boolean(loading)} onclick={() => searchArtists(current, true)}>Load more artists</button>
           {:else if current.results.truncated}<p class="hint" role="status">More artists may match. Enter a more specific name.</p>{/if}
         {:else}<p class="hint" role="status">Relisten has no matching artists.</p>{/if}
+      {/if}
+    {:else if page.kind === "collection"}
+      {@const current = page}
+      {#if current.results?.shows.length}
+        <ListStatusLine active={activeFilters} shown={current.results.total} total={current.results.total} noun="recording" onClear={resetFilters} />
+        <ul class="results">
+          {#each current.results.shows as show (`${show.id}:${show.date}`)}
+            {@const url = phoneNav ? relistenLink(show.url, show.artist.slug, show.date) : ""}
+            <li class:listing={Boolean(url)}>
+              <button class="result" type="button" onclick={() => openShow(show.artist, show as LiveCollectionShow)}>
+                <strong>{show.artist.name}</strong>
+                <span class="detail">{[concertDate(show.date), show.venue?.name, show.venue?.location].filter(Boolean).join(" · ")}</span>
+              </button>
+              {#if url}{@render rowMore(`${show.artist.name} · ${concertDate(show.date)}`, url)}{/if}
+            </li>
+          {/each}
+        </ul>
+        {#if current.results.nextOffset !== null}
+          {#if current.results.shows.length < maxRows}<button type="button" use:scrollPage={{ key: `${pagingScope}:${current.results.shows.length}`, enabled: allowed && !loading && !error, onMore: () => searchCollection(current, true) }}
+              disabled={Boolean(loading)} onclick={() => searchCollection(current, true)}>Load more recordings</button>
+          {:else}<p class="hint" role="status">Showing the first {maxRows} recordings. Choose an artist, venue or year to narrow the list.</p>{/if}
+        {/if}
+      {:else if !loading && !error}
+        {#if current.results}
+          <p class="hint" role="status">No recordings match these filters.</p>
+          {#if collectionFilters(current)}<button type="button" onclick={resetFilters}>Reset filters</button>{/if}
+        {:else}<button type="button" class="primary" onclick={() => searchCollection(current)}>Load recordings</button>{/if}
       {/if}
     {:else if page.kind === "shows"}
       {@const current = page}
@@ -932,6 +1070,7 @@
   button { max-width: 100%; white-space: normal; }
   a { display: inline-flex; align-items: center; width: fit-content; max-width: 100%; min-height: var(--concert-control-height, 24px); color: var(--text); text-underline-offset: .18em; }
   .tape-choice { display: flex; align-items: center; gap: 8px; width: fit-content; max-width: 100%; }
+  .collection-choice { width: fit-content; max-width: 100%; }
   .results { margin: 0; border-block: 1px solid var(--line); }
   .results { list-style: none; padding: 0; }
   .results > li + li { border-top: 1px solid var(--line); }

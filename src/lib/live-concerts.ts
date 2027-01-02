@@ -2,7 +2,11 @@ import { transport } from "./api";
 import type { Track } from "./types";
 import type { ConcertYoutubeState } from "./concert-youtube";
 
-export type LiveArtist = { id: string; name: string; slug: string; musicbrainzId: string | null; url: string };
+export type LiveArtist = { id: string; name: string; slug: string; musicbrainzId: string | null; url: string;
+  /** Set for an artist or event found only inside a collection. */ recordings?: number };
+export type LiveCollection = { id: string; name: string; showCount: number; artistCount: number };
+export type LiveCollectionShow = LiveShow & { artist: LiveArtist };
+export type CollectionList = { shows: LiveCollectionShow[]; total: number; years: LiveYear[]; venues: LiveVenue[]; nextOffset: number | null };
 export type LiveVenue = { id: string | null; name: string; location: string | null; showCount: number | null };
 export type LiveShow = { id: string; date: string; venue: LiveVenue | null; sourceCount: number | null; url: string };
 /** `track` is the ordinary playable track; a song the tape has no audio for has none. */
@@ -17,6 +21,7 @@ export type LiveConcertsEntry = {
   query?: string;
   artist?: { name: string; musicbrainzId?: string };
   song?: string;
+  collection?: { id: string; name: string };
 };
 
 type ArtistResults = { artists: LiveArtist[]; truncated: boolean; nextOffset?: number | null };
@@ -34,6 +39,8 @@ type ShowDetails = {
 };
 
 type LiveTools = {
+  list_live_collections: { args: Record<string, never>; result: { collections: LiveCollection[] } };
+  list_live_collection_shows: { args: { collectionId: string; query?: string; venues?: string[]; yearFrom?: number; yearTo?: number; limit?: number; offset?: number }; result: CollectionList };
   search_live_artists: { args: { query: string; limit?: number; offset?: number }; result: ArtistResults };
   list_live_shows: { args: { artistId: string; year?: number; date?: string; venueId?: string; limit?: number; cursor?: string; offset?: number }; result: ShowResults };
   list_live_venues: { args: { artistId: string; query?: string; limit?: number; offset?: number }; result: VenueResults };
@@ -66,6 +73,7 @@ export const liveConcertCall: LiveConcertCall = (tool, args, signal) => {
 
 export type LivePage =
   | { kind: "artists"; query: string; results: ArtistResults | null }
+  | { kind: "collection"; collection: { id: string; name: string }; query: string; venues: string[]; from: string; to: string; results: CollectionList | null }
   /** `venues`, `from`, `to` and `song` are asked of Relisten; `find` narrows what has arrived. */
   | { kind: "shows"; artist: LiveArtist; venues: LiveVenue[]; from: string; to: string; song: string; find: string; years: LiveYear[]; results: ShowList | null }
   | { kind: "venues"; artist: LiveArtist; query: string; results: VenueResults | null }
@@ -122,6 +130,7 @@ export function liveConcertSnapshotRows(state: LiveConcertsState): number {
   return [state.current, ...state.history, ...state.future].reduce((total, { page }) => {
     switch (page.kind) {
       case "artists": return total + (page.results?.artists.length ?? 0);
+      case "collection": return total + (page.results ? page.results.shows.length + page.results.years.length + page.results.venues.length : 0);
       case "shows": return total + page.years.length + (page.results?.shows.length ?? 0);
       case "venues": return total + (page.results?.venues.length ?? 0);
       case "songs": return total + (page.results?.songs.reduce((count, song) => count + 1 + song.shows.length, 0) ?? 0);
@@ -145,11 +154,22 @@ export function withoutConcertYoutube(state: LiveConcertsState): LiveConcertsSta
 export function initialLiveConcertsState(entry: LiveConcertsEntry): LiveConcertsState {
   return {
     current: {
-      page: { kind: "artists", query: (entry.artist?.name ?? entry.query ?? "").trim(), results: null },
+      page: entry.collection ? collectionPage(entry.collection) : { kind: "artists", query: (entry.artist?.name ?? entry.query ?? "").trim(), results: null },
       scroll: 0,
     },
     history: [], future: [], viewed: [],
   };
+}
+
+export function collectionPage(collection: { id: string; name: string }): Extract<LivePage, { kind: "collection" }> {
+  return { kind: "collection", collection, query: "", venues: [], from: "", to: "", results: null };
+}
+
+/** The collections a typed name points to, for a result row in Search. Needs three letters. */
+export function matchingCollections(query: string, collections: LiveCollection[]): { id: string; name: string; recordings: number }[] {
+  const wanted = query.trim().toLocaleLowerCase();
+  if (wanted.length < 3) return [];
+  return collections.filter(row => row.name.toLocaleLowerCase().includes(wanted)).map(row => ({ id: row.id, name: row.name, recordings: row.showCount }));
 }
 
 export function verifiedLiveArtist(artists: LiveArtist[], expected?: string): LiveArtist | null {
