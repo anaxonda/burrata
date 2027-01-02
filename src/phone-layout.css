@@ -993,6 +993,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .settings.tab-page > :not(.phone-tab-page) { display: none; }
 /* A phone shows the category list and a category as separate pages: never the desktop's two columns, even in landscape. */
 .app-shell.phone .settings-layout { grid-template-columns: minmax(0, 1fr); }
+/* The page title is in the header: nothing but a hair of room between it and the first card. */
+.app-shell.phone .settings .settings-layout { padding-top: 4px; row-gap: 0; }
 .app-shell.phone .settings-side { position: static; }
 /* Help text a component left unstyled inherited the body size. :where keeps this a default any component rule overrides. */
 :where(.app-shell.phone .settings) :is(p, small) { font-size: var(--settings-hint-size, .75rem); line-height: 1.5; }
@@ -1297,11 +1299,6 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .album-filter-bar .mobile-list-options,
 .app-shell.phone .remote-detail-tools .mobile-list-options { display: none; }
 
-/* Phone Downloads opens the same download list (statuses, filters) as desktop "Download activity"; the saved-tracks playlist stays one tap away. */
-.app-shell.phone .phone-downloads-saved { position: relative; flex: none; margin-inline-start: auto; min-height: 36px !important; /* !important: beats the 44px button rule; ::after keeps the touch area */ padding: 0 12px; white-space: nowrap; }
-.app-shell.phone.phone-small > main > header:has(> .phone-downloads-saved) h1 { font-size: 19px; }
-.app-shell.phone .phone-downloads-saved::after { content: ""; position: absolute; inset: -4px 0; }
-.app-shell.phone.phone-small .phone-downloads-saved { padding: 0 8px; font-size: 12px; }
 /* The requests' heading, info and filter share one row. */
 .app-shell.phone .download-watches { padding: 0 14px 8px; }
 .app-shell.phone .download-watches > article:first-of-type { margin-top: 2px; }
@@ -1729,3 +1726,16 @@ html.page-scroll .app-shell.phone.server-offline > main { margin-bottom: 0; }
 /* Hidden navigation cancels exactly one gap per button until the row pins. */
 .app-shell.phone [data-hero-row]:not([data-pinned]) .list-header:has(> .party-button) { column-gap: 6px; }
 .app-shell.phone .list-header:has(> .party-button) > .party-button { display: grid; }
+
+/* Library artist: ••• sits beside the name, not on a row of its own. */
+.app-shell.phone .library-browser > .artist-banner.entity-header .identity { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: center; column-gap: 4px; }
+.app-shell.phone .library-browser > .artist-banner.entity-header .identity > * { grid-column: 1; }
+.app-shell.phone .library-browser > .artist-banner.entity-header .identity > .artist-actions { grid-column: 2; grid-row: 1 / span 3; align-self: center; margin: 0; }
+/* Their headers are as tall as their content, like the online artist's. */
+.app-shell.phone .library-browser > .artist-banner.entity-header { min-height: 0; padding-block: 8px; }
+.app-shell.phone .artist-banner.album-hero { padding-bottom: 6px; }
+/* Its Albums / All tracks strip sits on the grid, without the page's own gaps. */
+.app-shell.phone .library-browser > .entity-sections { margin-block: -12px; }
+/* A cover's ••• is the same square on every card, with a 44px touch area. */
+.app-shell.phone :is(.ec-grid, .quiet) :is(.ec-more, .cover-more) { display: grid; place-items: center; width: 36px; height: 36px !important; min-width: 36px; min-height: 36px !important; padding: 0; font-size: 20px; line-height: 1; }
+.app-shell.phone :is(.ec-grid, .quiet) :is(.ec-more, .cover-more)::after { content: ""; position: absolute; inset: -4px; }

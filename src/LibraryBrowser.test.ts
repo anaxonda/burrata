@@ -760,6 +760,24 @@ describe('saved library views', () => {
     expect(document.querySelector('dialog button.sheet-row')).toBeNull();
   });
 
+  it('leads a phone’s artist and album menus with Browse catalog', async () => {
+    viewport.phone = true;
+    const rows = () => [...document.querySelectorAll<HTMLButtonElement>('dialog button.sheet-row')];
+    const call = vi.fn(async () => ({ items: [], total: 0 }));
+    const header = render({ browserState: { ...initialLibraryBrowserState(), tab: 'artists', entity: artist }, call }); await settle();
+    expect([...header.target.querySelectorAll('.artist-banner .artist-actions button')].map(button => button.getAttribute('aria-label'))).toEqual(['More actions for Artist']);
+    header.target.querySelector<HTMLButtonElement>('[aria-label="More actions for Artist"]')!.click(); await settle();
+    expect(rows()[0]!.textContent).toBe('Browse catalog');
+    clearRendered();
+    const album = { ...albumVersion('album:ref:local:one', 'Field recordings', 'Field Ensemble', 'fixture', '2020'), explicitlySaved: false };
+    const { target } = render({ browserState: { ...initialLibraryBrowserState(), tab: 'albums', entity: album }, call: vi.fn(async () => ({ tracks: [saved], total: 1 })) }); await settle();
+    expect(target.querySelector('.album-track-scope')).toBeNull();
+    expect(target.querySelector('.release-meta')?.textContent).toMatch(/\d+ (saved )?tracks?/);
+    target.querySelector<HTMLButtonElement>('[aria-label="More album actions for Field recordings"]')!.click(); await settle();
+    expect(rows()[0]!.textContent).toBe('Browse catalog');
+    expect(document.querySelector('dialog')!.textContent).toContain('Album actions include all saved tracks');
+  });
+
   it('shows a retryable error when loading saved music fails', async () => {
     const call = vi.fn().mockRejectedValueOnce(new Error('Database unavailable')).mockResolvedValue({ items: [artist], total: 1 });
     const { target } = render({ call }); await settle();

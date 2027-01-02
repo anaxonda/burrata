@@ -12,6 +12,7 @@
   import { discoveryTypeItems, isDiscoveryDestination, MUSIC_DISCOVERY_TYPES, type DiscoveryDestination } from "./lib/search-results";
   import type { DiscoveryTarget } from "./lib/discovery-shortcuts";
   import { liveArtistDraft, liveConcertSnapshotRows, MAX_LIVE_QUERY_LENGTH, stripLiveConcertResults, withoutConcertYoutube, type LiveConcertsEntry, type LiveConcertsState } from "./lib/live-concerts";
+  import type { AlbumRows } from "./PopularAlbums.svelte";
   import { artistPlacesSnapshotRows, stripArtistPlaces, type ArtistPlace, type ArtistPlacesEntry, type ArtistPlacesState } from "./lib/artist-places";
   import type { RegionalChartEntry } from "./lib/regional-song-chart-types";
   import { stripWorksResults, workDiscoverySnapshotRows, worksDraft, type WorksDiscoveryState } from "./lib/works-discovery";
@@ -782,6 +783,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { cachedPageTheme, setPageControls, setPageTheme, systemPrefersLight } from "./lib/page-tone";
   import { loadSidebarHidden, saveSidebarHidden, sidebarStorageChange } from "./lib/sidebar-visibility";
   import { loadInterfaceFont, saveInterfaceFont, type InterfaceFont } from "./lib/interface-font";
+  import { loadSectionColors, saveSectionColors, type SectionColors } from "./lib/section-colors";
   import { APPEARANCE_PRESETS, coverWash, isMonochromePreset, isRavePreset, loadPrintTheme, pageKind, sectionKind, palettePrefersLight, ravePaperColor, ravePaperFor, savePrintTheme, type PrintTheme } from "./lib/print-theme";
   import { highResArtworkSources } from "./lib/artwork-url";
   import { createWaveformDemand } from "./lib/waveform-demand";
@@ -1008,12 +1010,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let artistPlaces = $state.raw<ArtistPlacesView>();
   let artistPlacesInstance: { captureNavigation: () => ArtistPlacesState } | undefined;
   const regionalChartTool = "get_regional_song_chart";
-  let guestChartOffer = $state.raw<{ scope: string; connection: ReturnType<typeof transport>; allowed: boolean }>();
-  const regionalChartAllowed = $derived(artistPlacesAllowed && supports(regionalChartTool) && (
+  const popularAlbumsTool = "get_period_popularity";
+  let guestChartOffer = $state.raw<{ scope: string; connection: ReturnType<typeof transport>; tools: readonly string[] }>();
+  // A guest's server says what it offers; the owner's connection already knows.
+  const placeToolOffered = (tool: string) => artistPlacesAllowed && supports(tool) && (
     webDevice.active?.guest
-      ? Boolean(guestChartOffer && guestChartOffer.scope === artistPlacesScope && guestChartOffer.connection === transport() && guestChartOffer.allowed)
-      : !capabilities().web || capabilities().embedded || transport().advertises?.(regionalChartTool) === true
-  ));
+      ? Boolean(guestChartOffer && guestChartOffer.scope === artistPlacesScope && guestChartOffer.connection === transport() && guestChartOffer.tools.includes(tool))
+      : !capabilities().web || capabilities().embedded || transport().advertises?.(tool) === true
+  );
+  const regionalChartAllowed = $derived(placeToolOffered(regionalChartTool));
+  const popularAlbumsAllowed = $derived(placeToolOffered(popularAlbumsTool));
+  let placesMode = $state<"artists" | "charts" | "popular">("artists");
   let previousArtistPlacesScope: string | undefined;
   function currentArtistPlaces(active?: ArtistPlacesView) {
     return Boolean(active && artistPlacesAllowed && active.scope === artistPlacesScope
@@ -1030,15 +1037,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   });
   $effect(() => {
     const active = artistPlaces;
-    if (view !== "places" || !active || !currentArtistPlaces(active) || !webDevice.active?.guest || !supports(regionalChartTool)) return;
+    if (view !== "places" || !active || !currentArtistPlaces(active) || !webDevice.active?.guest || !supports(regionalChartTool) && !supports(popularAlbumsTool)) return;
     if (guestChartOffer && guestChartOffer.scope === active.scope && guestChartOffer.connection === active.connection) return;
     untrack(() => {
-      const offer = { scope: active.scope, connection: active.connection, allowed: false };
+      const offer = { scope: active.scope, connection: active.connection, tools: [] as string[] };
       guestChartOffer = offer;
       // Owner connections already learn their advertised tools at startup.
       void active.connection.call<{ tools?: { name: string }[] }>("get_capabilities", {}).then(result => {
         if (guestChartOffer === offer && currentArtistPlaces(active)) {
-          guestChartOffer = { ...offer, allowed: result?.tools?.some(tool => tool.name === regionalChartTool) === true };
+          guestChartOffer = { ...offer, tools: result?.tools?.map(tool => tool.name) ?? [] };
         }
       }).catch(() => { /* Keep the chart hidden when the offer is unavailable. */ });
     });
@@ -1496,6 +1503,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   function setInterfaceFont(choice: InterfaceFont) {
     interfaceFont = choice;
     saveInterfaceFont(choice);
+  }
+  let sectionColors = $state(loadSectionColors());
+  function setSectionColors(choice: SectionColors) {
+    sectionColors = choice;
+    saveSectionColors(choice);
   }
   const printPalette = $derived(printTheme.enabled ? printTheme.palette : null);
   const appearancePalette = $derived(printPalette ?? printTheme.preset ?? null);
@@ -2868,6 +2880,36 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
     return getReleaseTracks(release, artist ?? undefined);
   }
+  // Album rows outside an album or artist page (By place, Popular albums): the same paths as every other album.
+  let albumRowPlay = 0;
+  async function withAlbumTracks(release: ArtistReleaseRef, use: (tracks: Track[], current: () => boolean) => unknown) {
+    const authorized = albumOpeningScope();
+    try {
+      const tracks = await loadSearchAlbumTracks(release);
+      if (!authorized()) return;
+      if (!tracks.length) throw new Error("No tracks were found for this album.");
+      await use(tracks, authorized);
+    } catch (failure) {
+      setNotice(`Could not load ${release.title}. ${failure instanceof Error ? failure.message : String(failure)}`);
+    }
+  }
+  const popularAlbumRows: AlbumRows = {
+    open: release => void openSearchAlbum(release),
+    // Only the latest Play starts: an earlier album that answers late stays quiet.
+    play: release => { const request = ++albumRowPlay; return withAlbumTracks(release, tracks => request === albumRowPlay ? playReleaseAlbum(tracks, null) : undefined); },
+    openArtist: release => { const credit = release.credits[0]; if (credit?.artist) void discoverArtistRef(credit.artist, "overview", [], credit.name); },
+    actions: release => ({
+      play: { run: () => void popularAlbumRows.play(release) },
+      next: { ariaLabel: `Play album ${release.title} next`, run: () => void withAlbumTracks(release, tracks => queueArtistTracks(tracks, "next")) },
+      queue: { ariaLabel: `Queue album ${release.title}`, run: () => void withAlbumTracks(release, tracks => queueArtistTracks(tracks, "append")) },
+      playlist: webDevice.canAddToPlaylist ? { ariaLabel: `Add album ${release.title} to playlist`, run: () => void withAlbumTracks(release, tracks => addAlbumToPlaylist(tracks, release.title)) } : undefined,
+      save: webDevice.hostTool("save_library_album") ? { ariaLabel: `Save ${release.title} to Library`, run: () => void withAlbumTracks(release, async tracks => { await saveReleaseToLibrary(tracks, release); setNotice(`Saved ${release.title} to Library.`); }) } : undefined,
+      download: webDevice.canDownloadAlbum ? { ariaLabel: `Download album ${release.title}`, run: () => void downloadSearchAlbum(release) } : undefined,
+      soulseek: soulseekAlbumSearchAvailable ? { ariaLabel: `Search album ${release.title} on Soulseek`, run: () => void openSoulseekAlbumSearch(release) } : undefined,
+      searchYouTube: hostTools ? () => void openRegularYouTubeSearch(youtubeSearchText(release.title, release.credits.map(credit => credit.name).join(" "))) : undefined,
+      source: () => { window.open(release.sourceUrl, "_blank", "noopener,noreferrer"); },
+    }),
+  };
   let searchAlbumDownloadPending = false;
   async function downloadSearchAlbum(release: ArtistReleaseRef) {
     if (searchAlbumDownloadPending) return;
@@ -9380,10 +9422,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (granted && (!granted.includes("musicbrainz") || !granted.includes(artist.provider))) return;
     let current = true;
     let retry: ReturnType<typeof setTimeout> | undefined;
-    const lookup = (retryOnEmpty: boolean) => call<ArtistRef[]>("catalog_artist_crosswalk", { artist, name: name || untrack(() => activeArtistName.trim()) }).then(links => {
+    const again = () => { retry = setTimeout(() => void lookup(false), 6000); };
+    const lookup = (first: boolean): Promise<void> => call<ArtistRef[]>("catalog_artist_crosswalk", { artist, name: name || untrack(() => activeArtistName.trim()) }).then(links => {
       if (!current || grantKey !== guestArtistGrantKey) return;
-      // A transient provider error also yields an empty answer; ask once more shortly (proven misses are cached).
-      if ((!Array.isArray(links) || !links.length) && retryOnEmpty && artist.provider !== "musicbrainz") { retry = setTimeout(() => void lookup(false), 6000); return; }
+      // A provider error also yields an empty answer, so ask once more shortly. A proven "no links" is answered from
+      // the cache then, without another provider request.
+      if ((!Array.isArray(links) || !links.length) && first) { again(); return; }
       if (!Array.isArray(links) || !links.length) return;
       const merged = new Map(linkedArtistRefs.map(ref => [`${ref.provider}:${ref.id}`, ref]));
       for (const ref of links) merged.set(`${ref.provider}:${ref.id}`, ref);
@@ -9397,7 +9441,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         return;
       }
       linkedArtistRefs = visible;
-    }).catch(() => {});
+    }).catch(() => { if (current && first) again(); });
     void lookup(true);
     return () => { current = false; if (retry) clearTimeout(retry); };
   });
@@ -11222,7 +11266,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   );
   const pageHeading = $derived(
     view === "directory-browser" ? "Folders"
-      : view === "places" ? "Artists by place"
+      : view === "places" ? placesMode === "popular" ? "Popular albums" : "Artists by place"
       : view === "search" && searchRelease ? "Album"
       : view === "library" && libraryBrowser.entity?.kind === "album" ? "Album"
       : view === "artist" && (spotifyAlbumId || openSpotifyAlbumTitle !== null) ? "Album"
@@ -12028,7 +12072,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (view !== "places" || !currentArtistPlaces(active) || active.key !== artistPlaces?.key
       || (command === "library_artists_by_area" && !artistPlacesLibraryAllowed)
       || (command === "get_artist_popularity" && !artistPlacesPopularityAllowed)
-      || (command === regionalChartTool && !regionalChartAllowed)) {
+      || (command === regionalChartTool && !regionalChartAllowed)
+      || (command === popularAlbumsTool && !popularAlbumsAllowed)) {
       return Promise.reject(new Error("Artists by place access changed"));
     }
     return active.connection.call<T>(command, args);
@@ -13441,7 +13486,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
               if(searchRelease?.release.provider!==releaseRef.provider||searchRelease.release.id!==releaseRef.id||searchReleaseBusy||!searchReleaseTracks.length)throw new Error("Catalog release did not finish loading");
             } else if (target.kind === "spotify_artist") {
               if (!/^[A-Za-z0-9]{22}$/.test(target.spotifyArtistId)) throw new Error("invalid target");
-              await discoverArtistRef({ provider: "spotify", id: target.spotifyArtistId }, "overview", [], "", true, null, true);
+              await discoverArtistRef({ provider: "spotify", id: target.spotifyArtistId }, "overview", [], "", false, null, true);
             } else if (target.kind === "spotify_profile") {
               const profileUrl = normalizeSpotifyUserProfileUrl(`https://open.spotify.com/user/${encodeURIComponent(target.spotifyProfileId)}`);
               if (!profileUrl) throw new Error("invalid target");
@@ -14893,7 +14938,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           if (view !== "library") await navigate("library", false);
           break;
         }
-        case "artist": await discoverArtistRef({ provider: target.provider, id: target.id } as ArtistRef, "overview", [], "", target.provider === "spotify"); break;
+        case "artist": await discoverArtistRef({ provider: target.provider, id: target.id } as ArtistRef); break;
         case "spotifyAlbum": await openSpotifyAlbum(target.id, ""); break;
         case "playlist":
           if (target.id === DOWNLOADS_PLAYLIST_ID || collections.some(item => item.id === target.id)) await openPlaylist(target.id);
@@ -15127,7 +15172,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/if}
 {/snippet}
 <!-- Keep the compact rail and 280px pane minimums in sync with the 624px docking rule in desktop-layout.css. -->
-<div class:light={appearanceLight} data-theme={printTheme.preset} data-interface-font={interfaceFont === "theme" ? undefined : interfaceFont} style:--rave-paper={ravePaper ? ravePaperColor(ravePaper) : null} data-print-palette={printPalette} data-print-corners={printPalette ? printTheme.corners : null} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-small={phone && (isSmallPhone() || phoneNowPlaying && isShortPhone())} class:tabs-away={tabsAway} class:phone-np={phoneNowPlaying} class:np-idle={npControlsHidden} class:np-immersed={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} style:--np-idle-shift={npIdleLayout ? `${npIdleLayout.shift}px` : null} class:np-open={showFullNowPlaying} class:np-gridbar={npGridMode} class:np-across={npGridMode && npGridPlacement === "across"} class:np-side={npGridMode && !npNoLyrics && sideBySideActive(npSideLyrics, phone, screenWidth)} class:np-gbar={npGridMode && npGridPlacement === "bar"} class:np-gvtop={npGridMode && npGridPlacement === "full" && npGridVertical === "top"} class:np-gflow={npGridMode && (npGridPlacement === "bar" || (npGridPlacement === "full" && npGridVertical === "bottom"))} class:np-reveal={npRevealed} class:phone-art-full={phone && immersedNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:np-bar-away={npBarAway} class:phone-more={phone && phoneMoreOpen} class:server-offline={serverUnreachable} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - MAIN_PANE_KEEP_WIDTH}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
+<div class:light={appearanceLight} data-theme={printTheme.preset} data-interface-font={interfaceFont === "theme" ? undefined : interfaceFont} data-section-colors={sectionColors === "line" ? undefined : sectionColors} style:--rave-paper={ravePaper ? ravePaperColor(ravePaper) : null} data-print-palette={printPalette} data-print-corners={printPalette ? printTheme.corners : null} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-small={phone && (isSmallPhone() || phoneNowPlaying && isShortPhone())} class:tabs-away={tabsAway} class:phone-np={phoneNowPlaying} class:np-idle={npControlsHidden} class:np-immersed={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} style:--np-idle-shift={npIdleLayout ? `${npIdleLayout.shift}px` : null} class:np-open={showFullNowPlaying} class:np-gridbar={npGridMode} class:np-across={npGridMode && npGridPlacement === "across"} class:np-side={npGridMode && !npNoLyrics && sideBySideActive(npSideLyrics, phone, screenWidth)} class:np-gbar={npGridMode && npGridPlacement === "bar"} class:np-gvtop={npGridMode && npGridPlacement === "full" && npGridVertical === "top"} class:np-gflow={npGridMode && (npGridPlacement === "bar" || (npGridPlacement === "full" && npGridVertical === "bottom"))} class:np-reveal={npRevealed} class:phone-art-full={phone && immersedNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:np-bar-away={npBarAway} class:phone-more={phone && phoneMoreOpen} class:server-offline={serverUnreachable} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - MAIN_PANE_KEEP_WIDTH}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
   {#if remoteParty && webDevice.ended}
     <section class="party-ended">
       <h1 role="status" data-testid="guest-ended">{webDevice.ended}</h1>
@@ -15287,7 +15332,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {/if}
       </div>
       {/if}
-      {#if phone && view === "downloads" && !phoneHomeShown && !showQueue}<button type="button" class="phone-downloads-saved" onclick={() => void openPlaylist(DOWNLOADS_PLAYLIST_ID)}>Downloaded tracks <span aria-hidden="true">›</span></button>{/if}
       {#if phone && hasPageOptions && !showQueue && !phoneHomeShown && view !== "directory-browser" && view !== "artist"}
         <button type="button" aria-label="Page options" aria-haspopup="dialog" onclick={openPageOptions}><MenuIcon name="more" /></button>
       {/if}
@@ -15566,7 +15610,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {:else}
           <ArtworkGestureSettings />
         {/if}
-        <AppearanceSettings {hostTools} theme={settings.theme ?? "system"} {printTheme} onPrintTheme={setPrintTheme} {interfaceFont} onInterfaceFont={setInterfaceFont} desktopSidebar={phone ? undefined : { hidden: sidebarHidden, setHidden: hidden => void setSidebarHidden(hidden, "settings") }} display={fullscreenAction} onTheme={value => {
+        <AppearanceSettings {hostTools} theme={settings.theme ?? "system"} {printTheme} onPrintTheme={setPrintTheme} {interfaceFont} onInterfaceFont={setInterfaceFont} {sectionColors} onSectionColors={setSectionColors} desktopSidebar={phone ? undefined : { hidden: sidebarHidden, setHidden: hidden => void setSidebarHidden(hidden, "settings") }} display={fullscreenAction} onTheme={value => {
           settings.theme = value as Settings["theme"];
           if (hostTools) void saveSettingsFields(["theme"], "Appearance saved.");
         }}>
@@ -15997,7 +16041,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             phoneNav: phone && active.entry.source !== "library" && discoveryDestinations.includes("places") ? { back: mobileListBack, party: partyButton, types: adjacentDiscoveryTypes, type: "places", onType: chooseAdjacentType } : undefined,
             entry: active.entry, initialState: active.state, allowLibrary: artistPlacesLibraryAllowed,
             allowPopularity: artistPlacesPopularityAllowed, allowChart: regionalChartAllowed === true,
-            onOpenArtist: (item: ArtistPlace) => void discoverArtistRef(item.artist, "overview", [], item.name, true),
+            albumRows: popularAlbumsAllowed ? popularAlbumRows : undefined,
+            onModeChange: (mode: "artists" | "charts" | "popular") => placesMode = mode,
+            onOpenArtist: (item: ArtistPlace) => void discoverArtistRef(item.artist, "overview", [], item.name),
             onOpenChartSong: (song: RegionalChartEntry) => void openChartSong(song),
           }} />
       {/key}
@@ -16010,7 +16056,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             if (worksDiscovery?.key === active.key) worksViewInstance = (instance ?? undefined) as typeof worksViewInstance;
           }}
           componentProps={{ call, phoneNav: phone && discoveryDestinations.includes("works") ? { back: mobileListBack, party: partyButton, types: adjacentDiscoveryTypes, type: "works", onType: chooseAdjacentType } : undefined, initialDraft: active.draft, initialState: active.state, allowLibrary: worksLibraryAllowed,
-            onPlayTrack: playArtistTrack, onOpenArtist: (artist: ArtistRef, name: string) => void discoverArtistRef(artist, "overview", [], name, true),
+            onPlayTrack: playArtistTrack, onOpenArtist: (artist: ArtistRef, name: string) => void discoverArtistRef(artist, "overview", [], name),
             allowPublic: worksPublicAllowed, searchComposers: searchWorksComposers, onNavigate: rememberRoute,
             onBack: backFromWorks, onOpenLibrary: openLibraryWorks }} />
       {/key}
@@ -16065,7 +16111,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       <LinkedDownloads play={(track) => void playArtistTrack(track)} />
       <DownloadWatches onCount={(count)=>activeDownloadWatchCount=count} onReview={(track)=>openDownloadChooser(track,undefined,undefined,undefined,"slskd")} />
       {#if webDevice.active && !webDevice.active.guest}<ServerDownloads refreshKey={jobs} />{/if}
-      <DownloadsList refreshKey={jobs} playlistTracks={webDownloads || phone ? collections.find(item => item.id === DOWNLOADS_PLAYLIST_ID)?.trackCount : undefined} onSavedSearches={soulseekConfigured ? () => showSavedSoulseekSearches = true : undefined} canShowFile={supports("open_in_file_manager")} onFindSource={(job) => void openDownloadChooser(job.track)} onShowFile={(id) => { const job = jobs.find(item => item.id === id); if (job?.outputPath) void run(() => call("open_in_file_manager", { path: job.outputPath })); }} />
+      <DownloadsList refreshKey={jobs} onDownloadedTracks={phone ? () => void openPlaylist(DOWNLOADS_PLAYLIST_ID) : undefined} playlistTracks={webDownloads || phone ? collections.find(item => item.id === DOWNLOADS_PLAYLIST_ID)?.trackCount : undefined} onSavedSearches={soulseekConfigured ? () => showSavedSoulseekSearches = true : undefined} canShowFile={supports("open_in_file_manager")} onFindSource={(job) => void openDownloadChooser(job.track)} onShowFile={(id) => { const job = jobs.find(item => item.id === id); if (job?.outputPath) void run(() => call("open_in_file_manager", { path: job.outputPath })); }} />
     {:else if view === "library" && mediaServerScope}
       {@const server = mediaServerScope}
       {@const serverStatus = mediaServerStatus(server)}
@@ -16909,7 +16955,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     <div class="np-slim-keep" class:over-cover={npLoading && npImmersedBare && !phone} bind:this={npSlimBlock} style:--np-slim-inset={phone ? "16px" : "48px"} style:top={npIdleLayout ? `${npIdleLayout.slimTop}px` : null}><div class="np-slim-title"><strong>{liveRadioPlayback ? playerDisplayText.title : playingTrack.title}</strong>{#if liveRadioPlayback ? playerArtistLine.text : playingTrack.artist}<span>{liveRadioPlayback ? playerArtistLine.text : playingTrack.artist}</span>{/if}{#if npLoading && npLoadingSlow}<span class="np-slim-loading" aria-hidden="true">Loading…</span>{/if}</div>{#if npLoading || !liveRadioPlayback && playerDuration > 0}<div class="np-slim-line" class:floating={phone && liveRadioPlayback}><SlimSeekLine loading={npLoading} playing={!paused && !bufferingAudio && !heardHeld} rate={visualSample.rate} positionSec={heardSeconds} duration={playerDuration} bookmarks={playingBookmarkMarkers.map(b => b.positionSeconds)} canSeek={Boolean(nativeSnapshot?.canSeek)} coverUrl={radioStationCover ?? playingDisplayCover} onSeek={(value) => void seekPlayer(value)} /></div>{/if}</div>
   {/if}
   {#if npGridMode && playingTrack}
-    <BeatGridSeek sample={visualSample} playbackIdentity={lyricsClockIdentity} reducedMotion={reducedMotionPref.value} track={npBeatGrid.track ?? expandedPlayingTrack ?? playingTrack} positionSec={playerPosition} duration={playerDuration} playing={!paused && !bufferingAudio} canSeek={Boolean(nativeSnapshot?.canSeek)} isLive={liveRadioPlayback}
+    <BeatGridSeek sample={visualSample} themed={Boolean(appearancePalette)} playbackIdentity={lyricsClockIdentity} reducedMotion={reducedMotionPref.value} track={npBeatGrid.track ?? expandedPlayingTrack ?? playingTrack} positionSec={playerPosition} duration={playerDuration} playing={!paused && !bufferingAudio} canSeek={Boolean(nativeSnapshot?.canSeek)} isLive={liveRadioPlayback}
       live={npBeatLive?.estimate ?? null} liveAtMs={npBeatLive?.atMs ?? 0} beatOff={!beatDetectionOn} {taggedBpm} pair={playingPair} showLiveBpm={settings.liveBpmEnabled === true} latencyMs={visualDelayMs} seekTarget={heldSeekSeconds} waveform={playbackWaveformForDisplay}
       coverUrl={radioStationCover ?? playingDisplayCover} bookmarks={playingBookmarkMarkers} noteAnchors={playingNoteAnchors} detections={playbackDetectionMarkers} detectionSourceOffset={playbackDetectionMarkerSourceOffset} onBookmarkRequest={hostTools && playingTrack && !liveRadioPlayback ? (request) => seekBookmarkRequest = request : undefined}
       showTitle placement={npGridPlacement} gridVertical={npGridVertical} album={playingTrack.album ?? ""} onArtist={() => void openPlayingArtist()} onAlbum={() => void openPlayingAlbum()} zoom={npGridZoom} onZoomChange={(zoom) => { npGridZoom = zoom; }} slim={npSlimSeek} snap={npSnapBeat} revealed={npRevealed} loading={npLoading && !npRevealed} loadingSlow={npLoadingSlow}
@@ -17011,7 +17057,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if phone}
     <div class="phone-offer"><WebOfferBanner {phone} /></div>
     {#if !phoneNowPlaying && !phoneMoreOpen && !showPlaybackError}
-      {#if failedNoticeIds.length}
+      <!-- The Downloads page itself lists the failures. -->
+      {#if failedNoticeIds.length && view !== "downloads"}
         <div class="phone-notice failed-notice" role="status" data-testid="failed-download-notice">
           <button type="button" class="failed-notice-open" onclick={() => void openFailedDownloads()}>{failedNoticeIds.length} {failedNoticeIds.length === 1 ? "download" : "downloads"} failed · View</button>
           <button type="button" class="failed-notice-close" aria-label="Dismiss" onclick={() => markFailuresSeen(failedNoticeIds)}>✕</button>

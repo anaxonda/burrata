@@ -3906,3 +3906,22 @@ it("opens all results of the submitted search, not of words typed since", async 
   expect(target.querySelector(".source-results")?.textContent).not.toContain("of another search");
   expect(target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!.value).toBe("other words");
 });
+
+it("gives a source chosen in a wide page's search row no chip and no Reset; ⋯ brings up the source status", async () => {
+  vi.spyOn(phone, "isPhone").mockReturnValue(false);
+  const target = render({ query: "fixture", initialSources: undefined,
+    availableSources: [{ id: "musicbrainz", name: "MusicBrainz", kinds: ["track"] }, { id: "youtube", name: "YouTube", kinds: ["track"] }],
+    searchSource: async () => ({ complete: true, results: [{ id: "fixture-track", kind: "track", sourceId: "musicbrainz", title: "Fixture Track" }] }) });
+  await settle();
+  await chooseSources(target, ["musicbrainz"]);
+  await settle();
+  expect(target.querySelector(".search-active-filters")).toBeNull();
+  const status = () => target.querySelector<HTMLDetailsElement>(".catalog-coverage")!;
+  expect(status().classList.contains("no-failure")).toBe(true);
+  target.querySelector<HTMLButtonElement>('[aria-label="More result actions"]')!.click();
+  await settle();
+  [...document.querySelectorAll<HTMLButtonElement>(".search-more-menu button")].find(button => button.textContent?.trim() === "Source status")!.click();
+  await settle();
+  expect(status().classList.contains("no-failure")).toBe(false);
+  expect(status().open).toBe(true);
+});
