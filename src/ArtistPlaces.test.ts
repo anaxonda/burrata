@@ -371,7 +371,7 @@ it("compares one selected country only after a click and retains artists and cha
   const view = setup({ ...props, initialState });
   await settle();
   expect(view.target.textContent).toContain("Genre filter · Folk");
-  view.button("Chart songs")!.click();
+  view.button("Top songs")!.click();
   await settle();
   expect(view.target.querySelector<HTMLSelectElement>(".song-chart form select")?.value).toBe("CL");
   expect(call).not.toHaveBeenCalled();
@@ -422,7 +422,7 @@ it("omits the chart tab without permission and discards a stale comparison after
     args.countryCode === "CL" ? pending : Promise.resolve(testChart("AR", "New chart")));
   const unavailable = setup({ call, allowLibrary: false, allowPopularity: false });
   await settle();
-  expect(unavailable.button("Chart songs")).toBeUndefined();
+  expect(unavailable.button("Top songs")).toBeUndefined();
   expect(call).not.toHaveBeenCalled();
   await close();
 

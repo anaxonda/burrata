@@ -92,7 +92,7 @@ it.each([{ narrow: true, merged: false }, { narrow: false, merged: true }])(
       await settle();
     }
     const field = target.querySelector<HTMLInputElement>('input[aria-label="Filter results"]')!;
-    expect(field.closest(narrow ? ".search-toolbar" : ".sticky-toolbar")).not.toBeNull();
+    expect(field.closest(narrow ? ".search-toolbar" : ".list-header-popover")).not.toBeNull();
     const count = searchSource.mock.calls.length;
     const setFilter = async (text: string) => {
       field.value = text;
@@ -121,7 +121,17 @@ function sourceToggle(target: ParentNode = document) {
   return target.querySelector<HTMLButtonElement>("button.sources-toggle")!;
 }
 function sourceChoice(target: ParentNode = document) { return sourceToggle(target)?.dataset.sourceChoice; }
+/** Wide layouts keep the source choice in the filter window of the type row. */
+async function openFilters(target: ParentNode = document) {
+  const button = target.querySelector<HTMLButtonElement>(".search-type-row .list-header-options");
+  if (button && button.getAttribute("aria-expanded") !== "true") button.click();
+  await settle();
+}
+const queueResultsAction = async (target: ParentNode) => { await settle(); return (await moreAction(target, "Queue results"))!; };
 async function openSources(target: ParentNode = document) {
+  await openFilters(target);
+  // jsdom cannot show a popover, and so takes nothing inside one as focusable.
+  target.querySelector(".search-type-row .list-header-popover")?.removeAttribute("popover");
   if (sourceToggle(target).getAttribute("aria-expanded") !== "true") sourceToggle(target).click();
   await settle();
   return document.querySelector<HTMLElement>('[aria-label="Choose online sources"]')!;
@@ -789,8 +799,9 @@ describe("SearchPanel", () => {
     const onPlay = vi.fn(); const onQueueTracks = vi.fn();
     const target = render({ initialSources: undefined, query: "buck owens", onPlay, onQueueTracks, availableSources: [{ id: "youtube-music", name: "YouTube Music", kinds: ["track"] }], searchSource: async () => ({ complete: true, results: tracks.map((track, index) => ({ id: `row${index}`, kind: "track", sourceId: "youtube-music", title: track.title, track })) }) });
     await settle();
-    target.querySelector<HTMLButtonElement>(".queue-search-results")!.click();
+    (await queueResultsAction(target)).click();
     expect(onQueueTracks).toHaveBeenLastCalledWith(tracks, "append");
+    await settle();
     (await moreSwitch(target, "Play remaining loaded search results"))!.click(); await settle();
     target.querySelector<HTMLButtonElement>(`[aria-label="Play Act Naturally"]`)!.click();
     expect(onPlay).toHaveBeenLastCalledWith(tracks[1], tracks, 1);
@@ -1203,8 +1214,8 @@ describe("SearchPanel", () => {
     expect(sourceToggle(target).getAttribute("aria-label")).toBe("Sources, YouTube");
     expect(sourceToggle(target).textContent?.trim()).toBe("YouTube");
     const picker = await openSources(target);
-    expect(document.body.contains(picker)).toBe(true);
-    expect(target.contains(picker)).toBe(false);
+    // Inside the filter window, not moved to the body where it would be behind it.
+    expect(picker.closest(".list-header-popover")).not.toBeNull();
     expect([...picker.querySelectorAll("button")].map(button=>button.textContent?.trim())).toEqual(["Clear","Select all"]);
     expect(picker.querySelector('[data-source-id="spotify"]')).toBeNull();
     sourceAction(picker,"Select all").click(); await settle();
@@ -1411,7 +1422,7 @@ describe("SearchPanel", () => {
     expect(sortRow(target, "releaseDate")?.getAttribute("aria-disabled")).toBeFalsy();
     expect(target.textContent).toContain("~");
     const before = searchSource.mock.calls.length;
-    target.querySelector<HTMLButtonElement>('[aria-label="Remove filter: Uploaded: This week"]')!.click();
+    target.querySelector<HTMLButtonElement>(".search-type-row .fp-reset")!.click();
     await settle();
     expect(searchSource).toHaveBeenCalledTimes(before + 1);
     expect(searchSource.mock.calls[before]?.[0].uploaded).toBeUndefined();
@@ -2144,9 +2155,10 @@ describe("SearchPanel", () => {
       { id: "spotify", name: "Spotify", enabled: true, kinds: ["track"] },
     ], searchSource: async () => ({ complete: false, nextCursor: "more", results: [{ id: track.id, kind: "track", sourceId: "spotify", title: track.title, track }] }) });
     await settle();
-    const source = sourceToggle(target);
-    const kindTabs = target.querySelector(".filters")!;
-    expect(Boolean(source.compareDocumentPosition(kindTabs) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    // Types, then sort, Filters (with the sources) and ⋯ in the one row under the box.
+    const row = target.querySelector(".search-form .search-type-row")!;
+    expect(row.querySelector(".filters")).not.toBeNull();
+    expect(row.querySelector(".list-header-popover")!.contains(sourceToggle(target))).toBe(true);
     const query = target.querySelector<HTMLInputElement>("[aria-label='Search music']")!;
     query.value = "compact"; query.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector<HTMLFormElement>(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
@@ -2166,7 +2178,7 @@ describe("SearchPanel", () => {
     await typeDuration(target, "Minimum", "0:01"); await settle();
     expect(bar.querySelector('[aria-label="Filter"]')!.classList.contains("active")).toBe(true);
   });
-  it("keeps Queue results in the bar before sort, with the other result actions in ⋯", async () => {
+  it("keeps Queue results in ⋯ with the other result actions", async () => {
     const track = { id: "bar", provider: "library", providerId: "bar", sourceUrl: "local:bar", artist: "Artist", title: "Bar", favorite: false, provenance: {} };
     const onQueueTracks = vi.fn();
     const target = render({ onQueueTracks, searchSource: async () => ({ complete: true, results: [{ id: "bar", kind: "track", sourceId: "library", title: "Bar", track }] }) });
@@ -2175,14 +2187,14 @@ describe("SearchPanel", () => {
     input.value = "bar"; input.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
-    const controls = [...target.querySelector(".list-header")!.querySelectorAll(".queue-search-results, .sort-menu-button, [aria-label='Filter'], .search-more")];
-    const order = controls.map(node => ["queue-search-results", "sort-menu-button", "search-more"].find(name => node.classList.contains(name)) ?? "filter")
+    const controls = [...target.querySelector(".list-header")!.querySelectorAll(".sort-menu-button, [aria-label='Filter'], .search-more")];
+    const order = controls.map(node => ["sort-menu-button", "search-more"].find(name => node.classList.contains(name)) ?? "filter")
       .filter((name, i, all) => name !== all[i - 1]);
-    expect(order).toEqual(["queue-search-results", "sort-menu-button", "filter", "search-more"]);
+    expect(order).toEqual(["sort-menu-button", "filter", "search-more"]);
     expect(await moreSwitch(target, "Automatically queue newly loaded search results")).not.toBeNull();
     // Nothing left to collect: the entry is not offered.
     expect(await moreAction(target, "Collect more tracks")).toBeNull();
-    target.querySelector<HTMLButtonElement>(".queue-search-results")!.click();
+    (await queueResultsAction(target)).click();
     expect(onQueueTracks).toHaveBeenCalledWith([expect.objectContaining({ id: "bar" })], "append");
   });
 
@@ -2735,12 +2747,12 @@ describe("SearchPanel", () => {
     input.value = "saved"; input.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
-    expect(target.querySelector(".sort-menu, .filter-panel, .search-more")).toBeNull();
+    expect(target.querySelector('.sort-menu, [aria-label="Minimum duration"], .search-more')).toBeNull();
     expect(target.textContent).toContain("Saved mix");
     for (const label of ["Channels", "Artists", "Albums"]) {
       [...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === label)!.click();
       await settle();
-      expect(target.querySelector(".sort-menu, .filter-panel, .search-more"), `${label} results hide track-only controls`).toBeNull();
+      expect(target.querySelector('.sort-menu, [aria-label="Minimum duration"], .search-more'), `${label} results hide track-only controls`).toBeNull();
     }
 
     const tracks = [...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Tracks")!;
@@ -2928,9 +2940,8 @@ describe("SearchPanel", () => {
     const onQueueTracks = vi.fn();
     const onPlay = vi.fn();
     const target = render({ searchSource, onQueueTracks, onPlay });
-    const queueButton = () => target.querySelector<HTMLButtonElement>(".queue-search-results");
+    const queueButton = () => moreAction(target, "Queue results");
     await settle();
-    expect(queueButton()).toBeNull();
 
     const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     input.value = "tracks";
@@ -2943,18 +2954,17 @@ describe("SearchPanel", () => {
     await setDirection(target, direction(target) === "asc" ? "desc" : "asc");
     await settle();
 
-    queueButton()!.click();
+    (await queueButton())!.click();
     expect(onQueueTracks).toHaveBeenCalledExactlyOnceWith([tracks[1], tracks[0]], "append");
     expect(searchSource).toHaveBeenCalledTimes(1);
     expect(onPlay).not.toHaveBeenCalled();
 
     await typeDuration(target, "Minimum", "600");
     await settle();
-    expect(queueButton()).toBeNull();
-    const duration = target.querySelector<HTMLButtonElement>('[aria-label^="Remove filter: Duration:"]')!;
-    duration.click();
+    expect(await queueButton()).toBeNull();
+    await typeDuration(target, "Minimum", "");
     await settle();
-    expect(queueButton()).not.toBeNull();
+    expect(await queueButton()).not.toBeNull();
     expect(searchSource).toHaveBeenCalledTimes(1);
   });
 
@@ -3810,7 +3820,7 @@ describe("SearchPanel", () => {
     expect(mbGroup.querySelector(".result-row")?.textContent).toContain("MB Song");
     expect(mbGroup.querySelector<HTMLButtonElement>(".load-more")).not.toBeNull();
 
-    target.querySelector<HTMLButtonElement>(".queue-search-results")!.click();
+    (await queueResultsAction(target)).click();
     expect(onQueueTracks).toHaveBeenLastCalledWith([discogs], "append");
 
     const discogsGroup = subgroup(target, "Discogs tracks");
@@ -4012,5 +4022,39 @@ describe("artist links stored by the artist page", () => {
     await settle(); await settle();
     expect(cards(target)).toBe(2);
     expect(label(target)?.textContent).toContain("Possibly the same artist");
+  });
+});
+
+describe("concert collections", () => {
+  const collections = (query: string) => "rave tapes".includes(query.toLowerCase()) ? [{ id: "rave", name: "Rave Tapes", recordings: 765 }] : [];
+  function search(query: string, artists: unknown[]) {
+    const open = vi.fn();
+    const target = render({ query, initialSources: ["musicbrainz"], matchingCollections: collections, onOpenConcertCollection: open,
+      availableSources: [{ id: "musicbrainz", name: "MusicBrainz", kinds: ["artist"] }],
+      searchSource: async () => ({ complete: true, results: artists }) });
+    return { target, open };
+  }
+
+  it("is the last row of the artists, and opens the collection", async () => {
+    const { target, open } = search("rave", [{ id: "a", kind: "artist", sourceId: "musicbrainz", title: "Rave On" }]);
+    await settle(); await settle();
+    const group = target.querySelector('[aria-label="Artists results"]')!;
+    const row = group.querySelector(".collection-row")!;
+    expect(row.textContent).toContain("Rave Tapes");
+    expect(row.textContent).toContain("Collection · 765 recordings");
+    expect(group.textContent!.indexOf("Rave Tapes")).toBeGreaterThan(group.textContent!.indexOf("Rave On"));
+    row.querySelector<HTMLButtonElement>("button")!.click();
+    expect(open).toHaveBeenCalledWith("rave", "Rave Tapes");
+  });
+
+  it("stands alone when no artist is found, and needs three letters", async () => {
+    const { target } = search("rave", []);
+    await settle(); await settle();
+    expect(target.querySelector(".collection-row")).not.toBeNull();
+    expect(target.textContent).not.toContain("No results from");
+    destroy?.(); document.body.innerHTML = "";
+    const short = search("ra", []);
+    await settle(); await settle();
+    expect(short.target.querySelector(".collection-row")).toBeNull();
   });
 });

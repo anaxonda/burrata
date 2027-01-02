@@ -367,7 +367,7 @@ describe("TrackList", () => {
     const target = render({ tracks: [{ ...tracks[0]!, artworkUrl: null }] });
     await tick();
     expect(target.querySelector(".artwork img")).toBeNull();
-    expect(target.querySelector(".artwork .placeholder")?.textContent).toBe("♫");
+    expect(target.querySelector(".artwork .placeholder")?.getAttribute("data-icon")).toBe("music");
   });
 
   it("reports 10k loaded rows with a virtual window and occurrence-specific visible controls", async () => {
@@ -1236,6 +1236,15 @@ it("uses compact numbered playlist rows without putting listening dates on a thi
     }
   });
 
+  it("says the short play time in a history row's second line, in place of the song length on phones", () => {
+    vi.spyOn(phone, "isPhone").mockReturnValue(true);
+    const target = render({ onPlay: vi.fn(), presentation: "playlist", tracks: [{ ...tracks[0]!, durationSeconds: 238 }],
+      timestamp: () => ({ label: "Dec 31, 2025, 11:28 PM", short: "Dec 31, 2025" }) });
+    const subtitle = target.querySelector(".track-subtitle")!;
+    expect(subtitle.querySelector(".row-meta-time")?.textContent).toBe(" · Dec 31, 2025");
+    expect(subtitle.textContent).not.toContain("3:58");
+  });
+
   it("leaves timestamps out of the phone chapter subtitle", () => {
     vi.spyOn(phone, "isPhone").mockReturnValue(true);
     const target = render({ onPlay: vi.fn(), metaTail: () => "3:45", tracks: [{ ...tracks[0]!, album: "Session",
@@ -1257,6 +1266,7 @@ it("uses compact numbered playlist rows without putting listening dates on a thi
     const badges = [...target.querySelectorAll(".local-asset-status")];
     expect(badges.map(node => node.textContent)).toEqual(forceMissingLabels ? ["File missing · streams", "File missing"] : ["File missing"]);
     expect(badges[badges.length - 1]?.classList.contains("local-asset-missing")).toBe(true);
+    expect(badges[badges.length - 1]?.querySelector(".menu-icon")).not.toBeNull();
   });
 
   it("keeps compact playlist virtualization aligned with its 60 pixel rows", async () => {

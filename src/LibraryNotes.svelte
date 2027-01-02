@@ -6,6 +6,10 @@
   import { autoPage } from "./lib/auto-page";
   import { onMount, type Snippet } from "svelte";
   import NoteBody from "./NoteBody.svelte";
+  import ListRow from "./ListRow.svelte";
+  import ListCount from "./ListCount.svelte";
+  import ActionMenu from "./ActionMenu.svelte";
+  import MenuIcon from "./MenuIcon.svelte";
   import { openNoteEditor } from "./lib/note-editor";
   import ListHeader from "./ListHeader.svelte";
   import ListStatusLine from "./ListStatusLine.svelte";
@@ -62,6 +66,8 @@
     window.addEventListener(NOTES_CHANGED_EVENT, refresh);
     return () => window.removeEventListener(NOTES_CHANGED_EVENT, refresh);
   });
+  let menu = $state<{ note: Note; x: number; y: number } | null>(null);
+  const titleOf = (note: Note) => note.targetLabel || "Untitled target";
   const edit = (note: Note) => openNoteEditor({ target: { kind: note.targetKind, label: note.targetLabel || LEVEL_LABEL[note.targetKind], args: { targetKey: note.targetKey } } });
   const removalKey = (note: Note) => `note:${JSON.stringify({ kind: note.targetKind, targetKey: note.targetKey })}`;
   const shown = $derived(items.filter(note => !isRemoved(removalKey(note))));
@@ -69,10 +75,18 @@
     commit: () => removeNote({ kind: note.targetKind, targetKey: note.targetKey }) });
 </script>
 
+{#if menu}
+  {@const current = menu}
+  <ActionMenu role="menu" label={`Actions for the note on ${titleOf(current.note)}`} anchor={current} onClose={() => { menu = null; }}>
+    <button role="menuitem" onclick={() => { edit(current.note); menu = null; }}>Edit</button>
+    <button role="menuitem" class="danger" onclick={() => { remove(current.note); menu = null; }}>Delete</button>
+  </ActionMenu>
+{/if}
+
 <section class="library-notes" aria-label="Notes">
   <div class="controls">
     <ListHeader dock bind:value={() => query, onQuery} ariaLabel="Filter notes" listName="notes" spec={SPEC} bind:filter={filterState} resultCount={items.length || !(loading || error) ? total : undefined} noun="note" trailing={mobileListActions} />
-    {#if (items.length || !(loading || error)) && (!phone || query || items.length !== total)}<small>{items.length} of {total} notes</small>{/if}
+    {#if (items.length || !(loading || error)) && (!phone || query || items.length !== total)}<ListCount shown={items.length} {total} noun="note" />{/if}
   </div>
   <ListStatusLine spec={SPEC} bind:filter={filterState} shown={total} noun="note" />
   {#if error}<PageError message={error} onRetry={() => void load()} />{/if}
@@ -83,15 +97,12 @@
   <ul>
     {#each shown as note (note.id)}
       <li>
-        <header>
-          <span class={`kind kind-${note.targetKind}`}>{LEVEL_LABEL[note.targetKind]}</span>
-          <strong title={note.targetLabel}>{note.targetLabel || "Untitled target"}</strong>
-          <span class="actions">
-            <button type="button" onclick={() => edit(note)}>Edit</button>
-            <button type="button" class="danger" onclick={() => remove(note)}>Delete</button>
-          </span>
-        </header>
-        <NoteBody body={note.body} />
+        <ListRow title={titleOf(note)} label={`Open the note on ${titleOf(note)}`} onclick={() => edit(note)}
+          onmenu={point => { menu = { note, x: point.x, y: point.y }; }} menuLabel={`Actions for the note on ${titleOf(note)}`}>
+          {#snippet art()}<MenuIcon name="note" />{/snippet}
+          {#snippet subtitleEnd()}<span class={`kind kind-${note.targetKind}`}>{LEVEL_LABEL[note.targetKind]}</span>{/snippet}
+        </ListRow>
+        <div class="note-text"><NoteBody body={note.body} /></div>
       </li>
     {/each}
   </ul>
@@ -102,30 +113,16 @@
   .library-notes{display:flex;flex-direction:column;gap:.75rem;min-width:0}
   .controls{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
   .controls :global(.list-filter input){min-width:160px;flex:0 1 360px}
-  .controls small{color:var(--muted)}
-  ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
-  li{padding:.5rem .4rem;border-bottom:1px solid var(--line)}
-  li:hover{background:color-mix(in srgb,var(--raised) 72%,transparent)}
-  /* padding: the app-wide page-header rule must not indent a note's heading away from its text. */
-  header{display:flex;align-items:baseline;gap:.6rem;min-width:0;margin-bottom:.2rem;padding:0;font-size:13px}
-  header strong{min-width:0;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .kind{flex:none;padding:0 6px;border:1px solid var(--line);border-radius:var(--preset-corner, 999px);font-size:11px;color:var(--muted)}
+  .controls :global(.list-count){padding-block:0}
+  .kind{color:var(--muted)}
   .kind-track { color: var(--warning); }
   .kind-playlist_entry { color: var(--cat-4); }
   .kind-album { color: var(--cat-1); }
   .kind-artist { color: var(--cat-5); }
   .kind-work,.kind-work_recording { color: var(--cat-6); }
-  .actions{display:flex;gap:.25rem;flex:none}
-  /* The same ghost buttons as every other row action; only Delete tints its label. */
-  .actions button{min-height:32px;padding:0 10px;border:0;background:transparent;color:var(--text);font-size:12px;cursor:pointer}
-  .actions button:hover{background:var(--raised)}
-  .actions .danger{color:var(--danger,#e79a93)}
-  /* Phone: Edit/Delete are real touch targets. */
-  @media (max-width: PHONE_MAX_WIDTH){
-    /* One line: type chip, title (cut with an ellipsis), Edit / Delete inline (about 60px per note instead of 130px). */
-    header{flex-wrap:nowrap;align-items:center}
-    header strong{flex:1 1 0}
-    .actions{margin-inline-start:auto;gap:0}
-    .actions button{min-width:44px;min-height:44px;padding:0 8px}
-  }
+  ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+  li{border-bottom:1px solid var(--line)}
+  /* The note's whole text, with its links, sits under the shared row, level with the row's title. */
+  li :global(.phone-row::after){display:none}
+  .note-text{padding:0 .4rem .5rem 60px;font-size:13px}
 </style>
