@@ -3214,7 +3214,7 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 /* Result headings and tabs carry their kind; in Okabe–Ito the words stay neutral and the colour is a bar. */
 .app-shell .search-panel [data-kind] :is(h2, h3, h4) { color: var(--kind); }
 .app-shell[data-theme="okabe-ito"] .search-panel [data-kind] :is(h2, h3, h4) { color: var(--text); box-shadow: inset 0 -3px var(--kind); }
-.app-shell:not([data-theme^="monochrome"]):not([data-theme="rave"]):not([data-theme="rave-dark"]) [role="tab"][data-kind] { box-shadow: inset 0 -3px var(--kind); }
+.app-shell:not([data-theme^="monochrome"]):not([data-theme="rave"]):not([data-theme="rave-dark"]) :is([role="tab"], .type-sheet button, .phone-start-tiles button)[data-kind] { box-shadow: inset 0 -3px var(--kind); }
 .app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) [role="tab"][aria-selected="true"] { box-shadow: inset 0 -3px var(--text); font-weight: 750; }
 /* On Rave paper the kind colours are the papers themselves: headings stay in ink. */
 .app-shell[data-theme="rave"] .search-panel [data-kind] :is(h2, h3, h4) { color: var(--text); }

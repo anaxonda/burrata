@@ -2,6 +2,7 @@
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import MusicBrainzWorks from "./MusicBrainzWorks.svelte";
   import PageError from "./PageError.svelte";
+  import PhoneSearchHeader, { type PhoneSearchNav } from "./PhoneSearchHeader.svelte";
   import { isPhone } from "./lib/phone.svelte";
   import { cachedClassicalLibrary, loadClassicalLibrary, type CallFn } from "./lib/classical-library";
   import type { ArtistRef, ArtistSearchResult } from "./lib/artist-types";
@@ -12,7 +13,9 @@
     type ComposerChoice, type WorksDiscoveryState,
   } from "./lib/works-discovery";
 
-  let { call, initialDraft = "", initialState, allowLibrary, allowPublic, searchComposers, onNavigate, onBack, onOpenLibrary, onPlayTrack, onOpenArtist }: {
+  let { phoneNav, call, initialDraft = "", initialState, allowLibrary, allowPublic, searchComposers, onNavigate, onBack, onOpenLibrary, onPlayTrack, onOpenArtist }: {
+    /** Phone: this page draws the one top row, with its composer field in it. */
+    phoneNav?: PhoneSearchNav;
     call: CallFn;
     initialDraft?: string;
     initialState?: WorksDiscoveryState;
@@ -87,9 +90,26 @@
 
 <section class="works-discovery" bind:this={element} aria-label="Works discovery">
   <div class="works-content">
+    {#snippet phoneField()}
+      {#if allowPublic && navigation.composer}
+        <span class="phone-title" aria-hidden="true">{navigation.composer.name}</span>
+      {:else}
+        <form class="phone-field" onsubmit={event => { event.preventDefault(); void search(navigation.draft); }}>
+          <input class="works-query" type="search" aria-label="Composer name" placeholder="Composer name" maxlength={MAX_WORKS_QUERY} value={navigation.draft}
+            oninput={event => navigation = { ...navigation, draft: worksDraft(event.currentTarget.value) }} />
+          <button type="submit" class="sr-only" disabled={busy || !validDraft || !allowPublic}>Search</button>
+        </form>
+      {/if}
+    {/snippet}
+    {#snippet libraryChoice()}
+      <button type="button" onclick={() => onOpenLibrary?.()}>Library works</button>
+    {/snippet}
+    {#if phoneNav}
+      <PhoneSearchHeader {...phoneNav} field={phoneField} filters={allowLibrary && onOpenLibrary && !navigation.composer ? libraryChoice : undefined} />
+    {/if}
     {#if allowPublic && navigation.composer}
       {@const mbid = navigation.composer.mbid}
-      <h1 tabindex="-1" bind:this={composerHeading}>{navigation.composer.name}</h1>
+      <h1 tabindex="-1" bind:this={composerHeading} class:sr-only={Boolean(phoneNav)}>{navigation.composer.name}</h1>
       {#if navigation.composer.description}<p>{navigation.composer.description}</p>{/if}
       {#if navigation.evicted}<p>Previous work results were cleared from memory. Browse the composer to load them again.</p>{/if}
       <MusicBrainzWorks bind:this={browser} {call} composerName={navigation.composer.name} artistMbid={mbid}
@@ -103,6 +123,7 @@
         onOpenLocalWork={allowLibrary ? work => onOpenLibrary?.(work.composerKey, work.key) : undefined} />
     {:else}
       <h1 class="works-title" bind:this={heading} tabindex="-1">Works</h1>
+      {#if !phoneNav}
       <form onsubmit={event => { event.preventDefault(); void search(navigation.draft); }}>
         <input class="works-query" type="search" aria-label="Composer name" placeholder="Composer name" maxlength={MAX_WORKS_QUERY} value={navigation.draft}
           oninput={event => navigation = { ...navigation, draft: worksDraft(event.currentTarget.value) }} />
@@ -110,6 +131,7 @@
         <button type="submit" class:sr-only={isPhone()} disabled={busy || !validDraft || !allowPublic}>Search</button>
         {#if allowLibrary && onOpenLibrary && !isPhone()}<button type="button" onclick={() => onOpenLibrary?.()}>Library works</button>{/if}
       </form>
+      {/if}
       {#if busy}<p role="status">Searching MusicBrainz…</p>{/if}
       {#if navigation.error}
         <PageError message="Could not search MusicBrainz composers." onRetry={() => void search(navigation.submitted)} />
@@ -129,7 +151,7 @@
           </ul>
         {/if}
       {/if}
-      {#if isPhone() && allowLibrary && onOpenLibrary && !busy && !navigation.results?.length}
+      {#if !phoneNav && isPhone() && allowLibrary && onOpenLibrary && !busy && !navigation.results?.length}
         <button type="button" class="library-link" onclick={() => onOpenLibrary?.()}>Library works</button>
       {/if}
     {/if}
@@ -137,6 +159,9 @@
 </section>
 
 <style>
+  .phone-field { flex: 1; flex-wrap: nowrap; margin: 0; min-width: 0; }
+  .phone-field input { flex: 1; width: 100%; }
+  .phone-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
   .works-discovery { flex: 1; min-height: 0; min-width: 0; overflow-y: auto; padding: .8rem 1rem 1.5rem; }
   .works-content { max-width: 60rem; margin-inline: auto; overflow-wrap: anywhere; }
   h1 { margin: .6rem 0 .9rem; font-size: 1.4rem; }

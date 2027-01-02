@@ -2,14 +2,12 @@ import { describe, expect, it } from "vitest";
 import { currentKind, discoveryTypeItems, keepPlaces, MUSIC_DISCOVERY_TYPES, orderResults, resultSections, resultType, sourceKindsOf } from "./search-results";
 import type { SearchRow } from "../SearchPanel.svelte";
 
-it("groups music filters in Search and keeps adjacent discovery pages together", () => {
+it("keeps one order of types: the result types, then the other places", () => {
   const allowed = ["concerts", "works"] as const;
   const music = MUSIC_DISCOVERY_TYPES.map(item => item.id);
-  expect(discoveryTypeItems(MUSIC_DISCOVERY_TYPES, allowed, "music").map(item => item.id))
-    .toEqual([...music, "concerts", "works"]);
   expect(discoveryTypeItems(MUSIC_DISCOVERY_TYPES, allowed).map(item => item.id))
-    .toEqual(["all", "concerts", "works", ...music.slice(1)]);
-  expect(discoveryTypeItems(MUSIC_DISCOVERY_TYPES, [], "music")).toEqual(MUSIC_DISCOVERY_TYPES);
+    .toEqual([...music, "concerts", "works"]);
+  expect(discoveryTypeItems(MUSIC_DISCOVERY_TYPES, [])).toEqual(MUSIC_DISCOVERY_TYPES);
 });
 
 const rows = ["track", "video", "album", "artist"].flatMap(kind =>
