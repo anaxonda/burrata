@@ -1680,6 +1680,16 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             Err(error) => eprintln!("burrata-daemon: file recovery stopped: {error}"),
         }
     }
+    // The library the window shows: one watcher of the playlist folders and one filler of
+    // playlist songs for the whole program, after the recovery above. A plain server has neither.
+    if as_desktop {
+        local_files.start_workers(
+            service.ctx.events.clone(),
+            service.ctx.store.clone(),
+            service.ctx.history.clone(),
+            service.ctx.acquisition.clone(),
+        );
+    }
     // Music folders index themselves into the library and stay current (a watcher per registered root).
     burrata_service::folder_index::start_all(&service.ctx);
     autotagger.start_workers();
