@@ -52,6 +52,11 @@ pub struct DaemonService {
     pub visibility: std::sync::OnceLock<crate::visibility::Running>,
     pub restart_signal: std::sync::OnceLock<Arc<crate::backups::RestartSignal>>,
     data_dir: std::path::PathBuf,
+    /// Set on the app's library: where its links to other servers are kept.
+    pub server_links: std::sync::OnceLock<(
+        std::path::PathBuf,
+        Arc<dyn burrata_providers::connections::CredentialStore>,
+    )>,
     /// Party mode (item 73c): state and tools of the shared party.
     pub party: Arc<crate::party::Party>,
 }
@@ -80,6 +85,7 @@ impl DaemonService {
             visibility: std::sync::OnceLock::new(),
             restart_signal: std::sync::OnceLock::new(),
             data_dir: data_dir.to_path_buf(),
+            server_links: std::sync::OnceLock::new(),
             party: crate::party::Party::new(),
         })
     }
@@ -506,6 +512,7 @@ impl Handler for DaemonService {
                         // Without a kind the status asks for every kind this host has; a server
                         // host only has device links, so that is the answer.
                         || (spec.name == "get_server_link_status"
+                            && self.server_links.get().is_none()
                             && arguments.get("kind").map_or(true, Value::is_null)) =>
                 {
                     let mut arguments = arguments.clone();
@@ -521,6 +528,37 @@ impl Handler for DaemonService {
                         .require_local_then()?
                         .server_link_tool(&spec.name, &arguments)
                         .await
+                }
+                // The app's library keeps its links to other servers; only this machine's
+                // own programs may change them.
+                "get_server_link_status" | "link_server" | "unlink_server"
+                    if self.server_links.get().is_some() =>
+                {
+                    let (dir, secrets) = self.server_links.get().expect("checked");
+                    let sync = self
+                        .ctx
+                        .device_sync
+                        .clone()
+                        .ok_or_else(|| {
+                            CommandError::new(ErrorCode::Unsupported, "Device sync is not available")
+                        })?
+                        .require_local_then()?;
+                    let mut value = burrata_service::server_link::server_link_tool(
+                        dir,
+                        secrets.clone(),
+                        &spec.name,
+                        arguments.clone(),
+                    )
+                    .await
+                    .map_err(CommandError::failed)?;
+                    let every_kind = arguments.get("kind").map_or(true, Value::is_null);
+                    if spec.name == "get_server_link_status" && every_kind {
+                        value["devices"] = json!(sync.linked_devices());
+                        if let Some(error) = sync.pairing_error() {
+                            value["pairingError"] = json!(error);
+                        }
+                    }
+                    Ok(value)
                 }
                 "get_server_link_status" | "link_server" | "unlink_server" => {
                     Err(CommandError::new(

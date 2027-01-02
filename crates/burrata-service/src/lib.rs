@@ -55,6 +55,7 @@ pub mod radio_song;
 mod registry;
 pub mod saf_library;
 pub mod secrets;
+pub mod server_link;
 pub mod session_http;
 pub mod share_sync;
 pub mod shared;

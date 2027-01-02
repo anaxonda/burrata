@@ -1178,6 +1178,23 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         enable_manage_permission(&ctx.store)?;
     }
     let service = DaemonService::new(ctx, bus.clone(), &data_dir);
+    if desktop {
+        burrata_remote::client::set_default_client_info(burrata_core::api_version::ClientInfo {
+            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            build_id: option_env!("BURRATA_BUILD_ID")
+                .unwrap_or("unknown")
+                .chars()
+                .take(12)
+                .collect(),
+            contract_version: burrata_core::api_version::CONTRACT_VERSION,
+        });
+        let _ = service
+            .server_links
+            .set((data_dir.clone(), credentials.clone()));
+        if let Some(window) = &window {
+            window.link_servers(credentials.clone());
+        }
+    }
     {
         let host = Arc::downgrade(&service);
         service.ctx.acquisition.set_album_lookup(Arc::new(
