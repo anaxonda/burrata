@@ -452,7 +452,7 @@ const ARTIST_PLACE_TOOLS: &[&str] = &[
     "get_artist_popularity",
 ];
 
-const REGIONAL_CHART_TOOLS: &[&str] = &["get_regional_song_chart"];
+const REGIONAL_CHART_TOOLS: &[&str] = &["get_regional_song_chart", "get_period_popularity"];
 
 pub(crate) fn public_music_metadata(name: &str) -> bool {
     LIVE_CONCERT_TOOLS.contains(&name)

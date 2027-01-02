@@ -15025,9 +15025,9 @@ describe("native playback frontend", () => {
     const live = (await moreTrackActions()).find(button => button.textContent?.trim() === "Find live versions")!;
     expect(mocks.call.mock.calls.some(([name]) => name === "search_live_artists")).toBe(false);
     live.click();
-    await waitFor(() => expect(document.querySelector<HTMLInputElement>(".concert-view input")?.value).toBe(savedTrack.artist));
-    expect(mocks.call.mock.calls.some(([name]) => name === "search_live_artists")).toBe(false);
-    document.querySelector<HTMLFormElement>(".concert-view form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    // The named artist is searched at once, with no second press.
+    await waitFor(() => expect(mocks.call.mock.calls.filter(([name]) => name === "search_live_artists")).toHaveLength(1));
+    expect(document.querySelector<HTMLInputElement>(".concert-view input")?.value).toBe(savedTrack.artist);
     await waitFor(() => expect(document.querySelector(".concert-view .result")?.textContent).toContain(savedTrack.artist));
     expect(document.querySelector(".playing-info")).toBeNull();
     expect(mocks.call.mock.calls.some(([name]) => name === "search_live_songs")).toBe(false);
@@ -15087,7 +15087,7 @@ describe("native playback frontend", () => {
     unmountApp = () => { void unmount(instance); };
     await settle();
     [...document.querySelectorAll<HTMLButtonElement>("nav button")].find(button => button.textContent?.includes("Search"))!.click();
-    await waitFor(() => expect(document.querySelector('[aria-label="Browse music"]')).not.toBeNull());
+    await waitFor(() => expect(document.querySelector('[aria-label="Search music"]')).not.toBeNull());
     const input = document.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     const draft = "Radio stations in Canada";
     input.value = draft;
@@ -15108,7 +15108,7 @@ describe("native playback frontend", () => {
     unmountApp = () => { void unmount(instance); };
     await settle();
     document.querySelector<HTMLButtonElement>('nav button[aria-label="Search"]')!.click();
-    await waitFor(() => expect(document.querySelector('[aria-label="Browse music"]')).not.toBeNull());
+    await waitFor(() => expect(document.querySelector('[aria-label="Search music"]')).not.toBeNull());
     const search = () => document.querySelector<HTMLInputElement>('[aria-label="Search music"]');
     const draft = "folk artists in Chile";
     search()!.value = draft;
@@ -16075,14 +16075,18 @@ describe("native playback frontend", () => {
       document.querySelector<HTMLButtonElement>("footer .phone-recording-links ." + link + "-link")!.click();
       await settle();
     }
+    const bottomTab = () => document.querySelector(".phone-tabs [aria-current=page]")?.getAttribute("aria-label");
     await tap("artist");
     await waitFor(() => expect(document.querySelector(".artist-heading h2")?.textContent).toBe(track.artist));
+    // Opened from the library, these pages stay under Library.
+    if (surface === "row") expect(bottomTab()).toBe("Library");
     if (surface === "row") {
       document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();
       await settle();
     }
     await tap("album");
     await waitFor(() => expect(document.querySelector(".release-view h1")?.textContent).toBe(track.album));
+    if (surface === "row") expect(bottomTab()).toBe("Library");
     expect(document.querySelector(".phone-np")).toBeNull();
   });
 
@@ -18378,10 +18382,18 @@ describe("narrow phone navigation", () => {
     document.querySelector<HTMLFormElement>(".concert-view form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await waitFor(() => expect(document.querySelector(".concert-view .result")?.textContent).toContain(artist.name));
     document.querySelector<HTMLButtonElement>(".concert-view .result")!.click();
-    await waitFor(() => expect(year()).not.toBeNull());
-    expect(document.querySelector(".concert-view .result")?.textContent).toContain(latest.venue.name);
+    // The year filter lives in the filter window of the phone's one top row.
+    const yearWindow = async () => {
+      await waitFor(() => expect(document.querySelector(".concert-view .phone-filters-open")).not.toBeNull());
+      if (!year()) document.querySelector<HTMLButtonElement>(".concert-view .phone-filters-open")!.click();
+      await waitFor(() => expect(year()).not.toBeNull());
+    };
+    const closeWindow = async () => { document.querySelector<HTMLButtonElement>(".phone-sheet .sheet-close")!.click(); await waitFor(() => expect(year()).toBeNull()); };
+    await waitFor(() => expect(document.querySelector(".concert-view .result")?.textContent).toContain(latest.venue.name));
+    await yearWindow();
     year()!.value = "1977";
     year()!.dispatchEvent(new Event("change", { bubbles: true }));
+    await closeWindow();
     await waitFor(() => expect(document.querySelector(".concert-view .result")?.textContent).toContain(venue.name));
     expect(liveReads()[2]?.[1]).toMatchObject({ artistId: artist.id, year: 1977 });
     const list = document.querySelector<HTMLElement>(".concert-view")!;
@@ -18395,9 +18407,11 @@ describe("narrow phone navigation", () => {
     touch(page, "pointerdown", 4);
     touch(page, "pointermove", 241);
     touch(page, "pointerup", 241);
-    await waitFor(() => expect(year()?.value).toBe("1977"));
+    await waitFor(() => expect(source()).toBeNull());
     expect(document.querySelector<HTMLElement>(".concert-view")?.scrollTop).toBe(123);
-    expect(source()).toBeNull();
+    await yearWindow();
+    expect(year()?.value).toBe("1977");
+    await closeWindow();
     expect([...document.querySelectorAll(".concert-view button")].map(button => button.textContent)).not.toContain("Forward");
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", altKey: true, bubbles: true }));
     await waitFor(() => expect(source()?.value).toBe(`source_${second}`));
@@ -18757,21 +18771,24 @@ describe("narrow phone navigation", () => {
     expect(header.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.disabled).toBe(true);
     expect(header.querySelector('[aria-label="New playlist"]')).toBeNull();
     const submit = document.querySelector<HTMLButtonElement>('.search-form button[type="submit"]')!;
-    expect(submit.getAttribute("aria-label")).toBe("Search");
-    expect(submit.textContent?.trim()).toBe("");
-    const filters = document.querySelector<HTMLButtonElement>(".phone-filters-open")!;
-    expect(filters.getAttribute("aria-label")).toBe("Search options");
-    expect(filters.querySelector(".phone-filters-badge")).toBeNull();
+    expect(submit.textContent?.trim()).toBe("Search");
+    expect(submit.classList.contains("sr-only")).toBe(true);
+    // The start page is one field: no type or filter button until there is something to filter.
+    expect(document.querySelector(".phone-filters-open")).toBeNull();
+    expect(document.querySelector(".phone-search-type")).toBeNull();
   });
   it("keeps Radio under Search on a phone and restores an unsubmitted draft with Back", async () => {
     await mountPhone();
     document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Search"]')!.click();
-    await waitFor(() => expect(document.querySelector(".initial-type-tabs [data-tab-id=radio]")).not.toBeNull());
+    await waitFor(() => expect(document.querySelector(".phone-start .explore button.radio")).not.toBeNull());
     const input = document.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     input.value = "Unsubmitted station name";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
-    document.querySelector<HTMLButtonElement>(".initial-type-tabs [data-tab-id=radio]")!.click();
+    // With text typed the start page is gone: the type button carries the draft to Radio.
+    document.querySelector<HTMLButtonElement>(".phone-search-type")!.click();
+    await settle();
+    [...document.querySelectorAll<HTMLButtonElement>(".type-sheet button")].find(button => button.querySelector("span")?.textContent === "Radio")!.click();
     await waitFor(() => expect(document.querySelector(".radio-page")).not.toBeNull());
     expect(document.querySelector('.phone-tabs [aria-label="Search"]')?.getAttribute("aria-current")).toBe("page");
     document.querySelector<HTMLButtonElement>('.radio-page [aria-label="Go back"]')!.click();

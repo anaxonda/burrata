@@ -1569,9 +1569,15 @@ pub(super) fn refresh(hooks: &dyn crate::hooks::StoreHooks, conn: &Connection) -
             );
         }
     };
-    conn.execute_batch("SAVEPOINT library_projection")
+    // A rebuild takes seconds, and this runs on its own connection too. Read
+    // first, then take the write lock only to write: a commit made meanwhile
+    // must neither fail the rebuild nor be forgotten.
+    let _ = super::local_matches::key_noted_files(conn);
+    let mut claimed = Claimed::take(conn)?;
+    let version = data_version(conn)?;
+    conn.execute_batch("SAVEPOINT library_projection_read")
         .map_err(err)?;
-    let result = (|| {
+    let tracks = (|| -> Result<Vec<Track>> {
         // Scan the table in storage order and sort saved rows afterward. An
         // ID-index scan would read large metadata pages in random order, even
         // for the unsaved catalog rows it ultimately discards.
@@ -1604,6 +1610,22 @@ pub(super) fn refresh(hooks: &dyn crate::hooks::StoreHooks, conn: &Connection) -
             false,
         )?;
         mark("hydrate", started.elapsed());
+        Ok(tracks)
+    })();
+    conn.execute_batch("RELEASE library_projection_read")
+        .map_err(err)?;
+    let tracks = tracks?;
+    #[cfg(test)]
+    tests_between_read_and_write();
+    // Inside a caller's transaction the lock is already the caller's matter.
+    let own = conn.is_autocommit();
+    conn.execute_batch(if own {
+        "BEGIN IMMEDIATE"
+    } else {
+        "SAVEPOINT library_projection"
+    })
+    .map_err(err)?;
+    let result = (|| {
         let local_resolutions = super::local_albums::reconcile(hooks, conn, &tracks)?;
         mark("local_albums", started.elapsed());
         let artist_refs = canonical_refs(conn, "artist")?;
@@ -1873,17 +1895,95 @@ pub(super) fn refresh(hooks: &dyn crate::hooks::StoreHooks, conn: &Connection) -
         conn.execute("INSERT OR IGNORE INTO library_artist_albums SELECT a.entity_id,b.entity_id FROM library_entity_tracks a JOIN library_entities artist ON artist.id=a.entity_id AND artist.kind='artist' JOIN library_entity_tracks b ON b.listing_id=a.listing_id JOIN library_entities album ON album.id=b.entity_id AND album.kind='album'",[]).map_err(err)?;
         super::local_albums::populate_bindings(hooks, conn, &local_resolutions)?;
         mark("memberships", started.elapsed());
-        conn.execute("UPDATE library_entity_state SET dirty=0", [])
-            .map_err(err)?;
+        // Still marked when something was committed after the read began.
+        if data_version(conn)? == version {
+            conn.execute("UPDATE library_entity_state SET dirty=0", [])
+                .map_err(err)?;
+        }
         Ok(())
     })();
-    if result.is_ok() {
-        conn.execute_batch("RELEASE library_projection")
-            .map_err(err)?;
-    } else {
-        let _ = conn.execute_batch("ROLLBACK TO library_projection; RELEASE library_projection");
+    let done = result.and_then(|()| {
+        conn.execute_batch(if own {
+            "COMMIT"
+        } else {
+            "RELEASE library_projection"
+        })
+        .map_err(err)
+    });
+    match &done {
+        Ok(()) => claimed.0 = None,
+        Err(_) => {
+            let _ = conn.execute_batch(if own {
+                "ROLLBACK"
+            } else {
+                "ROLLBACK TO library_projection; RELEASE library_projection"
+            });
+        }
     }
-    result
+    done
+}
+
+/// A rebuild is about to read whatever the user changed, so from here the mark
+/// says only that it is outdated (2); a further change of theirs makes it 1
+/// again. Left armed, by a failure or a panic, it gives the 1 back.
+struct Claimed<'a>(Option<&'a Connection>);
+
+impl<'a> Claimed<'a> {
+    fn take(conn: &'a Connection) -> Result<Self> {
+        // Inside a caller's transaction nothing can be committed meanwhile.
+        if !conn.is_autocommit() {
+            return Ok(Self(None));
+        }
+        let users = conn
+            .execute("UPDATE library_entity_state SET dirty=2 WHERE dirty=1", [])
+            .map_err(err)?
+            > 0;
+        Ok(Self(users.then_some(conn)))
+    }
+}
+
+impl Drop for Claimed<'_> {
+    fn drop(&mut self) {
+        let Some(conn) = self.0 else { return };
+        if !conn.is_autocommit() {
+            let _ = conn.execute_batch("ROLLBACK");
+        }
+        let _ = conn.execute("UPDATE library_entity_state SET dirty=1 WHERE dirty=2", []);
+    }
+}
+
+/// Changes when another connection commits.
+fn data_version(conn: &Connection) -> Result<i64> {
+    conn.query_row("PRAGMA main.data_version", [], |row| row.get(0))
+        .map_err(err)
+}
+
+#[cfg(test)]
+thread_local! {
+    static BETWEEN_READ_AND_WRITE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = Default::default();
+}
+
+#[cfg(test)]
+pub(super) fn between_read_and_write(work: impl FnOnce() + 'static) {
+    BETWEEN_READ_AND_WRITE.with(|slot| *slot.borrow_mut() = Some(Box::new(work)));
+}
+
+#[cfg(test)]
+fn tests_between_read_and_write() {
+    if let Some(work) = BETWEEN_READ_AND_WRITE.with(|slot| slot.borrow_mut().take()) {
+        work();
+    }
+}
+
+/// 0 when the lists are current, 2 when only background enrichment changed
+/// something since they were built, 1 otherwise.
+pub(super) fn entities_change(conn: &Connection) -> Result<i64> {
+    conn.query_row(
+        "SELECT dirty FROM library_entity_state WHERE id=1",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(err)
 }
 
 impl Store {

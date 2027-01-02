@@ -72,6 +72,7 @@ export const SHARED_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "get_my_permissions",
   "get_output_delay",
   "get_party_state",
+  "get_period_popularity",
   "get_playback_diagnostics_report",
   "get_playback_history_entry",
   "get_playback_operation",

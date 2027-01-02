@@ -1524,6 +1524,27 @@ describe("ArtistPage", () => {
     expect(target.querySelector(".release-list")?.textContent).toContain("A Saved Album");
   });
 
+  it("makes Clear filters the same as the panel's Reset, and offers all releases when there are no albums", async () => {
+    const ref = artist("artist-singles");
+    const single = release("single-only", "A Lone Single", "https://musicbrainz.org/release-group/single-only", "Single");
+    const target = render({ initialArtistRef: ref.artist, initialSection: "releases",
+      getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [single])),
+    });
+    await settle();
+    const button = (name: string) => [...target.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === name);
+    expect(button("Clear filters")).toBeUndefined();
+    const filter = target.querySelector<HTMLInputElement>('[aria-label="Search discography"]')!;
+    filter.value = "No matches";
+    filter.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    button("Clear filters")!.click();
+    await settle();
+    expect(filter.value).toBe("");
+    button("Show all releases")!.click();
+    await settle();
+    expect(target.querySelector(".release-list")?.textContent).toContain("A Lone Single");
+  });
+
   it("ignores a stale profile response and preserves the requested section", async () => {
     let finishOld!: (value: ArtistProfile) => void;
     const old = artist("old", "Old Artist");
@@ -1740,10 +1761,12 @@ describe("ArtistPage", () => {
       getArtistProfile: async () => profile(ref), getArtistTracks });
     await settle();
     expect(target.textContent).toContain("0 tracks");
-    const input = target.querySelector<HTMLInputElement>('[aria-label="Song title"]')!;
+    // One text field: the loaded-list filter also searches the catalog, with Enter or its button.
+    expect(target.querySelector('[aria-label="Artist catalog search"]')).toBeNull();
+    const input = target.querySelector<HTMLInputElement>('[aria-label="Filter loaded tracks"]')!;
     input.value = "Song Title";
     input.dispatchEvent(new Event("input", { bubbles: true }));
-    target.querySelector<HTMLFormElement>('[aria-label="Artist catalog search"]')!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await settle();
     expect(getArtistTracks).toHaveBeenLastCalledWith(ref.artist, undefined, "Song Title");
     expect(target.querySelector(".shared-track-list")?.textContent).toContain("Song Title");
@@ -1770,7 +1793,7 @@ describe("ArtistPage", () => {
         catalogSearchAvailable: false, warnings: ["This Discogs artist has no verified MusicBrainz link."] }),
     });
     await settle();
-    const input = target.querySelector<HTMLInputElement>('[aria-label="Song title"]')!;
+    const input = target.querySelector<HTMLInputElement>('[aria-label="Filter loaded tracks"]')!;
     input.value = "A Pair of Brown Eyes";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
@@ -1800,7 +1823,7 @@ describe("ArtistPage", () => {
     expect(onPlayTrack).toHaveBeenLastCalledWith(songs[1], [songs[1], songs[2], songs[0]], 0);
     const search = target.querySelector<HTMLInputElement>('[aria-label="Filter loaded tracks"]')!;
     const controls = search.closest(".artist-list-controls.sticky-toolbar");
-    expect(controls?.nextElementSibling).toBe(target.querySelector('[aria-label="Artist catalog search"]'));
+    expect(target.querySelector('[aria-label="Artist catalog search"]')).toBeNull();
     expect(controls?.querySelector("form")).toBeNull();
     expect(controls?.parentElement).toBe(target.querySelector(".artist-page"));
     search.value = "Blue Record"; search.dispatchEvent(new Event("input", { bubbles: true })); await settle();
