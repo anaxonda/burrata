@@ -269,7 +269,7 @@ async fn no_listing_shows_the_windows_own_tools() {
         listings.push((path, response.json::<Value>().await.unwrap()));
     }
     let capabilities = http
-        .post(format!("{base}/call"))
+        .post(format!("{base}/automation/call"))
         .bearer_auth(&token)
         .json(&json!({"name": "get_capabilities", "arguments": {}}))
         .send()

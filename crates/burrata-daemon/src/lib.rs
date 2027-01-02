@@ -720,6 +720,11 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
     // completely (otherwise a pending one was refused above). Only the holder of the lock gets
     // here, and the journals make each happen once.
     let finishes = !desktop || duties.finishes;
+    // No database and nothing begun that would put one back: this start creates the library, so
+    // no older window can be holding its play queue.
+    let new_library = !data_dir.join("burrata.sqlite").exists()
+        && !burrata_engine::backup_manager::pending_restore_exists(&data_dir)?
+        && !burrata_engine::factory_reset::pending(&data_dir)?;
     let reset = finishes
         .then(|| {
             burrata_engine::factory_reset::prepare_startup(
@@ -764,8 +769,8 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
     if !desktop {
         profile_lock::record_server(&store)?;
     } else {
-        // A reset leaves an empty library: it is still the app's, and there is no old queue.
-        if reset_applied {
+        // A new library, or the empty one a reset leaves: still the app's, with no old queue.
+        if new_library || reset_applied {
             store
                 .save_playback_checkpoint_and_engine(None, None, Some(&serde_json::json!("native")))
                 .map_err(|error| format!("cannot initialise playback: {error}"))?;
