@@ -230,7 +230,7 @@ impl Companion {
                     self.player
                         .call(command, json!({"provider": provider}))
                         .await?;
-                } else if let Some(captured) = self.sign_in.capture(provider).await? {
+                } else if let Some(captured) = self.sign_in.confirm(provider).await? {
                     self.import(provider, captured).await?;
                     self.sign_in.close(provider);
                 }

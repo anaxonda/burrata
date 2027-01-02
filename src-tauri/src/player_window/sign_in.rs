@@ -3,7 +3,93 @@
 //! A child of `managed_provider_session`, so that both use one copy of those steps.
 use super::*;
 
+/// The YouTube channel a captured sign-in belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Channel {
+    pub id: String,
+    pub name: String,
+}
+
+/// YouTube is confirmed twice, as in the app: the first time only shows the channel. Until the
+/// second, the session stays here and nothing is sent to the player, so giving up leaves the
+/// previous sign-in as it was.
+#[derive(Default)]
+struct ChannelCheck(Mutex<Option<(Captured, Channel)>>);
+
+impl ChannelCheck {
+    fn waiting(&self) -> Option<(Captured, Channel)> {
+        self.0.lock().ok()?.clone()
+    }
+
+    fn show(&self, captured: Captured, channel: Channel) {
+        if let Ok(mut waiting) = self.0.lock() {
+            *waiting = Some((captured, channel));
+        }
+    }
+
+    fn clear(&self) {
+        if let Ok(mut waiting) = self.0.lock() {
+            *waiting = None;
+        }
+    }
+
+    /// The session to hand over, if it was not given up and `now` is still the channel shown.
+    fn confirmed(&self, now: &Channel) -> Result<Captured, String> {
+        let (captured, shown) = self
+            .waiting()
+            .ok_or("YouTube account confirmation was cancelled")?;
+        if shown.id != now.id {
+            self.clear();
+            return Err(
+                "The active YouTube account changed. Check the channel and confirm again.".into(),
+            );
+        }
+        Ok(captured)
+    }
+}
+
+/// Ask YouTube whose session this is. Nothing is stored.
+async fn channel(captured: &Captured) -> Result<Channel, String> {
+    use burrata_provider_session::keeper::{youtube_credential, Verifier as _, VerifyError};
+    use burrata_provider_session::traits::{CapturedLogin, Provider};
+    let credential = youtube_credential(&CapturedLogin {
+        provider: Provider::Youtube,
+        cookie_header: SecretString(captured.cookie_header.clone()),
+        page_context: captured.page_context.clone(),
+    })
+    .map_err(|_| "Could not prepare YouTube session verification")?;
+    let http = burrata_service::session_http::ReqwestHttp::new()
+        .map_err(|_| "Provider verification is unavailable")?;
+    let verified = HttpVerifier::with_system_clock(Arc::new(http))
+        .verify(Provider::Youtube, &credential)
+        .await
+        .map_err(|error| match error {
+            VerifyError::Rejected => {
+                "YouTube did not accept this session. Sign in to YouTube again."
+            }
+            VerifyError::Unavailable(_) => {
+                "Could not reach YouTube to check the session. Try again shortly."
+            }
+        })?
+        .identity_json();
+    let id = verified["accountId"]
+        .as_str()
+        .filter(|id| valid_youtube_channel_id(id))
+        .ok_or("YouTube did not return a verified channel identity")?;
+    let name = verified["displayName"]
+        .as_str()
+        .filter(|name| {
+            !name.trim().is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
+        })
+        .ok_or("YouTube did not return a verified account name")?;
+    Ok(Channel {
+        id: id.to_owned(),
+        name: name.to_owned(),
+    })
+}
+
 /// A captured sign-in on its way to the player's `import_provider_session`.
+#[derive(Clone)]
 pub(crate) struct Captured {
     pub cookie_header: String,
     pub page_context: Option<String>,
@@ -17,6 +103,7 @@ pub(crate) struct SignIn {
     pairing: Mutex<Option<YoutubeHandoffPairing>>,
     /// Kept for a second try after the player could not take it: the page is blanked by then.
     spotify: Mutex<Option<SecretString>>,
+    youtube: ChannelCheck,
 }
 
 impl SignIn {
@@ -27,6 +114,7 @@ impl SignIn {
             generation: AtomicU64::new(0),
             pairing: Mutex::new(None),
             spotify: Mutex::new(None),
+            youtube: ChannelCheck::default(),
         }
     }
 
@@ -51,6 +139,9 @@ impl SignIn {
             Some(window) => window,
             None => {
                 self.generation.fetch_add(1, Ordering::SeqCst);
+                if provider == "youtube" {
+                    self.youtube.clear();
+                }
                 open_login_window(&self.app, &self.data_dir, provider)?
             }
         };
@@ -68,7 +159,19 @@ impl SignIn {
             if self.is_open(provider) {
                 status["mode"] = format!("native-login:{provider}").into();
                 status["running"] = true.into();
+                status["message"] = if provider == "spotify" {
+                    "Finish signing in, then confirm the Spotify account to enable read-only access."
+                } else {
+                    "Finish signing in to YouTube, then check the account and confirm the displayed channel."
+                }
+                .into();
             }
+        }
+        if let Some((_, shown)) = self.youtube.waiting().filter(|_| self.is_open("youtube")) {
+            status["mode"] = "native-awaiting-youtube-confirmation".into();
+            status["pendingYoutubeAccountId"] = shown.id.into();
+            status["pendingYoutubeDisplayName"] = shown.name.into();
+            status["message"] = "YouTube verified a channel. Review the displayed name and channel ID, then confirm to enable read-only access.".into();
         }
         if let Some(window) = self.window("youtube") {
             status["youtubeLoginPage"] = window
@@ -85,6 +188,9 @@ impl SignIn {
             if let Ok(mut cookie) = self.spotify.lock() {
                 *cookie = None;
             }
+        }
+        if provider == "youtube" {
+            self.youtube.clear();
         }
         if let Some(window) = self.window(provider) {
             let _ = window.clear_all_browsing_data();
@@ -121,9 +227,29 @@ impl SignIn {
         }
     }
 
-    /// What the open window holds, once the owner says they have signed in. `None` when it only
-    /// went back to YouTube Music and must be confirmed again.
-    pub(crate) async fn capture(&self, provider: &str) -> Result<Option<Captured>, String> {
+    /// The owner pressed Confirm. The session to hand to the player, or `None` when there is
+    /// another step: back to YouTube Music, or the channel to look at first.
+    pub(crate) async fn confirm(&self, provider: &str) -> Result<Option<Captured>, String> {
+        if provider != "youtube" {
+            return self.capture(provider).await;
+        }
+        if let Some((captured, _)) = self.youtube.waiting() {
+            let now = channel(&captured).await?;
+            return self.youtube.confirmed(&now).map(Some);
+        }
+        let generation = self.generation.load(Ordering::SeqCst);
+        if let Some(captured) = self.capture(provider).await? {
+            let found = channel(&captured).await?;
+            if self.generation.load(Ordering::SeqCst) != generation {
+                return Err("YouTube account confirmation was cancelled".into());
+            }
+            self.youtube.show(captured, found);
+        }
+        Ok(None)
+    }
+
+    /// What the open window holds. `None` when it only went back to YouTube Music.
+    async fn capture(&self, provider: &str) -> Result<Option<Captured>, String> {
         let generation = self.generation.load(Ordering::SeqCst);
         let window = self
             .window(provider)
@@ -215,5 +341,47 @@ impl SignIn {
             cookie_header: session.cookie_header.clone(),
             page_context,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session() -> Captured {
+        Captured {
+            cookie_header: "fake".into(),
+            page_context: None,
+        }
+    }
+
+    fn channel(id: &str) -> Channel {
+        Channel {
+            id: id.into(),
+            name: "Example".into(),
+        }
+    }
+
+    #[test]
+    fn a_session_is_handed_over_only_after_the_shown_channel_is_confirmed() {
+        let check = ChannelCheck::default();
+        assert!(check.confirmed(&channel("a")).is_err());
+        check.show(session(), channel("a"));
+        assert_eq!(check.waiting().unwrap().1, channel("a"));
+        assert_eq!(
+            check.confirmed(&channel("a")).unwrap().cookie_header,
+            "fake"
+        );
+    }
+
+    #[test]
+    fn giving_up_or_another_channel_hands_nothing_over() {
+        let check = ChannelCheck::default();
+        check.show(session(), channel("a"));
+        check.clear();
+        assert!(check.confirmed(&channel("a")).is_err());
+        check.show(session(), channel("a"));
+        assert!(check.confirmed(&channel("b")).is_err());
+        assert!(check.waiting().is_none());
     }
 }
