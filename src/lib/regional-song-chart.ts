@@ -1,6 +1,10 @@
 import countrySlugs from "../../crates/burrata-service/data/regional-song-chart-countries.json";
 import { territoryLabel } from "./territory-label";
-import type { RegionalChart, RegionalChartEntry, RegionalChartSort } from "./regional-song-chart-types";
+import { CHART_PAGE_SIZE, type RegionalChart, type RegionalChartEntry, type RegionalChartSort, type RegionalChartState } from "./regional-song-chart-types";
+import { defaultState, type ListFilterSpec, type ListFilterState } from "./list-filters";
+import { broadcast } from "./radio-song-identity";
+import { sha256Hex } from "./sha256";
+import type { Track } from "./types";
 
 const slugs: Record<string, string> = countrySlugs;
 const source = "https://www.shazam.com/charts/top-200/";
@@ -59,4 +63,48 @@ export function sortRegionalChart(rows: readonly RegionalChartEntry[], mode: Reg
   if (mode === "higher") return rows.filter(row => (regionalRankGap(row) ?? 0) > 0)
     .sort((a, b) => (regionalRankGap(b) ?? 0) - (regionalRankGap(a) ?? 0) || a.rank - b.rank);
   return [...rows].sort((a, b) => a.rank - b.rank);
+}
+
+/** The chart's own choices, for the shared filter window of the page that shows it. */
+export const chartFilterSpec: ListFilterSpec = {
+  id: "regional-chart", unsaved: true,
+  sorts: [
+    { id: "country", label: "Country rank", fixed: true },
+    { id: "higher", label: "Higher locally", fixed: true },
+    { id: "unmatched", label: "No exact match", fixed: true },
+  ],
+  extras: [{ id: "country", label: "Country", section: "show", none: "", transient: true,
+    choices: [{ id: "", label: "Choose a country" }, ...regionalChartCountries.map(option => ({ id: option.code, label: option.label }))] }],
+};
+
+export function chartFilterState(chart: RegionalChartState): ListFilterState {
+  return { ...defaultState(chartFilterSpec), sort: chart.sort, extras: { country: chart.countryCode } };
+}
+
+/** Another country starts over; another order starts at the top of the same chart. */
+export function applyChartFilter(chart: RegionalChartState, next: ListFilterState): RegionalChartState {
+  const countryCode = next.extras.country ?? "";
+  const sort = (next.sort || "country") as RegionalChartSort;
+  if (countryCode !== chart.countryCode && (!countryCode || hasRegionalChart(countryCode))) {
+    return { countryCode, result: null, sort, visible: CHART_PAGE_SIZE };
+  }
+  return sort === chart.sort ? chart : { ...chart, sort, visible: CHART_PAGE_SIZE };
+}
+
+/** A chart row as a song named but not yet matched to a recording: the same identity a radio observation
+ *  of it has, so playing, liking and adding it work as they do for a song heard on the radio. */
+export function chartSongTrack(row: Pick<RegionalChartEntry, "artist" | "title">, countryCode: string): Track {
+  const artist = row.artist.trim(), title = row.title.trim();
+  const providerId = sha256Hex(`${artist.toLowerCase()}\n${title.toLowerCase()}`);
+  return broadcast({
+    id: `radio_song:${providerId}`, provider: "radio_song", providerId, sourceUrl: "", artist, title, favorite: false,
+    provenance: { sourceKind: "radioSong", identity: "chart entry; no catalog recording confirmed", catalogVerified: false, chartCountry: countryCode },
+  });
+}
+
+export function chartRankText(row: RegionalChartEntry): string {
+  const gap = regionalRankGap(row);
+  if (gap === null) return row.comparison === "ambiguous" ? "World match unclear" : "No world match";
+  const signed = gap > 0 ? `+${gap}` : gap < 0 ? `−${Math.abs(gap)}` : "0";
+  return `World #${row.worldRank} · ${signed} ${Math.abs(gap) === 1 ? "place" : "places"}`;
 }

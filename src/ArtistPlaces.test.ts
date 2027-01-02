@@ -359,7 +359,6 @@ const testChart = (countryCode = "CL", title = "Fixture title"): RegionalChart =
 
 it("compares one selected country only after a click and retains artists and chart navigation state", async () => {
   const call = vi.fn().mockResolvedValue(testChart());
-  const onOpenChartSong = vi.fn();
   const initialState = {
     ...initialArtistPlaces(), genre: "Folk", genreDraft: "Folk", sort: "popular" as const,
     places: [
@@ -367,7 +366,7 @@ it("compares one selected country only after a click and retains artists and cha
       emptyPlaceBrowse(argentina),
     ],
   };
-  const props = { call, allowLibrary: false, allowPopularity: true, allowChart: true, onOpenChartSong };
+  const props = { call, allowLibrary: false, allowPopularity: true, allowChart: true };
   const view = setup({ ...props, initialState });
   await settle();
   expect(view.target.textContent).toContain("Genre filter · Folk");
@@ -383,31 +382,27 @@ it("compares one selected country only after a click and retains artists and cha
   const method = view.target.querySelector<HTMLDetailsElement>(".song-chart details")!;
   expect(method.open).toBe(false);
   expect(method.textContent).toContain("share of listeners");
-  expect(view.target.querySelector('[aria-label="Chart songs"] li')!.closest("details")).toBeNull();
-  expect(view.target.textContent).toContain("Ambiguous global match");
+  const played = () => view.target.querySelectorAll('.song-chart li[data-track-index]');
+  expect(view.target.textContent).toContain("World match unclear");
   expect(view.target.querySelector(".sources a")?.getAttribute("href")).toBe(testChart().countryUrl);
-  expect(view.target.querySelectorAll('[aria-label="Chart songs"] li')).toHaveLength(25);
+  expect(played()).toHaveLength(25);
   view.button("Show more songs")!.click();
   await settle();
-  expect(view.target.querySelectorAll('[aria-label="Chart songs"] li')).toHaveLength(50);
+  expect(played()).toHaveLength(50);
   view.select("Chart order", "higher");
   await settle();
-  expect(view.target.querySelectorAll('[aria-label="Chart songs"] li')).toHaveLength(1);
-  expect(view.target.textContent).toContain("+11 places");
-  const descriptionId = view.action("Search for Fixture title 1 by Fixture Artist").getAttribute("aria-describedby");
-  expect(document.getElementById(descriptionId!)?.textContent).toBe("Chile #1 · World #12 · +11 places");
-  view.action("Search for Fixture title 1 by Fixture Artist").click();
-  expect(onOpenChartSong).toHaveBeenCalledExactlyOnceWith(testChart().entries[0]);
+  expect(played()).toHaveLength(1);
+  expect(view.target.textContent).toContain("World #12 · +11 places");
   view.select("Chart order", "unmatched");
   await settle();
-  expect(view.target.textContent).toContain("No exact global text match");
-  expect(view.target.textContent).not.toContain("Ambiguous global match");
+  expect(view.target.textContent).toContain("No world match");
+  expect(view.target.textContent).not.toContain("World match unclear");
 
   const snapshot = view.api.captureNavigation();
   await close();
   const restored = setup({ ...props, initialState: snapshot });
   await settle();
-  expect(restored.target.textContent).toContain("No exact global text match");
+  expect(restored.target.textContent).toContain("No world match");
   restored.button("Artists")!.click();
   await settle();
   expect(restored.target.textContent).toContain("Genre filter · Folk");
