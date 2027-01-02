@@ -15142,10 +15142,10 @@ describe("native playback frontend", () => {
     // The named artist is searched at once, with no second press.
     await waitFor(() => expect(mocks.call.mock.calls.filter(([name]) => name === "search_live_artists")).toHaveLength(1));
     expect(document.querySelector<HTMLInputElement>(".concert-view input")?.value).toBe(savedTrack.artist);
-    await waitFor(() => expect(document.querySelector(".concert-view .result")?.textContent).toContain(savedTrack.artist));
+    await waitFor(() => expect(document.querySelector(".concert-view .concert-artists button.phone-row-main")?.textContent).toContain(savedTrack.artist));
     expect(document.querySelector(".playing-info")).toBeNull();
     expect(mocks.call.mock.calls.some(([name]) => name === "search_live_songs")).toBe(false);
-    document.querySelector<HTMLButtonElement>(".concert-view .result")!.click();
+    document.querySelector<HTMLButtonElement>(".concert-view .concert-artists button.phone-row-main")!.click();
     await waitFor(() => expect(document.querySelector(".concert-view")?.textContent).toContain("Relisten can’t search this artist’s songs. Open shows to search their tracklists here."));
     expect(mocks.call.mock.calls.find(([name]) => name === "search_live_songs")?.[1])
       .toMatchObject({ artistId: artist.id, query: savedTrack.title });
@@ -15184,8 +15184,8 @@ describe("native playback frontend", () => {
     expect(document.querySelector<HTMLInputElement>(".concert-view input")?.value).toBe(artist.name);
     expect(liveReads()).toBe(0);
     document.querySelector<HTMLFormElement>(".concert-view form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    await waitFor(() => expect(document.querySelector(".concert-view .result")?.textContent).toContain(artist.name));
-    document.querySelector<HTMLButtonElement>(".concert-view .result")!.click();
+    await waitFor(() => expect(document.querySelector(".concert-view .concert-artists button.phone-row-main")?.textContent).toContain(artist.name));
+    document.querySelector<HTMLButtonElement>(".concert-view .concert-artists button.phone-row-main")!.click();
     await waitFor(() => expect(document.querySelector(".concert-view")?.textContent).toContain("Fixture Hall"));
     expect(liveReads()).toBe(2);
     document.querySelector<HTMLButtonElement>('.live-discovery-types [data-tab-id="all"]')!.click();
@@ -18597,8 +18597,8 @@ describe("narrow phone navigation", () => {
     artistInput()!.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
     document.querySelector<HTMLFormElement>(".concert-view form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    await waitFor(() => expect(document.querySelector(".concert-view .result")?.textContent).toContain(artist.name));
-    document.querySelector<HTMLButtonElement>(".concert-view .result")!.click();
+    await waitFor(() => expect(document.querySelector(".concert-view .concert-artists button.phone-row-main")?.textContent).toContain(artist.name));
+    document.querySelector<HTMLButtonElement>(".concert-view .concert-artists button.phone-row-main")!.click();
     // The year filter lives in the filter window of the phone's one top row.
     const yearWindow = async () => {
       await waitFor(() => expect(document.querySelector(".concert-view .phone-filters-open")).not.toBeNull());

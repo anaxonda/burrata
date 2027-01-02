@@ -60,8 +60,6 @@
   }
   const applyProblem = $derived(spec.apply?.problem?.(filter) ?? "");
   let typedValues = $state<Record<string, string>>({});
-  /** What narrows a long drop-down. */
-  let findValues = $state<Record<string, string>>({});
   function choose(extra: ExtraFilter, value: string) {
     // A comma separates the values, so a typed one cannot hold it.
     const next = value.replaceAll(",", " ").trim();
@@ -96,7 +94,7 @@
       <span class="fp-sub" class:sr-only={extra.unlabelled}>{extra.label}</span>
       {#if extra.multi}
         {@const chosen = chosenValues(filter, extra.id)}
-        {@const short = !extra.multi.dropdown && (extra.chips || extra.choices.length <= 24)}
+        {@const short = extra.chips || extra.choices.length <= 24}
         {@const listed = short ? extra.choices : []}
         <div class="fp-chips">
           {#each chosen.filter(value => !listed.some(choice => choice.id.toLowerCase() === value.toLowerCase())) as value (value)}
@@ -116,14 +114,9 @@
             {/each}
           </div>
         {:else if !short}
-          {@const find = (findValues[extra.id] ?? "").trim().toLocaleLowerCase()}
-          {#if extra.multi.dropdown && extra.choices.length > 24}
-            <input type="search" class="fp-input" autocomplete="off" placeholder={`Find ${extra.label.toLocaleLowerCase()}…`} aria-label={`Find ${extra.label.toLocaleLowerCase()}`} value={findValues[extra.id] ?? ""}
-              oninput={event => { findValues = { ...findValues, [extra.id]: event.currentTarget.value }; }} />
-          {/if}
           <select class="fp-input" aria-label={extra.ariaLabel ?? extra.label} value="" onchange={event => { const value = event.currentTarget.value; event.currentTarget.value = ""; if (!chosen.includes(value)) choose(extra, value); }}>
             <option value="">{extra.placeholder ?? "Add…"}</option>
-            {#each find ? extra.choices.filter(choice => choice.label.toLocaleLowerCase().includes(find)) : extra.choices as choice (choice.id)}<option value={choice.id} disabled={chosen.includes(choice.id)}>{choice.label}</option>{/each}
+            {#each extra.choices as choice (choice.id)}<option value={choice.id} disabled={chosen.includes(choice.id)}>{choice.label}</option>{/each}
           </select>
         {/if}
         {#if extra.multi.custom}

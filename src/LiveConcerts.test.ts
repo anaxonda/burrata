@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import LiveConcerts from "./LiveConcerts.svelte";
 import type { ConcertYoutubeRead } from "./lib/concert-youtube";
-import { concertDate, type LiveConcertCall, type LiveConcertsEntry } from "./lib/live-concerts";
+import { concertDate, type LiveConcertCall, type LiveConcertsEntry, shortConcertDate } from "./lib/live-concerts";
 
 const artist = { id: "a", name: "Example Artist", slug: "example-artist", musicbrainzId: null, url: "https://relisten.net/example-artist" };
 const venue = { id: "v", name: "Example Hall", location: "Example City", showCount: 1 };
@@ -65,7 +65,7 @@ async function type(query: string) {
 }
 
 async function chooseArtist() {
-  const row = [...document.querySelectorAll<HTMLButtonElement>("button.result")].find(button => button.textContent?.includes(artist.name));
+  const row = [...document.querySelectorAll<HTMLButtonElement>(".concert-artists button.phone-row-main")].find(button => button.textContent?.includes(artist.name));
   expect(row).toBeDefined();
   row!.click();
   await settle();
@@ -96,7 +96,7 @@ it("browses a selected artist by year, keeps tapes separate and restores the ori
   await settle();
   await settle();
   expect(request).toHaveBeenCalledTimes(1);
-  expect(document.querySelectorAll(".listing a")).toHaveLength(1);
+  expect(document.querySelectorAll(".concert-artists .phone-row-menu")).toHaveLength(1);
   await chooseArtist();
 
   await choose("Years from", "2017");
@@ -173,7 +173,7 @@ it("uses artist-scoped venues and sends only opened show references with song lo
   await type("Example City");
   await press("Search");
   expect(request).toHaveBeenLastCalledWith("list_live_venues", { artistId: "a", query: "Example City", limit: 20 }, expect.any(AbortSignal));
-  document.querySelector<HTMLButtonElement>("button.result")!.click();
+  document.querySelector<HTMLButtonElement>(".concert-artists button.phone-row-main")!.click();
   await settle();
   expect(request).toHaveBeenLastCalledWith("list_live_shows", { artistId: "a", venueId: "v", limit: 20 }, expect.any(AbortSignal));
   document.querySelector<HTMLButtonElement>(".concert-row button.phone-row-main")!.click();
@@ -208,7 +208,7 @@ it("adds a Back step for opened pages only, not for tabs or filters, and leaves 
   await tick();
   expect([...main.querySelectorAll("button")].map(button => button.textContent?.trim())).not.toContain("Back");
   await press("Search");
-  expect(main.querySelector("button.result")?.textContent?.trim()).toBe(artist.name);
+  expect(main.querySelector(".concert-artists .phone-row-title")?.textContent).toBe(artist.name);
   await chooseArtist();
   expect(onNavigate).toHaveBeenCalledTimes(1);
   await press("Venues");
@@ -239,19 +239,17 @@ it("asks Relisten for each chosen venue and year, and for a typed song", async (
   await field("Venue");
   await settle();
   const add = async (label: string) => {
-    // Venues are a drop-down: each choice adds one.
-    const select = document.querySelector<HTMLSelectElement>('[data-testid="filter-panel"] select[aria-label="Venue"]')!;
-    const option = [...select.options].find(choice => choice.textContent === label);
-    expect(option, label).toBeDefined();
-    select.value = option!.value;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
+    // The shared several-choices field: each choice adds one.
+    const chip = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="filter-panel"] [aria-label="Venue"] button.fp-chip')].find(button => button.textContent === label);
+    expect(chip, label).toBeDefined();
+    chip!.click();
     await settle();
     await settle();
   };
   await add("Example Hall (1)");
   await add("Other Room (3)");
   expect(request).toHaveBeenLastCalledWith("list_live_shows", { artistId: "a", venueId: "w", limit: 20 }, expect.any(AbortSignal));
-  const rows = () => [...document.querySelectorAll(".concert-row .phone-row-title")].map(item => item.textContent?.split(" · ")[1]);
+  const rows = () => [...document.querySelectorAll(".concert-row .phone-row-title")].map(item => item.textContent);
   expect(rows()).toEqual(["Other Room", "Example Hall"]);
   // A year narrows what the venues answered.
   await choose("Years from", "1980");
@@ -311,7 +309,7 @@ it("cancels a pending search, ignores a late answer and retries the current quer
   expect(document.body.textContent).not.toContain("private provider details");
   await press("Retry");
   expect(request).toHaveBeenLastCalledWith("search_live_artists", { query: artist.name, limit: 20 }, expect.any(AbortSignal));
-  expect(document.querySelector("button.result")?.textContent).toContain(artist.name);
+  expect(document.querySelector(".concert-artists button.phone-row-main")?.textContent).toContain(artist.name);
 });
 
 it("omits search and makes no request when the grant is unavailable", async () => {
@@ -398,12 +396,12 @@ it("searches a named artist at once, and not again when the page is returned to"
   let page = open();
   await settle();
   expect(request).toHaveBeenCalledTimes(1);
-  expect(document.querySelector("button.result")?.textContent).toContain(artist.name);
+  expect(document.querySelector(".concert-artists button.phone-row-main")?.textContent).toContain(artist.name);
   await unmount(page);
   page = open(states[states.length - 1]);
   await settle();
   expect(request).toHaveBeenCalledTimes(1);
-  expect(document.querySelector("button.result")?.textContent).toContain(artist.name);
+  expect(document.querySelector(".concert-artists button.phone-row-main")?.textContent).toContain(artist.name);
   await unmount(page);
 });
 
@@ -417,7 +415,7 @@ it("narrows the loaded concert artists without asking again, and says when more 
   filter.value = "Second";
   filter.dispatchEvent(new Event("input", { bubbles: true }));
   await settle();
-  expect([...document.querySelectorAll("button.result strong")].map(item => item.textContent)).toEqual(["Second Ensemble"]);
+  expect([...document.querySelectorAll(".concert-artists .phone-row-title")].map(item => item.textContent)).toEqual(["Second Ensemble"]);
   expect(document.body.textContent).toContain("Covers only the 2 loaded; more exist.");
   expect(request).toHaveBeenCalledTimes(1);
 });
@@ -435,7 +433,7 @@ it("shows one status line only while filtered, and Reset shows every artist agai
   expect(document.querySelector(".list-status-line")?.textContent).toContain("1 of 2 artists · 1 filter");
   await press("Reset");
   expect(document.querySelector(".list-status-line")).toBeNull();
-  expect(document.querySelectorAll("button.result")).toHaveLength(2);
+  expect(document.querySelectorAll(".concert-artists button.phone-row-main")).toHaveLength(2);
 });
 
 it("puts the Relisten link of a phone row into that row's menu", async () => {
@@ -447,7 +445,7 @@ it("puts the Relisten link of a phone row into that row's menu", async () => {
   cleanup = () => { void unmount(page); };
   await settle();
   await settle();
-  expect(document.querySelector("li.listing a")).toBeNull();
+  expect(document.querySelector(".concert-artists a")).toBeNull();
   document.querySelector<HTMLButtonElement>(`[aria-label="More actions for ${artist.name}"]`)!.click();
   await settle();
   expect(document.querySelector<HTMLAnchorElement>("a.sheet-row")?.href).toBe(artist.url);
@@ -466,8 +464,8 @@ it("shows one artist's concerts inside another page, sorts them oldest first and
   cleanup = () => { void unmount(instance); };
   await settle(); await settle();
   expect(main.querySelector("h1")).toBeNull();
-  const dates = () => [...main.querySelectorAll(".concert-row .phone-row-title")].map(item => item.textContent?.split(" · ")[0]);
-  expect(dates()).toEqual([concertDate("2017-01-02"), concertDate("1977-05-08")]);
+  const dates = () => [...main.querySelectorAll(".concert-row .phone-row-subtext")].map(item => item.textContent?.split(" · ")[0]);
+  expect(dates()).toEqual([shortConcertDate("2017-01-02"), shortConcertDate("1977-05-08")]);
   main.querySelector<HTMLButtonElement>('[data-testid="list-header"] button[aria-haspopup]')!.click();
   await settle();
   const oldest = [...main.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="radio"], button')].find(item => /oldest/i.test(item.textContent ?? ""));
@@ -475,7 +473,7 @@ it("shows one artist's concerts inside another page, sorts them oldest first and
   oldest!.click();
   await settle(); await settle();
   expect(request).toHaveBeenCalledWith("list_live_shows", { artistId: "a", year: 1977, limit: 20 }, expect.any(AbortSignal));
-  expect(dates()[0]).toBe(concertDate("1977-05-08"));
+  expect(dates()[0]).toBe(shortConcertDate("1977-05-08"));
   main.querySelector<HTMLButtonElement>(".concert-row button.phone-row-main")!.click();
   expect(opened).toHaveBeenCalledWith(artist, expect.objectContaining({ date: "1977-05-08" }));
 });

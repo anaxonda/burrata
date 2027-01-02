@@ -192,8 +192,12 @@ fn filtered(
         if let Ok(year) = u16::try_from(row.show.date.year()) {
             *years.entry(year).or_default() += 1;
         }
+        // A hall's number counts recordings of the chosen years.
+        let year = row.show.date.year();
+        let in_years = filter.year_from.is_none_or(|from| year >= i32::from(from))
+            && filter.year_to.is_none_or(|to| year <= i32::from(to));
         // Each artist has its own ID for a hall, so halls are told apart by name.
-        if let Some(venue) = &row.show.venue {
+        if let Some(venue) = row.show.venue.as_ref().filter(|_| in_years) {
             let held = venues
                 .entry(match_key(&venue.name))
                 .or_insert_with(|| Venue {
@@ -298,5 +302,6 @@ mod tests {
         assert_eq!(some.total, 1);
         assert_eq!(some.shows[0].show.date.to_string(), "1994-07-02");
         assert_eq!(some.years.len(), 2);
+        assert!(some.venues.iter().all(|venue| venue.show_count == Some(1)));
     }
 }

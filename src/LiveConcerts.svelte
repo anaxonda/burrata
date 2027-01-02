@@ -7,6 +7,9 @@
   import FilterPanel from "./FilterPanel.svelte";
   import ListHeader from "./ListHeader.svelte";
   import ListRow, { type RowMenuPoint } from "./ListRow.svelte";
+  import ArtistRow from "./ArtistRow.svelte";
+  import { artistPictures, linkedArtistPicture } from "./lib/artist-pictures.svelte";
+  import { transport } from "./api";
   import { chosenValues, defaultState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
   import ListStatusLine from "./ListStatusLine.svelte";
   import Tabs from "./Tabs.svelte";
@@ -23,7 +26,7 @@
   import PhoneSearchHeader, { type PhoneSearchNav } from "./PhoneSearchHeader.svelte";
   import {
     initialLiveConcertsState, liveConcertCall, liveDuration, liveQueryFits, MAX_LIVE_QUERY_LENGTH, relistenLink,
-    collectionPage, rememberViewedShow, concertDate, setlistLink, verifiedLiveArtist, viewedShowsForArtist, withoutConcertYoutube,
+    collectionPage, rememberViewedShow, concertDate, shortConcertDate, setlistLink, verifiedLiveArtist, viewedShowsForArtist, withoutConcertYoutube,
     type ConcertTrackActions, type LiveArtist, type LiveCollection, type LiveCollectionShow, type LiveConcertCall, type LiveConcertsEntry, type LiveConcertsState,
     type LivePage, type LiveShow, type LiveVenue, type ShowList, type ShowQuery,
   } from "./lib/live-concerts";
@@ -47,6 +50,7 @@
     embedded?: LiveArtist;
     onOpenShow?: (artist: LiveArtist, show: LiveShow) => void;
   } = $props();
+  const artworkCall = <T,>(command: string, args: Record<string, unknown>) => transport().call(command, args) as Promise<T>;
 
   const pageSize = 20;
   const maxRows = 100;
@@ -289,7 +293,7 @@
         { id: "collection", label: "Collection", section: "source", none: "", select: true, transient: true,
           choices: [{ id: "", label: "All" }, ...(known.some(row => row.id === current.collection.id) ? [] : [current.collection]), ...known].map(row => ({ id: row.id, label: "name" in row ? row.name : row.label })) },
         { id: "artist", label: "Artist or event", section: "source", none: "", input: "text", maxLength: MAX_LIVE_QUERY_LENGTH, transient: true, choices: [] },
-        { id: "venue", label: "Venue", section: "source", none: "", multi: { dropdown: true }, placeholder: "Add a venue…", transient: true, choices: [...halls].map(([id, label]) => ({ id, label })) },
+        { id: "venue", label: "Venue", section: "source", none: "", multi: {}, placeholder: "Add a venue…", transient: true, choices: [...halls].map(([id, label]) => ({ id, label })) },
         { id: "from", label: "Years from", section: "source", none: "", select: true, half: true, transient: true, choices: years },
         { id: "to", label: "to", ariaLabel: "Years to", section: "source", none: "", select: true, half: true, transient: true, choices: years },
       ],
@@ -323,9 +327,16 @@
 
   function showsSpec(current: ShowsPage): ListFilterSpec {
     const venues = new Map<string, string>();
+    // A hall's number counts concerts under the other filters. With a year, song or typed filter that is only
+    // known once every concert is here and no hall narrows them; until then no number is shown.
+    const narrowed = Boolean(current.from || current.to || current.song.trim() || current.find.trim());
+    const results = current.results;
+    const whole = results && !current.venues.length && results.nextCursor === null && results.nextOffset === null;
+    const tally = new Map<string, number>();
+    if (narrowed && whole) for (const show of listed(current)) if (show.venue?.id) tally.set(show.venue.id, (tally.get(show.venue.id) ?? 0) + 1);
     for (const venue of [...(allVenues?.artistId === current.artist.id ? allVenues.venues : []), ...(current.results?.shows ?? []).flatMap(show => show.venue ? [show.venue] : []), ...current.venues]) {
       if (!venue.id) continue;
-      const count = venue.showCount ?? null;
+      const count = !narrowed ? venue.showCount ?? null : whole ? tally.get(venue.id) ?? 0 : null;
       if (count !== null || !venues.has(venue.id)) venues.set(venue.id, count === null ? venue.name : `${venue.name} (${count})`);
     }
     const years = [{ id: "", label: "Any" }, ...current.years.map(year => ({ id: String(year.year), label: String(year.year) }))];
@@ -335,7 +346,7 @@
       defaultSort: "releaseDate",
       defaultDir: "desc",
       extras: [
-        { id: "venue", label: "Venue", section: "source", none: "", multi: { dropdown: true }, placeholder: "Add a venue…", transient: true,
+        { id: "venue", label: "Venue", section: "source", none: "", multi: {}, placeholder: "Add a venue…", transient: true,
           choices: [...venues].map(([id, label]) => ({ id, label })).sort((a, b) => a.label.localeCompare(b.label)) },
         { id: "from", label: "Years from", section: "source", none: "", select: true, half: true, transient: true, choices: years },
         { id: "to", label: "to", ariaLabel: "Years to", section: "source", none: "", select: true, half: true, transient: true, choices: years },
@@ -725,10 +736,11 @@
   <ul class="results rows">
     {#each shows as show (`${show.id}:${show.date}`)}
       {@const url = relistenLink(show.url, artist.slug, show.date)}
-      {@const title = `${concertDate(show.date)} · ${show.venue?.name ?? "Venue unknown"}`}
-      <ListRow as="li" class="concert-row" {title}
-        subtitle={[show.venue?.location, show.sourceCount === null ? "" : `${show.sourceCount} ${show.sourceCount === 1 ? "recording" : "recordings"}`].filter(Boolean).join(" · ")}
-        onclick={() => openShow(artist, show, song)} menuLabel={`More actions for ${title}`} onmenu={url ? point => rowMenu = { title, url, point } : undefined} />
+      {@const hall = show.venue?.name ?? "Venue unknown"}
+      {@const menu = `${concertDate(show.date)} · ${hall}`}
+      <ListRow as="li" class="concert-row" title={hall}
+        subtitle={[shortConcertDate(show.date), show.venue?.location, (show.sourceCount ?? 0) > 1 ? `${show.sourceCount} recordings` : ""].filter(Boolean).join(" · ")}
+        onclick={() => openShow(artist, show, song)} menuLabel={`More actions for ${menu}`} onmenu={url ? point => rowMenu = { title: menu, url, point } : undefined} />
     {/each}
   </ul>
 {/snippet}
@@ -873,15 +885,14 @@
       {#if current.results}
         {#if current.results.artists.length}
           {@render aboveRows()}
-          <ul class="results">
+          {@const counted = current.results.artists.every(row => row.recordings)}
+          <ul class="results rows concert-artists">
             {#each current.results.artists.filter(row => matchesListFilter(loadedFilter, row.name)) as artist (artist.id)}
               {@const url = relistenLink(artist.url, artist.slug)}
               {@const namesake = current.results.artists.some(other => other.id !== artist.id && other.name === artist.name)}
-              <li class="listing">
-                <button class="result" type="button" onclick={() => selectArtist(artist)}><strong>{artist.name}</strong>{#if artist.recordings}<span class="detail">{artist.recordings} {artist.recordings === 1 ? "recording" : "recordings"}</span>{:else if namesake}<span class="detail">relisten.net/{artist.slug}</span>{/if}</button>
-                {#if url && phoneNav}{@render rowMore(artist.name, url)}
-                {:else if url}<a href={url} target="_blank" rel="noopener noreferrer" aria-label={`Open ${artist.name} on Relisten`}>Relisten ↗</a>{/if}
-              </li>
+              <ArtistRow name={artist.name} facts={counted ? `${artist.recordings} ${artist.recordings === 1 ? "recording" : "recordings"}` : namesake ? `relisten.net/${artist.slug}` : ""}
+                pictures={artistPictures.show} artworkLookup={artistPictures.show && artist.musicbrainzId ? linkedArtistPicture(artworkCall, { provider: "musicbrainz", id: artist.musicbrainzId }) : undefined}
+                onclick={() => selectArtist(artist)} onmenu={url ? point => rowMenu = { title: artist.name, url, point: { rect: null, ...point } } : undefined} />
             {/each}
           </ul>
           {#if current.results.nextOffset != null && current.results.artists.length < maxRows}
@@ -899,7 +910,7 @@
             {@const url = relistenLink(show.url, show.artist.slug, show.date)}
             {@const title = `${show.artist.name} · ${concertDate(show.date)}`}
             <ListRow as="li" class="concert-row" title={show.artist.name}
-              subtitle={[concertDate(show.date), show.venue?.name, show.venue?.location].filter(Boolean).join(" · ")}
+              subtitle={[shortConcertDate(show.date), show.venue?.name, show.venue?.location].filter(Boolean).join(" · ")}
               onclick={() => openShow(show.artist, show as LiveCollectionShow)} menuLabel={`More actions for ${title}`} onmenu={url ? point => rowMenu = { title, url, point } : undefined} />
           {/each}
         </ul>
@@ -1070,6 +1081,8 @@
 {/if}
 
 <style>
+  :global(.concert-row .phone-row-art) { display: none; }
+  :global(.concert-row.phone-row::after) { left: 0; }
   .loaded-only { margin: 0; color: var(--muted); font-size: 12px; }
   .phone-field { display: flex; flex: 1; min-width: 0; }
   .phone-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
