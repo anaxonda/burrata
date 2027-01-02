@@ -2969,7 +2969,7 @@ import { compareTrackText } from "./lib/track-sort";
   .album-provider-icons { display:inline-flex; align-items:center; gap:.35rem; margin-inline-end:.4rem; }
   /* Compact artist header: small round picture, one summary line, one action row. */
   :global(.artist-banner.artist-heading) { min-height: 0; align-items: center; padding: 10px 14px; gap: 12px; }
-  :global(.artist-banner.artist-heading .portrait) { width: 64px; border-radius: 50%; box-shadow: none; }
+  :global(.artist-banner.artist-heading .portrait) { width: 64px; border-radius: var(--cover-round, 50%); box-shadow: none; }
   :global(.artist-banner.artist-heading .artist-name) { font-size: clamp(20px, 2.4vw, 28px); margin: 0; }
   .artist-summary, .artist-aka { margin: 0; color: var(--muted); font-size: .82rem; }
   .artist-aka { font-size: .76rem; }

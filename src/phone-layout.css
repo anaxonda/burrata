@@ -766,7 +766,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone > main { position: relative; }
 .app-shell.phone .phone-library-home { position: absolute; z-index: 6; left: 0; right: 0; bottom: 0; top: calc(44px + var(--party-bar-height, 0px)); overflow-y: auto; background: var(--base); display: flex; flex-direction: column; padding: 4px 0; }
 .app-shell.phone .phone-library-home button { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 48px; padding: 0 16px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; box-shadow: none; color: inherit; text-align: left; font-size: 16px; flex: none; }
-.app-shell.phone .phone-library-home .phone-home-icon { flex: none; width: 24px; text-align: center; color: var(--accent); font-size: 18px; }
+/* The icon sits on its kind's tile; no extra height, the row is taller than the tile. */
+.app-shell.phone .phone-library-home .phone-home-icon { display: grid; place-items: center; flex: none; width: 30px; height: 30px; margin-inline: -3px; border-radius: var(--preset-corner, 7px); color: var(--tile-ink, var(--accent)); font-size: 18px; }
 .app-shell.phone .phone-library-home .phone-home-name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-shell.phone .phone-library-home small { color: var(--muted); font-size: 13px; }
 .app-shell.phone .phone-library-home .phone-home-chevron { flex: none; color: var(--muted); font-size: 22px; }

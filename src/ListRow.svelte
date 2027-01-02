@@ -98,7 +98,7 @@
   .phone-row.selected { outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent); outline-offset: -2px; }
   .phone-row-art { display: grid; flex: none; width: 48px; height: 48px; overflow: hidden; border-radius: var(--preset-corner, 6px); background: var(--raised, #22262b); place-items: center; }
   .phone-row-art:empty { background: none; }
-  .phone-row-art.round { border-radius: 50%; }
+  .phone-row-art.round { border-radius: var(--cover-round, 50%); }
   .phone-row-art :global(img) { width: 100%; height: 100%; object-fit: cover; }
   .phone-row-glyph { font-size: 20px; color: var(--muted); }
   .phone-row-copy { display: grid; gap: 1px; flex: 1 1 0; min-width: 0; }

@@ -2995,7 +2995,7 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) {
   /* Square: one radius for covers, cards, buttons, fields, chips, menus, sheets and panels. Circles stay circles. */
   --button-radius: 0px;
-  --preset-corner: 0px;
+  --preset-corner: 0px; --cover-round: 0px;
   --cover-shadow: none;
   --wash: 0;
   --preset-player-art-shadow: none;
@@ -3202,13 +3202,11 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 .app-shell[data-theme="rave"] [data-kind] { --tile-ink: #000000; --tile-fill: var(--kind); --tile-edge: #000000; --blank-ink: #000000; --blank-fill: var(--kind); --blank-edge: #000000; }
 .app-shell[data-theme="rave-dark"] [data-kind] { --tile-ink: var(--kind); --tile-fill: #000000; --tile-edge: var(--kind); --blank-ink: var(--kind); --blank-fill: #000000; --blank-edge: var(--kind); }
 .app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) [data-kind] { --tile-ink: var(--text); --tile-fill: var(--raised); --tile-edge: transparent; --blank-ink: var(--text); --blank-fill: var(--raised); }
-.app-shell [data-kind] :is(.phone-home-icon, .playlist-glyph, .phone-playlist-art) { color: var(--tile-ink); background: var(--tile-fill); box-shadow: inset 0 0 0 1.5px var(--tile-edge); }
-.app-shell [data-kind]:is(.phone-home-icon, .playlist-glyph, .phone-playlist-art) { color: var(--tile-ink); background: var(--tile-fill); box-shadow: inset 0 0 0 1.5px var(--tile-edge); }
+.app-shell [data-kind] :is(.phone-home-icon, .playlist-glyph, .phone-playlist-art) { --art-fill: transparent; color: var(--tile-ink); background: var(--tile-fill); box-shadow: inset 0 0 0 1.5px var(--tile-edge); }
+.app-shell [data-kind]:is(.phone-home-icon, .playlist-glyph, .phone-playlist-art) { --art-fill: transparent; color: var(--tile-ink); background: var(--tile-fill); box-shadow: inset 0 0 0 1.5px var(--tile-edge); }
 .app-shell [data-kind] :is(.phone-row-art:not(:has(img)), .image-frame:has(> .placeholder), .ec-art:not(:has(img))) { color: var(--blank-ink); background: var(--blank-fill); box-shadow: inset 0 0 0 1.5px var(--blank-edge); }
 .app-shell [data-kind] :is(.phone-row-art:not(:has(img)), .image-frame:has(> .placeholder), .ec-art:not(:has(img))) .placeholder { color: var(--blank-ink); }
 .app-shell [data-kind] :is(.phone-home-icon, .playlist-glyph, .phone-playlist-art) :is(.image-frame:has(> .placeholder), .placeholder) { color: var(--tile-ink); background: transparent; box-shadow: none; }
-/* Library start: the icon sits on its tile. No extra height: the row is taller than the tile. */
-.app-shell .phone-library-home .phone-home-icon { display: grid; place-items: center; width: 30px; height: 30px; border-radius: var(--preset-corner, 7px); }
 .app-shell .station-initials { background: var(--initials-fill, var(--k-radio)); color: var(--initials-ink, var(--surface)); }
 .app-shell[data-theme="okabe-ito"] { --initials-ink: #000000; }
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) { --initials-fill: var(--text); --initials-ink: var(--base); }
@@ -3218,16 +3216,9 @@ html.page-hidden *, html.page-hidden *::before, html.page-hidden *::after { anim
 .app-shell[data-theme="okabe-ito"] .search-panel [data-kind] :is(h2, h3, h4) { color: var(--text); box-shadow: inset 0 -3px var(--kind); }
 .app-shell:not([data-theme^="monochrome"]):not([data-theme="rave"]):not([data-theme="rave-dark"]) [role="tab"][data-kind] { box-shadow: inset 0 -3px var(--kind); }
 .app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) [role="tab"][aria-selected="true"] { box-shadow: inset 0 -3px var(--text); font-weight: 750; }
-/* The page's title is marked in its kind's colour (none in Rave, where the paper says it, or in Monochrome). */
-.app-shell main[data-page-kind="tracks"] { --page-kind: var(--k-tracks); }
-.app-shell main[data-page-kind="albums"] { --page-kind: var(--k-albums); }
-.app-shell main[data-page-kind="artists"] { --page-kind: var(--k-artists); }
-.app-shell main[data-page-kind="playlists"] { --page-kind: var(--k-playlists); }
-.app-shell main[data-page-kind="liked"] { --page-kind: var(--k-liked); }
-.app-shell main[data-page-kind="radio"] { --page-kind: var(--k-radio); }
-.app-shell:not([data-theme^="monochrome"]):not([data-theme="rave"]):not([data-theme="rave-dark"]) main[data-page-kind] h1 {
-  text-decoration: underline; text-decoration-color: var(--page-kind, transparent); text-decoration-thickness: 3px; text-underline-offset: 5px;
-}
+/* On Rave paper the kind colours are the papers themselves: headings stay in ink. */
+.app-shell[data-theme="rave"] .search-panel [data-kind] :is(h2, h3, h4) { color: var(--text); }
+.app-shell[data-theme="okabe-ito"] .phone-tab.active { box-shadow: inset 0 3px var(--accent); }
 /* ---- States without hue: a symbol and an outline say it as well. ---- */
 .app-shell:is([data-theme="rave"], [data-theme="rave-dark"]) { --missing-fill: transparent; --missing-edge: 2px solid var(--text); --globe-shade: 0; }
 .app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"]) { --missing-fill: transparent; --missing-edge: 2px solid var(--text); --globe-shade: 0; }

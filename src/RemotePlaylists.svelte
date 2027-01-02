@@ -778,7 +778,7 @@
   .remote-search-form { min-width:0; display:flex; gap:6px; }
   .remote-profile-choices { display:grid; gap:5px; margin:0; padding:0; list-style:none; }
   .remote-profile-choices li { min-width:0; display:flex; align-items:center; justify-content:space-between; gap:8px; padding:7px; border-radius:var(--preset-corner, 6px); background:var(--raised); }
-  .profile-art { position:relative; display:grid; flex:0 0 34px; place-items:center; width:34px; height:34px; overflow:hidden; border-radius:50%; background:var(--surface); color:var(--muted); }
+  .profile-art { position:relative; display:grid; flex:0 0 34px; place-items:center; width:34px; height:34px; overflow:hidden; border-radius:var(--cover-round, 50%); background:var(--surface); color:var(--muted); }
   .profile-art img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
   .remote-profile-choices li>div { min-width:0; display:grid; gap:3px; }
   .remote-profile-choices strong,.remote-profile-choices span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

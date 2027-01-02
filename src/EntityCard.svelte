@@ -78,7 +78,7 @@
   .ec-grid { display: grid; gap: .45rem; align-content: start; min-width: 0; max-width: 100%; padding: 0; border: 1px solid transparent; background: transparent; box-sizing: border-box; }
   .ec-cover { position: relative; min-width: 0; cursor: pointer; }
   .ec-art { display: grid; place-items: center; width: 100%; aspect-ratio: 1; overflow: hidden; border-radius: var(--preset-corner, 6px); background: color-mix(in srgb, var(--accent) 14%, var(--raised)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 10%, transparent); }
-  .ec-art.round { border-radius: 50%; }
+  .ec-art.round { border-radius: var(--cover-round, 50%); }
   .ec-art :global(img) { width: 100%; height: 100%; object-fit: cover; }
   .ec-icon { font-size: 2rem; font-weight: 700; color: var(--accent); }
   .ec-badge { position: absolute; left: 6px; top: 6px; max-width: calc(100% - 12px); padding: 1px 6px; overflow: hidden; border-radius: var(--preset-corner, 999px); background: color-mix(in srgb, var(--base) 78%, transparent); color: var(--text); font-size: .68rem; text-overflow: ellipsis; white-space: nowrap; }

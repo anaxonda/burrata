@@ -76,7 +76,7 @@
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-<article onclick={handleCardClick} class:whole={openArea === "card"} class:with-cover={openArea === "cover"} class={`compact-album-card ${className}`} class:grid={layout === "grid"} class:quiet class:expanded
+<article data-kind="albums" onclick={handleCardClick} class:whole={openArea === "card"} class:with-cover={openArea === "cover"} class={`compact-album-card ${className}`} class:grid={layout === "grid"} class:quiet class:expanded
   aria-busy={loading} use:observeOwnershipCard={ownershipVisibility} oncontextmenu={openMenu}>
   <div class="album-head">
     {#if quiet}
