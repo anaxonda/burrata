@@ -95,7 +95,6 @@ export const SHARED_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "get_youtube_support_status",
   "get_youtube_transcript",
   "give_guest_lasting_access",
-  "import_browser_snapshot",
   "import_provider_session",
   "import_saf_library_folder",
   "index_folder",

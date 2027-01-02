@@ -9,6 +9,7 @@ use axum::{
     routing::post,
     Json, Router,
 };
+use burrata_service::collection_imports::CompanionLibrary;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -22,7 +23,6 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use burrata_service::collection_imports::CompanionLibrary;
 use tauri::{Emitter, Manager};
 use tokio::sync::oneshot;
 
