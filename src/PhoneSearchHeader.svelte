@@ -111,6 +111,8 @@
   .type-sheet { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 12px; }
   .type-sheet button.sheet-row { justify-content: space-between; padding-inline: 10px; font-weight: 600; }
   .type-sheet button[aria-pressed="true"] { background: var(--raised); color: var(--accent); }
+  /* Rave's accent is its ink, so the chosen type is drawn inverted, like a chosen tab there. */
+  :global(.app-shell:is([data-theme="rave"], [data-theme="rave-dark"])) .type-sheet button[aria-pressed="true"] { background: var(--text); color: var(--base); }
   .type-sheet small { color: var(--muted); font-weight: 400; }
   .type-group { margin: 0; padding-inline: 10px; color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
   hr { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--line); }

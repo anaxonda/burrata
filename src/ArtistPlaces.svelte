@@ -625,7 +625,9 @@
     padding: .35rem .65rem; white-space: normal; text-align: start; overflow-wrap: anywhere;
   }
   .country-shortcut span { font-size: 1.15rem; line-height: 1; }
-  .genre { flex: 1 1 18rem; margin: 0; }
+  .genre { margin: 0; }
+  /* A wide page keeps the selects on one row and the genre choice under them. */
+  :global(.app-shell:not(.phone)) .genre { order: 1; }
   .draft-genre { white-space: normal; overflow-wrap: anywhere; }
   .genre .place-query { flex-basis: 8rem; }
   input, select, button { min-width: 0; max-width: 100%; min-height: 34px; }

@@ -15,6 +15,8 @@
   .filter-window { display: grid; gap: 12px; min-width: 0; padding-block-start: 4px; }
   /* The window has one Reset, beside Done; a panel inside keeps only its "use for all lists" link. */
   .filter-window :global(:is(.fp-reset, .fp-count)), .filter-window :global(.fp-footer:not(:has(.fp-link))) { display: none; }
+  /* A page may size its own select to its contents; in the window it takes the row. */
+  .filter-window :global(label:has(> select)) { width: 100%; }
   .filter-window :global(label > select) { width: 100%; }
   .filter-window :global(.section-switcher button) { width: auto; flex: 1 0 auto; }
 </style>
