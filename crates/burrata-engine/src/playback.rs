@@ -1856,6 +1856,14 @@ impl Default for State {
     }
 }
 impl State {
+    /// A state that will play: it has to know which stations are saved.
+    fn for_store(store: &Arc<Store>) -> Self {
+        Self {
+            store: Some(store.clone()),
+            ..Self::default()
+        }
+    }
+
     fn overlay(
         &mut self,
         target: &burrata_providers::youtube_display_resolver::Target,
@@ -3668,7 +3676,7 @@ impl PlaybackService {
         let (updates, _) = watch::channel(json!({"engine":"native","status":"idle"}));
         let (audible, _) = watch::channel(false);
         let (radio_events, mut radio_rx) = mpsc::unbounded_channel();
-        let mut state = State::default();
+        let mut state = State::for_store(&store);
         if let Some(mut saved) = store
             .get_json_preference(SESSION_KEY)?
             .filter(|_| !migration_pending)
@@ -3685,7 +3693,7 @@ impl PlaybackService {
                 .and_then(|()| restore_view_state(&mut state, &saved, &store))
                 .is_err()
             {
-                state = State::default();
+                state = State::for_store(&store);
                 state.message = "Saved playback state could not be restored".into();
             }
         }
@@ -3704,13 +3712,10 @@ impl PlaybackService {
                 events: event_sink,
                 observed_analysis,
                 stream_loudness,
-                store: store.clone(),
+                store,
                 acquisition,
                 history,
-                state: Mutex::new(State {
-                    store: Some(store.clone()),
-                    ..state
-                }),
+                state: Mutex::new(state),
                 directory_radio: Default::default(),
                 pending_native_sources: Mutex::new(HashMap::new()),
                 persistence: Mutex::new(()),
@@ -5032,7 +5037,7 @@ impl PlaybackService {
             );
         }
         let (queue, session) = engine_switch_checkpoint(&legacy)?;
-        let mut restored = State::default();
+        let mut restored = State::for_store(&self.inner.store);
         let mut saved = session.clone();
         merge_persisted_queue(&mut saved, &queue)?;
         restore_view_state(&mut restored, &saved, &self.inner.store)?;
@@ -6708,9 +6713,6 @@ impl PlaybackService {
                                 command_bytes,
                             );
                             s.failed_occurrence_ids.clear();
-                            if !non_owner {
-                                s.play_intent = s.entries.get(index).cloned();
-                            }
                             if index != s.index {
                                 s.clear_current_marker();
                                 if index > s.index
@@ -6739,6 +6741,10 @@ impl PlaybackService {
                     hydrate_view_positions(&mut state, &self.inner.store, &[index])?;
                     self.cancel_locked(&mut state);
                     state.index = index;
+                    // Granted here, once nothing can refuse the selection any more.
+                    if !non_owner {
+                        state.grant_current();
+                    }
                     state.recovery = 0;
                     clear_current_source_failure(&mut state);
                     state.revision += 1;
@@ -6802,14 +6808,15 @@ impl PlaybackService {
                 if status == "playing" {
                     return Ok(self.snapshot_without_queue());
                 }
-                if !non_owner {
-                    self.inner.state.lock().unwrap().grant_current();
-                }
                 if ready {
-                    if !self.inner.state.lock().unwrap().may_open() {
+                    // Someone else resumes only what may be heard as it is.
+                    if non_owner && !self.inner.state.lock().unwrap().may_open() {
                         return Ok(self.snapshot_without_queue());
                     }
                     self.inner.output.send(OutputCommand::Resume)?;
+                    if !non_owner {
+                        self.inner.state.lock().unwrap().grant_current();
+                    }
                     let mut seek_watchdog = None;
                     self.change(|s| {
                         self.inner.audible.send_replace(s.volume > 0.);
@@ -6838,6 +6845,9 @@ impl PlaybackService {
                     let failed_resume = status == "failed";
                     if failed_resume && !local_storage_failed {
                         self.invalidate_candidate_preview_audio(candidate.as_ref());
+                    }
+                    if !non_owner {
+                        self.inner.state.lock().unwrap().grant_current();
                     }
                     self.change(|s| {
                         // A restored queue may have no foreground operation yet.

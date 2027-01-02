@@ -207,10 +207,12 @@ impl State {
     /// opening all ask this.
     pub(super) fn unsaved(&self, track: &Track) -> bool {
         temporary(track)
-            || self
-                .store
-                .as_deref()
-                .is_some_and(|store| unmarked_station(store, track))
+            || track.id.starts_with("radio:rb:")
+                && self
+                    .store
+                    .as_deref()
+                    // Without a store there is no telling, and silence is the safe answer.
+                    .is_none_or(|store| unmarked_station(store, track))
     }
 
     pub(super) fn current_unsaved(&self) -> bool {

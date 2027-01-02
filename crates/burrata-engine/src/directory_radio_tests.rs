@@ -688,8 +688,7 @@ fn beside_the_station(layout: Layout, status: &str) -> State {
 }
 
 /// What the owner's own command does: the entry left selected, and whether the station opens.
-/// `None` as the command means adding two songs beside the current one, choosing one and undoing.
-fn cases(layout: Layout) -> Vec<(Value, &'static str, bool)> {
+fn cases(layout: Layout, status: &str) -> Vec<(Value, &'static str, bool)> {
     let (current, at, toward) = match layout {
         Layout::StationAfter => ("one", 0, "next"),
         Layout::StationBefore => ("three", 2, "previous"),
@@ -700,7 +699,7 @@ fn cases(layout: Layout) -> Vec<(Value, &'static str, bool)> {
     };
     let mut add = serde_json::to_value(&songs(4)[3]).unwrap();
     add["id"] = "local:added".into();
-    vec![
+    let mut cases = vec![
         (json!({"action":toward}), "station", true),
         (json!({"action":"select","index":1}), "station", true),
         (json!({"action":"select","index":other.0}), other.1, false),
@@ -709,8 +708,8 @@ fn cases(layout: Layout) -> Vec<(Value, &'static str, bool)> {
         (json!({"action":"stop"}), current, false),
         (json!({"action":"remove","index":at}), "station", false),
         (
-            json!({"action":"remove_many","indices":[at]}),
-            "station",
+            json!({"action":"remove_many","indices":[other.0]}),
+            current,
             false,
         ),
         (json!({"action":"remove","index":other.0}), current, false),
@@ -722,7 +721,16 @@ fn cases(layout: Layout) -> Vec<(Value, &'static str, bool)> {
             current,
             false,
         ),
-    ]
+    ];
+    // This way the current row goes only while idle, and by naming it.
+    if status == "idle" {
+        cases.push((
+            json!({"action":"remove_many","indices":[at],"expectedEntryId":current}),
+            "station",
+            false,
+        ));
+    }
+    cases
 }
 
 /// Every queue command, in every playback state, with the station before or after the current
@@ -731,7 +739,7 @@ fn cases(layout: Layout) -> Vec<(Value, &'static str, bool)> {
 async fn the_station_is_opened_only_when_its_owner_asks_for_it() {
     for layout in [Layout::StationAfter, Layout::StationBefore] {
         for status in ["idle", "paused", "playing"] {
-            for (command, selected, opens) in cases(layout) {
+            for (command, selected, opens) in cases(layout, status) {
                 for owner in [true, false] {
                     let data = tempfile::tempdir().unwrap();
                     let (_, player) = service(data.path());
@@ -925,4 +933,36 @@ async fn a_library_manifest_holding_an_unsaved_station_opens_nothing() {
     assert_eq!(state.track().unwrap().id, station.id);
     assert_eq!((state.index, state.status.as_str()), (0, "paused"));
     assert!(state.opened.is_empty() && state.sources.is_empty());
+}
+
+/// Moving an old browser session over installs a new state. It knows the saved stations too.
+#[tokio::test]
+async fn a_migrated_session_still_protects_a_station_that_stops_being_saved() {
+    let data = tempfile::tempdir().unwrap();
+    let (store, player) = service(data.path());
+    burrata_providers::radio::add_radio_station(public(), &store).unwrap();
+    player
+        .inner
+        .migration_pending
+        .store(true, std::sync::atomic::Ordering::Release);
+    player
+        .migrate_native_playback(
+            json!({"tracks":[unmarked()],"entryIds":["station"],"currentEntryId":"station","queueRevision":1,"index":0,"position":0.0,"volume":1.0,"repeat":"off","shuffle":false}),
+        )
+        .await
+        .unwrap();
+    burrata_providers::radio::remove_radio_station(ID, &store).unwrap();
+    let error = burrata_store::storage::NOT_OWNER
+        .scope((), player.execute(json!({"action":"resume"})))
+        .await
+        .unwrap_err();
+    assert_eq!(error, OWNER_STATION);
+}
+
+/// A state made without a store cannot tell, and then treats a directory station as unsaved.
+#[test]
+fn without_a_store_an_unmarked_directory_station_is_not_trusted() {
+    let state = State::default();
+    assert!(state.unsaved(&unmarked()));
+    assert!(!state.unsaved(&songs(1)[0]));
 }
