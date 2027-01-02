@@ -16,6 +16,7 @@ pub mod artwork;
 pub mod backups;
 pub mod ca;
 pub mod chain;
+mod companion_transport;
 pub mod credential_file;
 pub mod credential_keystore;
 pub mod device_access;
@@ -1058,14 +1059,30 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             }))
         });
     let slice_host = Arc::new(stream::SliceHost::default());
-    let remote_playlists = Some(Arc::new(
-        burrata_providers::remote_playlists::RemotePlaylistService::new(
+    // Only a player started for a window can ask one.
+    let window = config.window_access.then(|| {
+        Arc::new(window_host::DaemonWindow::new(
             store.clone(),
-            Arc::new(burrata_service::keeper_transport::KeeperTransport::new(
-                session_keeper.0.clone(),
-                session_keeper.2.clone(),
-            )),
-        ),
+            playback.clone(),
+            data_dir.clone(),
+        ))
+    });
+    let signed_in: Arc<dyn burrata_providers::provider_transport::ProviderTransport> =
+        Arc::new(burrata_service::keeper_transport::KeeperTransport::new(
+            session_keeper.0.clone(),
+            session_keeper.2.clone(),
+        ));
+    let transport: Arc<dyn burrata_providers::provider_transport::ProviderTransport> = match &window
+    {
+        // The browser companion is in the window's process.
+        Some(window) => Arc::new(companion_transport::CompanionTransport::new(
+            signed_in,
+            window.clone(),
+        )),
+        None => signed_in,
+    };
+    let remote_playlists = Some(Arc::new(
+        burrata_providers::remote_playlists::RemotePlaylistService::new(store.clone(), transport),
     ));
     // Search asks the same service: without it Spotify was offered as a source and every search refused.
     if let Some(remote) = &remote_playlists {
@@ -1090,14 +1107,6 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     // A daemon that stands in for the desktop app does its background library work: the
     // playlist folder watcher and the playlist enrichment. A server or a phone does not.
     let as_desktop = (config.window_access || desktop) && config.own_device_label.is_none();
-    // Only a player started for a window can ask one.
-    let window = config.window_access.then(|| {
-        Arc::new(window_host::DaemonWindow::new(
-            store.clone(),
-            playback.clone(),
-            data_dir.clone(),
-        ))
-    });
     let ctx = ServiceCtx {
         caller: Default::default(),
         store,
