@@ -152,6 +152,30 @@ describe("ArtistPage", () => {
     vi.restoreAllMocks();
   });
 
+  // Each of these devices is handed no Concerts action by the app, or is refused by its server.
+  it.each([
+    ["is given no Concerts action", false, null],
+    ["is a guest without online search", true, "This guest cannot search online."],
+    ["is a paired device whose server refuses", true, "This device is not allowed to change that on the server."],
+  ])("shows no Concerts tab where the device %s", async (_why, action, refusal) => {
+    const mbid = action ? (refusal!.includes("guest") ? "0b7c9a52-1111-4aaa-8aaa-000000000001" : "0b7c9a52-1111-4aaa-8aaa-000000000002") : "0b7c9a52-1111-4aaa-8aaa-000000000003";
+    const ref = artist(mbid, "Listed Artist");
+    const read = vi.mocked(call);
+    const original = read.getMockImplementation()!;
+    let asked = 0;
+    read.mockImplementation((async (command: string, args?: never) => {
+      if (command !== "search_live_artists") return original(command as never, args);
+      asked++;
+      throw new Error(refusal ?? "unexpected");
+    }) as never);
+    try {
+      const target = render({ initialArtistRef: ref.artist, getArtistProfile: async () => profile(ref), ...(action ? { onOpenConcerts: vi.fn() } : {}) });
+      await settle();
+      expect(target.querySelector('[data-testid="artist-tab-concerts"]')).toBeNull();
+      expect(asked).toBe(action ? 1 : 0);
+    } finally { read.mockImplementation(original); }
+  });
+
   it.each([false, true])("keeps the Save toggle in More on a small phone (saved %s)", async saved => {
     vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
     vi.spyOn(phoneLayout, "isSmallPhone").mockReturnValue(true);
