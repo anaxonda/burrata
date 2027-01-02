@@ -1726,3 +1726,16 @@ html.page-scroll .app-shell.phone.server-offline > main { margin-bottom: 0; }
 /* Hidden navigation cancels exactly one gap per button until the row pins. */
 .app-shell.phone [data-hero-row]:not([data-pinned]) .list-header:has(> .party-button) { column-gap: 6px; }
 .app-shell.phone .list-header:has(> .party-button) > .party-button { display: grid; }
+
+/* Library artist: ••• sits beside the name, not on a row of its own. */
+.app-shell.phone .library-browser > .artist-banner.entity-header .identity { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: center; column-gap: 4px; }
+.app-shell.phone .library-browser > .artist-banner.entity-header .identity > * { grid-column: 1; }
+.app-shell.phone .library-browser > .artist-banner.entity-header .identity > .artist-actions { grid-column: 2; grid-row: 1 / span 3; align-self: center; margin: 0; }
+/* Their headers are as tall as their content, like the online artist's. */
+.app-shell.phone .library-browser > .artist-banner.entity-header { min-height: 0; padding-block: 8px; }
+.app-shell.phone .artist-banner.album-hero { padding-bottom: 6px; }
+/* Its Albums / All tracks strip sits on the grid, without the page's own gaps. */
+.app-shell.phone .library-browser > .entity-sections { margin-block: -12px; }
+/* A cover's ••• is the same square on every card, with a 44px touch area. */
+.app-shell.phone :is(.ec-grid, .quiet) :is(.ec-more, .cover-more) { display: grid; place-items: center; width: 36px; height: 36px !important; min-width: 36px; min-height: 36px !important; padding: 0; font-size: 20px; line-height: 1; }
+.app-shell.phone :is(.ec-grid, .quiet) :is(.ec-more, .cover-more)::after { content: ""; position: absolute; inset: -4px; }
