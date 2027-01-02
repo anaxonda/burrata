@@ -28,13 +28,14 @@
   import { formatSeekTime } from "./lib/seek-preview";
   import { cycleZoom, scrubTime, snapToBeat, stepZoom, toggleWhole, wholeTrackLines, wholeTrackTime, windowSeconds, windowTrackTime, type GridZoom } from "./lib/beat-grid-seek";
 
-  let { sample, playbackIdentity, track, positionSec = 0, duration = 0, playing = false, canSeek = true, loading = false, loadingSlow = false, isLive = false, live = null, liveAtMs = 0, beatOff = false, showLiveBpm = true, taggedBpm = null, pair = null, latencyMs = 0, seekTarget = null, waveform = null, coverUrl = null, bookmarks = [], noteAnchors = [], detections = [], detectionSourceOffset = 0, onBookmarkRequest, zoom = 12, onZoomChange, showTitle = false, placement = "bar", gridVertical = "bottom", album = "", onArtist, onAlbum, slim = true, snap = false, revealed = false, pageHidden = false, reducedMotion = false, onSeek, onReveal }: {
+  let { sample, playbackIdentity, track, positionSec = 0, duration = 0, playing = false, canSeek = true, loading = false, loadingSlow = false, isLive = false, live = null, liveAtMs = 0, beatOff = false, showLiveBpm = true, taggedBpm = null, pair = null, latencyMs = 0, seekTarget = null, waveform = null, coverUrl = null, bookmarks = [], noteAnchors = [], detections = [], detectionSourceOffset = 0, onBookmarkRequest, zoom = 12, onZoomChange, showTitle = false, placement = "bar", gridVertical = "bottom", album = "", onArtist, onAlbum, slim = true, snap = false, revealed = false, pageHidden = false, reducedMotion = false, onSeek, onReveal , themed = false}: {
     sample?: PositionSample; playbackIdentity?: string;
     track: Track; positionSec?: number; duration?: number; playing?: boolean; canSeek?: boolean; isLive?: boolean;
     live?: LiveBpmEstimate | null; liveAtMs?: number; /** Beat detection is off: ignore saved grids too. */ beatOff?: boolean; /** "Show live BPM": whether a live tempo may be printed. */ showLiveBpm?: boolean; taggedBpm?: number | null; pair?: TempoPair | null; latencyMs?: number; seekTarget?: number | null; waveform?: WaveformSnapshot | null; coverUrl?: string | null;
     bookmarks?: SeekBookmarkMarker[]; noteAnchors?: NoteAnchor[]; detections?: DetectedTrackObservation[]; detectionSourceOffset?: number; onBookmarkRequest?: (request: SeekBookmarkRequest) => void; showTitle?: boolean; placement?: "bar" | "across" | "full"; gridVertical?: "top" | "centre" | "bottom"; album?: string; onArtist?: () => void; onAlbum?: () => void; zoom?: GridZoom; onZoomChange?: (zoom: GridZoom) => void; slim?: boolean; snap?: boolean;
     /** The normal playback bar is showing: the grid fades out. */ revealed?: boolean;
     /** The song is being prepared or buffering: the slim line, or its place, shows it. */ loading?: boolean; /** Long enough to say so in words. */ loadingSlow?: boolean; pageHidden?: boolean; reducedMotion?: boolean; onSeek?: (seconds: number) => void; onReveal?: () => void;
+    /** The theme sets the colours, as on the player's seek bar: nothing is taken from the cover. */ themed?: boolean;
   } = $props();
 
   const phaseOwner = $derived(JSON.stringify([track.id, live?.generation, live?.seekSerial]));
@@ -67,6 +68,9 @@
   let tipEl = $state.raw<HTMLElement>();
   let palette = $state<CoverPalette>(FALLBACK_PALETTE);
   let light = $state(false);
+  let themeAccent = $state("#808080"), themeSurface = $state("#808080");
+  /** Over the artwork the theme's ink could vanish into the cover, so the lines stay plain dark or light there. */
+  const themeInk = $derived(over ? (darkInk ? "#141414" : "#ffffff") : themeAccent);
   let remaining = $state(false), curSec = $state(0);
   let touched = $state(false);
   /** The Now Playing page is scrolled down over its cards: the bar docks to the bottom on an opaque backdrop (no overlap, no duplicate title). */
@@ -90,9 +94,11 @@
   // light-theme backdrop for Full width) gets dark ink with a light halo, everything else light ink with a dark halo (contrast >= 3:1 either way).
   const darkInk = $derived(over && (full ? light : palette.luma > 0.45));
   const lightUi = $derived((light && !over) || darkInk);
-  const colors = $derived(lightUi
-    ? { accent: palette.accentLight, tint: palette.tintLight, line: "rgba(24,22,30,.14)", barLine: withAlpha(palette.accentLight, 0.5) }
-    : { accent: palette.accent, tint: palette.tint, line: "rgba(255,255,255,.12)", barLine: withAlpha(palette.accent, 0.55) });
+  const colors = $derived.by(() => {
+    const accent = themed ? themeInk : lightUi ? palette.accentLight : palette.accent;
+    const tint = themed ? themeInk : lightUi ? palette.tintLight : palette.tint;
+    return { accent, tint, line: lightUi ? "rgba(24,22,30,.14)" : "rgba(255,255,255,.12)", barLine: withAlpha(accent, lightUi ? 0.5 : 0.55) };
+  });
   /** Lines drawn straight over the artwork carry their soft outline in the bitmap. */
   const halo = $derived(over ? (darkInk ? "light" as const : "dark" as const) : undefined);
   /** Two strings and numbers, so a poll with the same song changes nothing. */
@@ -107,16 +113,23 @@
 
   // The normal playback bar (revealed) borrows the cover accent while the grid is in use, instead of the app green.
   $effect(() => {
-    const footer = document.querySelector<HTMLElement>("footer.player"); if (!footer) return;
+    const footer = document.querySelector<HTMLElement>("footer.player"); if (!footer || themed) return;
     footer.style.setProperty("--accent", light ? palette.accentLight : palette.accent);
     return () => footer.style.removeProperty("--accent");
   });
   onMount(() => {
     const shell = root?.closest(".app-shell");
-    const read = () => { light = Boolean(shell?.classList.contains("light")); };
+    const hex = document.createElement("canvas").getContext("2d");
+    const read = () => {
+      light = Boolean(shell?.classList.contains("light"));
+      if (!shell || !hex) return;
+      // The canvas wants #rrggbb; assigning to fillStyle normalises whatever the theme token holds.
+      const token = (name: string) => { hex.fillStyle = "#808080"; hex.fillStyle = getComputedStyle(shell).getPropertyValue(name).trim(); return String(hex.fillStyle); };
+      themeAccent = token("--accent"); themeSurface = token("--surface");
+    };
     read();
     const mo = shell ? new MutationObserver(read) : null;
-    mo?.observe(shell!, { attributes: true, attributeFilter: ["class"] });
+    mo?.observe(shell!, { attributes: true, attributeFilter: ["class", "data-theme", "data-print-palette", "style"] });
     const ro = new ResizeObserver(() => requestAnimationFrame(() => { if (win) { width = win.clientWidth; height = win.clientHeight; } }));
     if (win) { ro.observe(win); width = win.clientWidth; height = win.clientHeight; }
     const onScroll = (e: Event) => { const el = e.target; if (el instanceof HTMLElement && el.classList.contains("now-playing-view")) docked = el.scrollTop > 8; };
@@ -290,10 +303,11 @@
   const receivedPosition = $derived(sample ? projectSample(positionSec, sample, playing, sample.received) : positionSec);
   const pos0 = $derived(heardPosition(receivedPosition, latencyMs, seekTarget));
   const zoomLabel = $derived(whole ? "Whole track" : `${effZoom} s`);
-  const style = $derived(`--bg-accent:${light ? palette.accentLight : palette.accent};--bg-tint:${light ? palette.tintLight : palette.tint};--bg-deep:${palette.deep};--bg-blur:${palette.blurUrl ? `url(${palette.blurUrl})` : "none"}`);
+  const style = $derived(themed ? `--bg-accent:${themeInk};--bg-tint:${themeInk};--bg-deep:${themeSurface};--bg-blur:none`
+    : `--bg-accent:${light ? palette.accentLight : palette.accent};--bg-tint:${light ? palette.tintLight : palette.tint};--bg-deep:${palette.deep};--bg-blur:${palette.blurUrl ? `url(${palette.blurUrl})` : "none"}`);
 </script>
 
-<div class="bgs" class:across class:full class:over class:darkink={darkInk} class:bar={placement === "bar"} class:vtop={full && gridVertical === "top"} class:vcentre={full && gridVertical === "centre"} class:touched class:docked class:revealed class:light class:live={isLive} bind:this={root} {style} role="group" aria-label="Beat grid seek" aria-hidden={revealed ? "true" : undefined} inert={revealed}>
+<div class="bgs" class:across class:full class:over class:darkink={darkInk} class:bar={placement === "bar"} class:vtop={full && gridVertical === "top"} class:vcentre={full && gridVertical === "centre"} class:touched class:docked class:revealed class:light class:themed class:live={isLive} bind:this={root} {style} role="group" aria-label="Beat grid seek" aria-hidden={revealed ? "true" : undefined} inert={revealed}>
   {#if showTitle && !docked}<div class="g-title"><strong>{track.title}</strong>{#if track.artist || album}<span class="g-sub">{#if track.artist}<button type="button" onclick={() => onArtist?.()}>{track.artist}</button>{/if}{#if track.artist && album}<span class="g-sep" aria-hidden="true">·</span>{/if}{#if album}<button type="button" onclick={() => onAlbum?.()}>{album}</button>{/if}</span>{/if}</div>{/if}
   <div class="bgs-grid" class:whole bind:this={win} role="slider" tabindex="0" aria-label={isLive ? "Live beat grid" : "Beat grid, drag to seek"} aria-valuemin={0} aria-valuemax={Math.round(duration)} aria-valuenow={Math.round(positionSec)} aria-valuetext={`${formatSeekTime(positionSec)} of ${formatSeekTime(duration)}`}
     aria-disabled={!seekable} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={cancel} onwheel={wheel} onkeydown={key} oncontextmenu={contextMenu}>
@@ -332,6 +346,8 @@
   .bgs.docked { top: auto !important; bottom: 0; box-sizing: border-box; padding: 10px 12px calc(8px + var(--sai-bottom)); border-radius: var(--preset-corner, 14px) var(--preset-corner, 14px) 0 0;
     background: color-mix(in srgb, var(--bg-deep) 94%, #000); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); box-shadow: 0 -10px 28px -8px rgba(0,0,0,.45); }
   .bgs.docked.light { background: color-mix(in srgb, var(--bg-accent) 8%, rgb(250 248 246 / .97)); box-shadow: 0 -10px 28px -8px rgba(40,30,60,.25); }
+  .bgs.themed:not(.over) { color: var(--text); --bg-ink: var(--text); --bg-soft: var(--muted); }
+  .bgs.themed.docked, .bgs.themed.docked.light { background: var(--surface); }
   .bgs.docked .bgs-grid { position: relative !important; left: auto !important; right: auto !important; top: auto !important; translate: none !important; overflow: hidden; border-radius: var(--preset-corner, 12px); }
   .bgs.docked.full .g-slimwrap, .bgs.docked.full .g-times { margin-left: 4px; margin-right: 4px; }
   .bgs.revealed { opacity: 0; pointer-events: none; }
@@ -342,6 +358,7 @@
     background: linear-gradient(180deg, rgba(255,255,255,.09), rgba(255,255,255,.03)), color-mix(in srgb, var(--bg-deep) 58%, rgba(8,8,12,.4));
     box-shadow: inset 0 0 0 1px rgba(255,255,255,.13), inset 0 1px 0 rgba(255,255,255,.18), 0 14px 34px -12px rgba(0,0,0,.5); }
   .bgs.light .bgs-grid { background: linear-gradient(180deg, rgba(255,255,255,.7), rgba(255,255,255,.4)), color-mix(in srgb, var(--bg-accent) 9%, rgba(250,248,246,.7)); box-shadow: inset 0 0 0 1px rgba(255,255,255,.7), 0 12px 30px -12px rgba(40,30,60,.3); }
+  .bgs.themed:not(.over) .bgs-grid { background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); }
   .bgs-grid:active { cursor: grabbing; }
   .bgs-grid:focus-visible { box-shadow: 0 0 0 2px var(--bg-accent); }
   .bgs-grid[aria-disabled="true"] { cursor: default; }
