@@ -44,6 +44,8 @@ impl Departure {
             return Verdict::Usual;
         };
         if gone < GRACE {
+            // A new departure: every one starts here, as looks are closer than the grace.
+            self.paused = false;
             Verdict::Stay
         } else if sounding && !self.paused {
             // What another program starts after this is its own wish and plays.
@@ -97,6 +99,76 @@ mod tests {
             departure.verdict(seconds(61), false, false, false, false),
             Verdict::End
         );
+    }
+
+    /// Looks every [`CHECK`] from `from` to `to` seconds after a departure while a song plays
+    /// until something pauses it; returns the seconds at which something was to be done.
+    fn play_out(departure: &mut Departure, keep: bool, from: u64, to: u64) -> Vec<(u64, Verdict)> {
+        let mut sounding = true;
+        let mut done = Vec::new();
+        for now in (from..=to).step_by(CHECK.as_secs() as usize) {
+            match departure.verdict(seconds(now), keep, sounding, sounding, false) {
+                Verdict::Usual | Verdict::Stay => {}
+                verdict => {
+                    sounding &= verdict != Verdict::Pause;
+                    let ends = verdict == Verdict::End;
+                    done.push((now, verdict));
+                    if ends {
+                        break;
+                    }
+                }
+            }
+        }
+        done
+    }
+
+    #[test]
+    fn a_crash_while_a_song_plays_pauses_and_ends_only_with_the_setting_off() {
+        assert_eq!(
+            play_out(&mut Departure::default(), false, 0, 300),
+            [(15, Verdict::Pause), (60, Verdict::End)]
+        );
+        assert!(play_out(&mut Departure::default(), true, 0, 3600).is_empty());
+    }
+
+    #[test]
+    fn a_window_back_within_the_grace_pauses_nothing_and_the_next_departure_counts_anew() {
+        let mut departure = Departure::default();
+        assert!(play_out(&mut departure, false, 0, 14).is_empty());
+        assert_eq!(
+            departure.verdict(None, false, true, true, false),
+            Verdict::Usual
+        );
+        assert_eq!(
+            play_out(&mut departure, false, 0, 20),
+            [(15, Verdict::Pause)]
+        );
+        // Back and gone again between two looks: the new departure still pauses.
+        assert_eq!(
+            play_out(&mut departure, false, 0, 20),
+            [(15, Verdict::Pause)]
+        );
+    }
+
+    /// The order close, reopen within the grace, on the window's side itself.
+    #[test]
+    fn a_reopened_window_is_not_gone_and_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            burrata_engine::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
+        let window = std::sync::Arc::new(crate::window_host::DaemonWindow::new(
+            std::sync::Arc::new(store),
+            None,
+            dir.path().to_path_buf(),
+        ));
+        assert_eq!(window.gone_for(), None, "never there");
+        drop(window.attach());
+        assert!(window.gone_for().is_some_and(|gone| gone < GRACE));
+        assert_eq!(window.left_behind(), Some(serde_json::json!({})));
+        let back = window.attach();
+        assert_eq!(window.gone_for(), None);
+        assert_eq!(window.left_behind(), None);
+        drop(back);
     }
 
     #[test]

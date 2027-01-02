@@ -38,6 +38,8 @@ pub struct DaemonWindow {
     companion: AtomicBool,
     /// When the last window's stream ended.
     left: Mutex<Option<Instant>>,
+    /// The page's preferences, as its window left them; in memory only, for backups.
+    preferences: Mutex<Option<Value>>,
     timings: Mutex<Option<Value>>,
     created_epoch_ms: f64,
     store: Arc<Store>,
@@ -86,6 +88,7 @@ impl DaemonWindow {
             asked: Mutex::new(HashMap::new()),
             companion: AtomicBool::new(false),
             left: Mutex::new(None),
+            preferences: Mutex::new(None),
             timings: Mutex::new(None),
             created_epoch_ms: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -110,6 +113,15 @@ impl DaemonWindow {
     /// How long the last window has been gone; `None` while one is there and before the first.
     pub fn gone_for(&self) -> Option<Duration> {
         self.left.lock().ok()?.map(|left| left.elapsed())
+    }
+
+    /// `Some` while there is no window to ask for its preferences: what the last one left.
+    pub fn left_behind(&self) -> Option<Value> {
+        if self.has_window() {
+            return None;
+        }
+        let kept = self.preferences.lock().ok().and_then(|kept| kept.clone());
+        Some(kept.unwrap_or_else(|| json!({})))
     }
 
     /// The setting "Keep playing when the window is closed".
@@ -140,6 +152,10 @@ impl DaemonWindow {
         }
         if let Ok(mut left) = self.left.lock() {
             *left = None;
+        }
+        // The window that is back answers for itself.
+        if let Ok(mut preferences) = self.preferences.lock() {
+            *preferences = None;
         }
         Attached {
             window: self.clone(),
@@ -271,6 +287,22 @@ impl WindowBridgeHost for DaemonWindow {
                 )),
             }
         })
+    }
+
+    fn keep_preferences(&self, preferences: &Value) -> Result<(), CommandError> {
+        use burrata_engine::backup_manager::MAX_FRONTEND_CHECKPOINT_BYTES;
+        let size = serde_json::to_vec(preferences).map_or(usize::MAX, |bytes| bytes.len());
+        if !preferences.is_object() || size > MAX_FRONTEND_CHECKPOINT_BYTES {
+            return Err(CommandError::invalid_argument(
+                "frontendPreferences is not a usable preference set",
+            ));
+        }
+        let kept = burrata_engine::backup_state::sanitize_frontend_preferences(preferences);
+        let kept = serde_json::to_value(kept).map_err(|e| CommandError::failed(e.to_string()))?;
+        if let Ok(mut held) = self.preferences.lock() {
+            *held = Some(kept);
+        }
+        Ok(())
     }
 
     fn plays_on(&self) -> bool {

@@ -338,5 +338,11 @@ async fn a_windows_player_shares_as_the_app_does() {
     let off = window_call(&http, &window, "get_party", json!({})).await;
     let message = off["structuredContent"]["error"]["message"].to_string();
     assert!(message.contains("Share on network is off"), "{off}");
+    let left = json!({"frontendPreferences": {"burrata.waveform-enabled.v1": true}});
+    let closing = window_call(&http, &window, "window_closing", left).await;
+    assert_eq!(
+        closing["structuredContent"]["result"]["keepPlaying"], false,
+        "{closing}"
+    );
     running.shutdown().await;
 }

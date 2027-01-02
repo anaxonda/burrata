@@ -30,6 +30,8 @@ pub trait WindowBridgeHost: Send + Sync {
     fn companion_connected(&self, connected: bool);
     /// "Keep playing when the window is closed" is on and somebody hears something.
     fn plays_on(&self) -> bool;
+    /// What backups use while there is no window.
+    fn keep_preferences(&self, preferences: &Value) -> Result<(), CommandError>;
 }
 
 /// The tools that work by asking the page. A daemon with a window offers these, and no other
@@ -129,6 +131,9 @@ pub(super) fn call<'a>(
             return Ok(Value::Null);
         }
         if name == "window_closing" {
+            if let Some(preferences) = a.get("frontendPreferences").filter(|v| !v.is_null()) {
+                host.keep_preferences(preferences)?;
+            }
             return Ok(json!({"keepPlaying": host.plays_on()}));
         }
         let page = host.page();

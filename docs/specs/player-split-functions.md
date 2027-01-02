@@ -584,7 +584,7 @@ These stay for guests and paired devices and must never apply to the window: all
 | `automation_search_controls_complete` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). | T/lib.rs:4461 |
 | `automation_player_panel_complete` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). | T/lib.rs:4403 |
 | `automation_ui_navigation_complete` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). | T/lib.rs:4415 |
-| `closed_window_report` | UI ONLY |  |  |  | What the closed window's page says (playing, busy), for the window's close handling. It must keep working when the player is a separate process. In the split window it hides, and ends alone when the page may go (player_window/lifecycle.rs); the player stops the sound of a window that vanished with the setting off (D/window_life.rs). | T/background_window.rs:222 |
+| `closed_window_report` | UI ONLY |  |  |  | What the closed window's page says (playing, busy), for the window's close handling. It must keep working when the player is a separate process. In the split window it hides, and ends alone when the page may go (player_window/lifecycle.rs); the player stops the sound of a window that vanished with the setting off (D/window_life.rs). Leaving, it hands the page's preferences to the player (memory only) for backups made while there is no window; a player no window ever reached backs up without them, as a server does. | T/background_window.rs:222 |
 | `set_now_playing_fullscreen` | UI ONLY |  |  |  | The window itself / its artwork cache. | T/lib.rs:3046 |
 | `open_external_url` | UI ONLY |  |  | LWM | xdg-open / open / rundll32. | T/lib.rs:10018 |
 

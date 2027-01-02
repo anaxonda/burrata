@@ -45,7 +45,7 @@ const RESTORE_PERMIT_WAIT: std::time::Duration = std::time::Duration::from_secs(
 const PENDING_RESTORE_FILE: &str = ".burrata-pending-restore.json";
 const MAX_ARCHIVE_FILE_NAME: usize = 128;
 const FRONTEND_CHECKPOINT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
-const MAX_FRONTEND_CHECKPOINT_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_FRONTEND_CHECKPOINT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FRONTEND_CHECKPOINTS: usize = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -350,6 +350,9 @@ pub struct BackupHooks {
     /// No webview to ask for preferences or playback state: a checkpoint is
     /// taken from the native engine (when there is one) and the library alone.
     pub headless: bool,
+    /// For a host whose window comes and goes: `Some` while there is none to ask, with the
+    /// preferences it left behind (empty when it never was there).
+    pub without_window: Option<Arc<dyn Fn() -> Option<Value> + Send + Sync>>,
 }
 
 impl Default for BackupHooks {
@@ -359,6 +362,7 @@ impl Default for BackupHooks {
             enrichment_progress: Arc::new(crate::restore_work_policy::no_enrichment_progress),
             preserve_connection: Arc::new(|_, _| Ok(0)),
             headless: false,
+            without_window: None,
         }
     }
 }
@@ -648,19 +652,30 @@ impl BackupManager {
         include_playback: bool,
         restore_purpose: bool,
     ) -> Result<(BackupStateOptions, Option<PlaybackBackupCheckpoint>), String> {
-        if self.hooks.headless {
-            // No webview: there are no frontend preferences or webview
-            // playback to capture. The native engine (when one runs) still
+        let absent = if self.hooks.headless {
+            Some(serde_json::json!({}))
+        } else {
+            self.hooks
+                .without_window
+                .as_ref()
+                .and_then(|without| without())
+        };
+        if let Some(left_behind) = absent {
+            // No webview now: the preferences are what one left, if any, and there is no
+            // webview playback to capture. The native engine (when one runs) still
             // checkpoints its queue and session.
             let native = match (&self.playback, include_playback) {
                 (Some(playback), true) => Some(playback.checkpoint_for_backup()?)
                     .filter(|checkpoint| checkpoint.engine == "native"),
                 _ => None,
             };
+            let preferences = backup_state::sanitize_frontend_preferences(&left_behind);
             return Ok((
                 BackupStateOptions {
                     webview_playback: None,
-                    frontend_preferences: Some(serde_json::json!({})),
+                    frontend_preferences: Some(
+                        serde_json::to_value(preferences).map_err(|error| error.to_string())?,
+                    ),
                 },
                 native,
             ));
@@ -5140,6 +5155,28 @@ mod tests {
             .lock()
             .unwrap()
             .contains_key("large-request"));
+    }
+
+    #[test]
+    fn without_a_window_a_checkpoint_uses_what_it_left_and_asks_nobody() {
+        let data = tempfile::tempdir().unwrap();
+        let mut left = serde_json::json!({});
+        left["burrata.waveform-enabled.v1"] = serde_json::json!(true);
+        left["made-up.secret"] = serde_json::json!("never kept");
+        let manager = create_manager(data.path()).with_hooks(BackupHooks {
+            without_window: Some(Arc::new(move || Some(left.clone()))),
+            ..BackupHooks::default()
+        });
+        let sink = crate::RecordingEventSink::new();
+        let (options, native) = manager
+            .capture_backup_checkpoint(sink.as_ref(), None, true, false)
+            .unwrap();
+        assert!(native.is_none());
+        let kept = options.frontend_preferences.unwrap();
+        assert_eq!(
+            kept.as_object().unwrap().keys().collect::<Vec<_>>(),
+            ["burrata.waveform-enabled.v1"]
+        );
     }
 
     #[test]

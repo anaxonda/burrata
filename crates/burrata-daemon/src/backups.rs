@@ -57,10 +57,15 @@ impl RestoreHost for DaemonRestoreHost {
 
 /// No webview.
 /// `window`: the app's own window answers backup checkpoints with its preferences.
-pub fn hooks(window: bool) -> BackupHooks {
+/// `without_window`: see [`BackupHooks::without_window`].
+pub fn hooks(
+    window: bool,
+    without_window: Option<Arc<dyn Fn() -> Option<serde_json::Value> + Send + Sync>>,
+) -> BackupHooks {
     BackupHooks {
         app_version: env!("BURRATA_APP_VERSION"),
         headless: !window,
+        without_window,
         enrichment_progress: Arc::new(burrata_service::playlist_enrichment::progress),
         preserve_connection: Arc::new(burrata_service::media_server::preserve_current_connection),
         ..BackupHooks::default()
@@ -83,7 +88,7 @@ mod tests {
                 "account": "a", "visible": true, "allowFallback": false});
             current.set_json_preference(key, &connection).unwrap();
         }
-        (super::hooks(false).preserve_connection)(&current, &staged).unwrap();
+        (super::hooks(false, None).preserve_connection)(&current, &staged).unwrap();
         for key in keys {
             let kept = staged.get_json_preference(key).unwrap().unwrap();
             assert_eq!(kept["endpoint"], "http://music.test", "{key}");
