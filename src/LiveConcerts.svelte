@@ -4,6 +4,8 @@
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { getScrollTop, onPageScroll, setScrollTop } from "./lib/page-scroll";
   import ListHeader from "./ListHeader.svelte";
+  import ListStatusLine from "./ListStatusLine.svelte";
+  import Tabs from "./Tabs.svelte";
   import InfoPopover from "./InfoPopover.svelte";
   import PhoneSheet from "./PhoneSheet.svelte";
   import { matchesListFilter } from "./lib/list-filter";
@@ -352,11 +354,11 @@
 
 {#snippet sections(artist: LiveArtist)}
   {@const clearVenue = page.kind === "shows" && Boolean(page.venue)}
-  <nav class="section-switcher" aria-label="Concert discovery">
-    <button type="button" aria-pressed={page.kind === "shows" || page.kind === "show"} onclick={() => { if (page.kind !== "shows" || clearVenue) openShows(artist, undefined, false); }}>Shows</button>
-    <button type="button" aria-pressed={page.kind === "venues"} onclick={() => { if (page.kind !== "venues") openVenues(artist, false); }}>Venues</button>
-    <button type="button" aria-pressed={page.kind === "songs"} onclick={() => { if (page.kind !== "songs") openSongs(artist, "", false); }}>Live songs</button>
-  </nav>
+  <Tabs label="Concert discovery" value={page.kind === "show" ? "shows" : page.kind}
+    items={[{ id: "shows", label: "Shows" }, { id: "venues", label: "Venues" }, { id: "songs", label: "Live songs" }]}
+    onchange={id => { if (id === "shows") openShows(artist, undefined, false); else if (id === "venues") openVenues(artist, false); else openSongs(artist, "", false); }} />
+  <!-- A venue narrows Shows, and its tab is already chosen: this goes back to every show. -->
+  {#if clearVenue}<button type="button" onclick={() => openShows(artist, undefined, false)}>All shows</button>{/if}
 {/snippet}
 
 {#snippet yearFilter()}
@@ -378,8 +380,9 @@
   {/if}
 {/snippet}
 
-<!-- Directly above the rows it narrows; the field itself is in the filter window. -->
+<!-- Directly above the rows it narrows; the fields are in the filter window. No row while nothing is filtered. -->
 {#snippet aboveRows()}
+  {#if loaded.total}<ListStatusLine active={activeFilters} shown={loaded.shown} total={loaded.total} noun={loaded.noun} onClear={resetFilters} />{/if}
   {#if loaded.total && !loaded.shown}<p class="hint" role="status">No loaded {loaded.noun}s match.</p>{/if}
 {/snippet}
 
@@ -638,8 +641,6 @@
   h2 { font-size: 1rem; }
   h3 { font-size: .9rem; }
   .page-heading p, .detail, .hint { font-size: .85rem; color: var(--muted); }
-  .section-switcher { display: flex; flex-wrap: wrap; gap: 6px; }
-  .section-switcher button[aria-pressed="true"] { border-color: var(--accent); }
   .search-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; width: min(100%, 35rem); }
   label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin: 0; color: var(--muted); font-size: .85rem; min-width: 0; }
   .source-select, .year-filter { width: fit-content; max-width: 100%; }

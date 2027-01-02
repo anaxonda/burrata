@@ -16,6 +16,7 @@
 <script lang="ts">
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import PageError from "./PageError.svelte";
+  import ListStatusLine from "./ListStatusLine.svelte";
   import ListHeader from "./ListHeader.svelte";
   import FilterPanel from "./FilterPanel.svelte";
   import { matchesListFilter } from "./lib/list-filter";
@@ -553,6 +554,8 @@
       {#if !slots}<p>The {PLACE_ROWS}-match loading limit was reached. Remove a place or narrow the filters to load other matches.</p>{/if}
 
       {#if rows.length}
+        <!-- No row while nothing is filtered. -->
+        <ListStatusLine active={activeFilters - Number(browser.sort === "popular")} shown={shownRows.length} total={rows.length} noun="artist" onClear={resetFilters} />
         {#if rows.length && !shownRows.length}<p class="loaded-only">No loaded artists match.</p>{/if}
         <ul class="artists" aria-label="Artists matching the selected place">
           {#each shownRows as row (row.item.artist.id)}
