@@ -6121,6 +6121,10 @@ fn selected_artist_name_for_release(
     release: &ArtistReleaseRef,
     artist: &ArtistRef,
 ) -> Option<String> {
+    // A guest's request must not put a name of its own on the provider's songs.
+    if burrata_store::storage::is_guest_call() {
+        return None;
+    }
     if release
         .credits
         .iter()
@@ -10135,6 +10139,26 @@ mod tests {
         assert_eq!(tracks[0].provider, "catalog");
         assert_eq!(store.save_track(&tracks[0]).unwrap().id, tracks[0].id);
         server.abort();
+    }
+
+    #[test]
+    fn a_guests_request_names_no_artist_for_a_release() {
+        let artist = ArtistRef {
+            provider: "discogs".into(),
+            id: "1".into(),
+        };
+        let release: ArtistReleaseRef = serde_json::from_value(json!({
+            "release":{"provider":"discogs","id":"2"},"title":"Album","sourceUrl":"",
+            "credits":[{"name":"Typed by the caller","artist":artist,"role":"artist","sourceUrl":""}]
+        }))
+        .unwrap();
+        assert_eq!(
+            selected_artist_name_for_release(&release, &artist).as_deref(),
+            Some("Typed by the caller")
+        );
+        burrata_store::storage::GUEST_CALLER.sync_scope(Default::default(), || {
+            assert_eq!(selected_artist_name_for_release(&release, &artist), None);
+        });
     }
 
     #[tokio::test]
