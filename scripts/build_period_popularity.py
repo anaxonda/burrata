@@ -23,7 +23,8 @@ import urllib.request
 OUT = pathlib.Path(__file__).resolve().parents[1] / "crates/burrata-providers/src/artists/period-popularity.json"
 AGENT = "burrata-period-file/1"
 LISTENBRAINZ = "https://api.listenbrainz.org/1"
-WIKIDATA = "https://qlever.dev/api/wikidata"
+# The official service and QLever, which has the same data. Either may be limiting requests.
+WIKIDATA = ("https://qlever.dev/api/wikidata", "https://query.wikidata.org/sparql")
 PREFIXES = (
     "PREFIX wdt: <http://www.wikidata.org/prop/direct/> PREFIX wd: <http://www.wikidata.org/entity/> "
     "PREFIX wikibase: <http://wikiba.se/ontology#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> "
@@ -65,6 +66,18 @@ def ask(url, body, tries, pause):
             time.sleep(70 if getattr(error, "code", 0) == 429 else min(5 * (attempt + 1), 20))
 
 
+def question(query):
+    for round_ in range(20):
+        for endpoint in WIKIDATA:
+            url = endpoint + "?" + urllib.parse.urlencode({"format": "json", "query": query})
+            try:
+                return ask(url, None, 1, 20)
+            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
+                print("  again after", error, endpoint)
+        time.sleep(75)
+    raise SystemExit("No Wikidata query service answered. Run again later.")
+
+
 def candidates(first, last):
     query = (
         PREFIXES + "SELECT DISTINCT ?mbid ?date ?n ?kind WHERE { ?rg wdt:P436 ?mbid; wdt:P577 ?date; wikibase:sitelinks ?n. "
@@ -72,10 +85,16 @@ def candidates(first, last):
         f'FILTER(?date >= "{first:04}-01-01T00:00:00Z"^^xsd:dateTime && '
         f'?date <= "{last:04}-12-31T00:00:00Z"^^xsd:dateTime) }} ORDER BY DESC(?n) LIMIT 400'
     )
-    url = WIKIDATA + "?" + urllib.parse.urlencode({"query": query})
-    found = {}
-    rows = fetch(url, pause=3)["results"]["bindings"]
+    kept = KEPT / f"wikidata-{first}.json" if KEPT else None
+    if kept and kept.exists():
+        rows = json.loads(kept.read_text(encoding="utf-8"))
+    else:
+        rows = question(query)["results"]["bindings"]
+        if kept:
+            KEPT.mkdir(parents=True, exist_ok=True)
+            kept.write_text(json.dumps(rows), encoding="utf-8")
     print(f"  {first}s: {len(rows)} Wikidata rows")
+    found = {}
     for row in rows:
         mbid = row["mbid"]["value"].lower()
         if len(mbid) == 36 and all(c in "0123456789abcdef-" for c in mbid):
