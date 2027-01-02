@@ -2882,7 +2882,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         const found = await searchArtists(name, 1);
         artist = found.results.find(result => result.name.toLowerCase() === name.toLowerCase())?.artist;
       }
-      if (!artist) throw new Error("This release has no unambiguous artist identity. Open its source to inspect it.");
+      if (!artist) throw new Error("It is not clear which artist this release is by. Open its source to check.");
     }
     return getReleaseTracks(release, artist ?? undefined);
   }
@@ -3607,7 +3607,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       } catch {
         if(trackDetectionOwnerIsCurrent(owner)) {
           if(playingTrackDetectionView)playingTrackDetectionStatus="Detection will continue when playback is ready.";
-          else playingTrackDetectionDisabledReason="Track detection needs a prepared audio source with a stable identity.";
+          else playingTrackDetectionDisabledReason="Finding songs needs this track’s audio to be ready.";
         }
       }
       return;
@@ -3629,7 +3629,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       playingTrackDetectionStatus=enabled?(!trackDetectionCanCapture()?"Detection will start when playback is ready.":"Listening for tracks in this recording…"):"Detection is off. Saved detections are kept.";
       if(enabled&&trackDetectionCanCapture()&&!radioRecognizing)await runPlayingTrackDetection(owner);
     } catch {
-      if(trackDetectionOwnerIsCurrent(owner))playingTrackDetectionDisabledReason="Track detection needs a prepared audio source with a stable identity.";
+      if(trackDetectionOwnerIsCurrent(owner))playingTrackDetectionDisabledReason="Finding songs needs this track’s audio to be ready.";
     }
   }
   onMount(()=>{
@@ -6800,7 +6800,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         }
         if (status.status === "completed") {
           const record = await call<Parameters<typeof install>[0] | null>("get_local_waveform_analysis", requestData);
-          if (!record || !await install(record)) localWaveformAnalysisStatus = "Waveform analysis finished, but a verified cached waveform is unavailable.";
+          if (!record || !await install(record)) localWaveformAnalysisStatus = "The waveform was made but could not be saved.";
           break;
         }
         if (status.status === "failed" || status.status === "cancelled") {
@@ -7009,7 +7009,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         });
         if (!active || currentStreamMediaResource()?.key !== resource.key || waveformGeneration !== generation) return;
         if (!analysis) {
-          playbackWaveformReason = "No complete cached waveform is available for this stream; observed playback remains partial.";
+          playbackWaveformReason = "There is no full waveform for this stream yet.";
           return;
         }
         const stillOwnsLookup = () => active && (waveformEnabled || npGridBar) && waveformGeneration === generation &&
@@ -7022,13 +7022,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           }
           streamMediaAnalysisResult = analysis;
           streamMediaAnalysisResultKey = resource.key;
-          streamMediaAnalysisStatus = "Complete waveform cache available for this exact stream resource.";
-          playbackWaveformReason = "Full waveform is cached for this exact verified stream source.";
+          streamMediaAnalysisStatus = "The full waveform of this stream is saved.";
+          playbackWaveformReason = "The full waveform of this stream is saved.";
         } else if (stillOwnsLookup()) {
           playbackWaveformReason = "A complete waveform is unavailable for this exact stream resource; observed playback remains partial.";
         }
       } catch {
-        if (active) playbackWaveformReason = "No complete waveform is cached for this stream; observed playback remains partial.";
+        if (active) playbackWaveformReason = "There is no full waveform for this stream yet.";
       }
     })();
     return () => {
@@ -7900,10 +7900,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         false) return "";
     if (playingTrack.playbackRange || preview?.isExcerpt || preview?.approximateExcerpt) return "Full-track analysis is unavailable for an excerpt or playback range.";
     const candidate = activeAnalysisSource();
-    if (!candidate) return "A stable verified stream identity is unavailable for this playback.";
+    if (!candidate) return "This stream cannot be analyzed.";
     if (!["youtube", "soundcloud", "bandcamp", "monochrome", "jellyfin", "subsonic"].includes(candidate.provider)) return "This provider does not support full streamed-track analysis.";
     const duration = (nativeSnapshot?.duration ?? 0);
-    if (!Number.isFinite(duration) || duration < 8 || duration > 900) return "Full analysis requires a verified stream duration between 8 seconds and 15 minutes.";
+    if (!Number.isFinite(duration) || duration < 8 || duration > 900) return "Full analysis needs a stream between 8 seconds and 15 minutes long.";
     return "This playback route cannot provide an eligible full stream resource.";
   }
   async function installStreamMediaWaveform(
@@ -8009,11 +8009,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const job = streamMediaAnalysisJob;
     const manual = Boolean(resource && manualStreamMediaAnalysisKey === resource.key);
     if (streamMediaAnalysisStartingKey && (!enabled && !manual || streamMediaAnalysisStartingKey !== resource?.key)) {
-      void cancelStreamMediaAnalysis(enabled ? "Analysis stopped because the playing source changed." : "Background analysis is off; verified waveform cache remains available.");
+      void cancelStreamMediaAnalysis(enabled ? "Analysis stopped because the playing source changed." : "Background analysis is off; saved waveforms still show.");
       return;
     }
     if (job && (!enabled && !manual || job.resourceKey !== resource?.key)) {
-      void cancelStreamMediaAnalysis(enabled ? "Analysis stopped because the playing source changed." : "Background analysis is off; verified waveform cache remains available.");
+      void cancelStreamMediaAnalysis(enabled ? "Analysis stopped because the playing source changed." : "Background analysis is off; saved waveforms still show.");
       return;
     }
     if (manual) return;
@@ -8075,7 +8075,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     // when they are composed into a longer skipped-track notice.
     const fixedResolverFailure = Object.values(FIXED_RESOLVER_FAILURES).find(value => value === message);
     if (fixedResolverFailure) return fixedResolverFailure;
-    const missingDurationExplanation = "Saved recording duration is missing; no source provided enough verified identity evidence for automatic playback.";
+    const missingDurationExplanation = "This saved song has no length, and no source could be confirmed as the same song.";
     const nativeMissingDurationSuffix = `. ${missingDurationExplanation} Open the catalog source or choose another source`;
     const normalNoMatchSuffix = ". No available source matched the requested recording and version. Open the catalog source or choose another source";
     if (message.startsWith("No playable audio match was found for ") && message.endsWith(normalNoMatchSuffix)) {
@@ -8190,7 +8190,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const snapshot = nativeSnapshot;
     if (!snapshot || snapshot.status !== "failed" || !snapshot.entryId ||
         !Number.isSafeInteger(snapshot.queueRevision) || snapshot.queueRevision! < 0) {
-      error = "The playback queue identity is unavailable. Refresh the queue and try again.";
+      error = "The queue changed. Try again.";
       return;
     }
     clearPlaybackSkipNotice();
@@ -8300,7 +8300,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       if ((fromQueue || canSelectFromNativeQueue) && playView?.view !== "artistLibrary") {
         const globalIndex = globalQueueIndex(index, queueOffset);
         const occurrence = nativeQueueSelectIdentity(globalIndex, list);
-        if (!occurrence) { error = "The playback queue identity is unavailable. Refresh the queue and try again."; return; }
+        if (!occurrence) { error = "The queue changed. Try again."; return; }
         await nativeCommand({action:"select",index:globalIndex,...occurrence,loudnessAlbumResource,trackSelection: !automaticContinuation && !automationRequestId,...trace});
       } else await nativeCommand({action:"play",tracks:fromViewPlay ? [t] : list.length ? list : [t],index:fromViewPlay ? 0 : index >= 0 ? index : 0,...(fromViewPlay ? {fromView:playView!} : {}),candidate:playView?.view === "artistLibrary" ? undefined : candidate,position:0,loudnessAlbumResource,trackSelection: !automaticContinuation && !automationRequestId,contextName:automationRequestId ? sharedTrackContextName(list) : playbackContextNameFor(displayedTracks ?? list),...(automationRequestId || fromQueue ? {} : playlistQueueSource(list)),...trace});
       return;
@@ -9573,7 +9573,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     clearPlaybackSkipNotice();
     const globalIndex=globalQueueIndex(index,queueOffset);
     const occurrence = nativeQueueSelectIdentity(globalIndex, queueTracks);
-    if (!occurrence) { error = "The playback queue identity is unavailable. Refresh the queue and try again."; return; }
+    if (!occurrence) { error = "The queue changed. Try again."; return; }
     void nativeCommand({action:"select",index:globalIndex,...occurrence,trackSelection:true});
   }
   function closePlaylistPicker() {
@@ -15700,7 +15700,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             primary={settings.preferredStreamingSource ?? "youtube"}
             fallbackEnabled={settings.streamingFallbackEnabled !== false}
             fallback={settings.streamingFallbackSources ?? ["youtube", "soundcloud", "bandcamp"]}
-            sources={[{id:"youtube",name:"YouTube"},{id:"soundcloud",name:"SoundCloud"},{id:"bandcamp",name:"Bandcamp",canLead:false,note:"Fallback only"},{id:"monochrome",name:"Monochrome",note:"Needs a strong recording match"}]}
+            sources={[{id:"youtube",name:"YouTube"},{id:"soundcloud",name:"SoundCloud"},{id:"bandcamp",name:"Bandcamp",canLead:false,note:"Only when others fail"},{id:"monochrome",name:"Monochrome",note:"Needs a strong recording match"}]}
             onchange={(primary, enabled, sources) => void saveSourceOrder("streaming", primary, enabled, sources)} />
           <!-- Only the desktop app has the Monochrome player. -->
           {#if supports("open_monochrome_verification")}
@@ -15723,8 +15723,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             fallback={settings.downloadFallbackSources ?? [...defaultDownloadFallbackSources]}
             sources={downloadSourceOptions}
             onchange={(primary, enabled, sources) => void saveSourceOrder("download", primary, enabled, sources)} />
-          <SettingRow label="Fallback quality" hint="When a lossless download falls back to another source." info="Lossless only keeps fallbacks lossless. Chapter downloads keep their selected source.">
-            <SettingChoice id="allow-lossy-setting" label="Fallback quality" value={settings.downloadFallbackAllowLossy ? "lossy" : "lossless"} options={[{value:"lossless",label:"Lossless only"},{value:"lossy",label:"Allow lossy fallback"}]} onchange={(value) => { settings.downloadFallbackAllowLossy = value === "lossy"; void saveSettingsFields(["downloadFallbackAllowLossy"], "Download fallback preference saved."); }} />
+          <SettingRow label="Other source quality" hint="When a lossless download has to use another source." info="Lossless only accepts only lossless files from other sources. Chapter downloads keep their selected source.">
+            <SettingChoice id="allow-lossy-setting" label="Other source quality" value={settings.downloadFallbackAllowLossy ? "lossy" : "lossless"} options={[{value:"lossless",label:"Lossless only"},{value:"lossy",label:"Allow lossy"}]} onchange={(value) => { settings.downloadFallbackAllowLossy = value === "lossy"; void saveSettingsFields(["downloadFallbackAllowLossy"], "Download quality choice saved."); }} />
           </SettingRow>
           </SettingsDisclosure>
         </SettingsDisclosure>
@@ -16046,7 +16046,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         </SettingsDisclosure>
         <SettingsDisclosure headingId="download-settings-title" title="Download from">
           <p class="settings-group-hint">Tried in this order unless you pick a source yourself.</p>
-          <p class="settings-group-hint">Order and fallback quality are in Playback › Audio quality.</p>
+          <p class="settings-group-hint">Order and lower-quality choices are in Playback › Audio quality.</p>
           <ServerDownloadSettings autoPick={settings.autoPickDownloadSource === true} onAutoPick={(value) => void saveAutoPickDownloadSource(value)}
             manageIncoming={supports("get_network_share") && supports("revoke_paired_device")} />
           <SettingRow label="Clear finished downloads from the list" hint="Removes list entries only, never files or library records."><SettingChoice id="download-clear-finished" label="Clear finished downloads from the list" value={settings.downloadClearFinishedDays ?? 7} options={[{value:1,label:"After 1 day"},{value:7,label:"After 7 days"},{value:30,label:"After 30 days"},{value:0,label:"Never"}]} onchange={(value)=>{settings.downloadClearFinishedDays=Number(value) as Settings["downloadClearFinishedDays"];void saveSettingsFields(["downloadClearFinishedDays"],"Download list setting saved.");}} /></SettingRow>
@@ -16266,11 +16266,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             {#if chart && !activeBrowserImport}<small class="chart-date"
                 >{new Date(chart.fetchedAt).toLocaleString()}</small
               >{/if}{#if !activeBrowserImport && snapshots.length}<select class="desktop-chart-snapshot"
-                aria-label="Saved chart snapshots"
+                aria-label="Saved charts"
                 value={chart?.id ?? ""}
                 onchange={(e) => void loadSnapshot(e.currentTarget.value)}
               >
-                <option value="" disabled>Saved snapshots</option>
+                <option value="" disabled>Saved charts</option>
                 {#each snapshots as s}<option value={s.id}
                     >{new Date(s.fetchedAt).toLocaleString()}</option
                   >{/each}</select
@@ -16288,7 +16288,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <button disabled={!genreUrl} onclick={() => void run(async () => { await call("open_external_url", { url: genreUrl }); })}>Open Top 100 in browser ↗︎</button>
         <button class="primary" onclick={() => void loadChart()} disabled={!genreUrl}>Browse Top 100</button>
             <button onclick={() => void loadChart(true)} disabled={!genreUrl}>Refresh chart</button>
-            {#if snapshots.length}<label>Saved snapshots<select aria-label="Mobile saved chart snapshots" value={chart?.id ?? ""} onchange={(e) => void loadSnapshot(e.currentTarget.value)}>{#each snapshots as s}<option value={s.id}>{new Date(s.fetchedAt).toLocaleString()}</option>{/each}</select></label>{/if}
+            {#if snapshots.length}<label>Saved charts<select aria-label="Mobile saved charts" value={chart?.id ?? ""} onchange={(e) => void loadSnapshot(e.currentTarget.value)}>{#each snapshots as s}<option value={s.id}>{new Date(s.fetchedAt).toLocaleString()}</option>{/each}</select></label>{/if}
             <label class="mobile-chart-url">Chart URL<input aria-label="Mobile chart URL" bind:value={genreUrl} placeholder="Paste a supported chart URL" /></label>
             <button class="mobile-chart-open" disabled={!genreUrl} onclick={() => void loadChart()}>Open chart URL</button>
           </div>

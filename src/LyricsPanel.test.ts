@@ -405,7 +405,7 @@ describe("LyricsPanel", () => {
     const {target}=render({status:"unsynced",provider:"lrclib",sourceHash:"fallback-source",lines},0,{translationFallbackAvailable:true,translationEnabled:true,translationCredentialPresent:true,translateLyrics,translationLanguage:"en"});
     await settle();target.querySelector<HTMLButtonElement>(".lyrics-open")!.click();await settle();target.querySelector<HTMLButtonElement>('[aria-label="Show translation"]')!.click();await settle();
     expect(translateLyrics.mock.calls[0][4]).toBeUndefined();
-    [...target.querySelectorAll<HTMLButtonElement>("button")].find(button=>button.textContent==="Retry with fallback")!.click();await settle();
+    [...target.querySelectorAll<HTMLButtonElement>("button")].find(button=>button.textContent==="Try second service")!.click();await settle();
     expect(translateLyrics.mock.calls[1][4]).toEqual({useFallback:true});expect(target.textContent).toContain("Meaningful translated line");
   });
   it("uses song time across seeks and pauses, filters slips, and cancels back to the saved delay", async () => {
@@ -474,7 +474,7 @@ describe("LyricsPanel", () => {
     await settle();
     const menu = target.querySelector(".lyrics-menu")!;
     expect(menu.textContent).toContain("Copy lyrics");
-    expect(menu.textContent).not.toMatch(/Embed lyrics|Retry with fallback/);
+    expect(menu.textContent).not.toMatch(/Embed lyrics|Try second service/);
     for (const [label,available,callback] of [["Save lyrics as text file",save,exportLyrics],["Sync with audio identification",sync,syncLyrics],["Other lyric results",find,findLyrics]] as const) {
       const button = [...menu.querySelectorAll("button")].find(b => b.textContent === label);
       expect(Boolean(button),label).toBe(available);
@@ -1192,7 +1192,7 @@ describe("LyricsPanel", () => {
     await settle();target.querySelector<HTMLButtonElement>(".lyrics-open")!.click();await settle();target.querySelector<HTMLButtonElement>('[aria-label="Show translation"]')!.click();await settle();
     expect(target.querySelector(".translation-notice")?.textContent).toContain("HTTP 401");
     expect(target.querySelector(".lyrics-menu")?.textContent).toContain("Retry translation");
-    expect(target.textContent).not.toContain("Retry with fallback");
+    expect(target.textContent).not.toContain("Try second service");
     expect(target.textContent?.match(/HTTP 401/g)).toHaveLength(1);
     expect(target.textContent).not.toContain("Translation unavailable for this line");
     expect([...target.querySelectorAll(".translated-line")].every(line=>!line.textContent?.trim())).toBe(true);

@@ -3247,7 +3247,7 @@ describe("saved recording navigation", () => {
     expect(mocks.call).toHaveBeenCalledWith("load_browser_import", { id: "snapshot-new" });
     const actions = document.querySelector(".chart-source-actions");
     expect(actions?.textContent).not.toContain("Open source");
-    expect(actions?.querySelector('[aria-label="Saved chart snapshots"]')).toBeNull();
+    expect(actions?.querySelector('[aria-label="Saved charts"]')).toBeNull();
     expect(actions?.lastElementChild?.getAttribute("aria-label")).toBe("More actions for Latest Saved Import");
     document.querySelector<HTMLButtonElement>('[aria-label="More actions for Latest Saved Import"]')!.click(); await settle();
     [...document.querySelectorAll<HTMLButtonElement>(".playlist-menu button")].find(button => menuActionText(button).includes("Open source to refresh"))!.click();
@@ -14943,7 +14943,7 @@ describe("native playback frontend", () => {
     providerNavigationSnapshots.clear();
     document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();await settle();await settle();
     expect(document.querySelector(".release-view")).toBeNull();
-    expect(document.querySelector(".search-content")?.textContent).toContain("Previous search snapshot expired. Search again to reload it.");
+    expect(document.querySelector(".search-content")?.textContent).toContain("The earlier results are no longer kept. Search again.");
     const before=mocks.call.mock.calls.filter(([command])=>command==="search_source").length;
     await searchDiscovery("Fresh after expiry",["musicbrainz"]);
     expect(mocks.call.mock.calls.filter(([command])=>command==="search_source").length).toBeGreaterThan(before);

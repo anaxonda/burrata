@@ -1157,7 +1157,7 @@
             {#if canRetry}
               <button type="button" class="dropdown-option" onclick={() => void translateLoadedLyrics()}>Retry translation</button>
               {#if translationFallbackAvailable}
-                <button type="button" class="dropdown-option" title="Retry with the fallback service, which may cost money" onclick={() => void translateLoadedLyrics(true)}>Retry with fallback</button>
+                <button type="button" class="dropdown-option" title="Try the second service, which may cost money" onclick={() => void translateLoadedLyrics(true)}>Try second service</button>
               {/if}
             {/if}
             <button type="button" class="dropdown-option" onclick={async () => {try {await copyText(displayedLyricsText());saveMessage="Lyrics copied.";} catch {saveMessage="Could not copy lyrics to the clipboard.";}}}>Copy lyrics</button>

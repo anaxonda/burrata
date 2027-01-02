@@ -57,7 +57,7 @@
   {#if !ready}<p class="autotag-note">Some fingerprint tools need setup. See Advanced.</p>{/if}
 {/if}
 {#if part === "all" || part === "advanced"}
-  <SettingRow id="autotag-shazam-setting" label="Use Shazam as a fallback" hint="If text matching fails, sends an audio fingerprint to Shazam.">
+  <SettingRow id="autotag-shazam-setting" label="Also try Shazam" hint="If text matching fails, sends an audio fingerprint to Shazam.">
     <input type="checkbox" class="setting-switch" role="switch" checked={shazamFallback} disabled={!enabled || busy || (!onShazamChange && !onChanged)} onchange={(event) => updateFallback(event.currentTarget.checked)} />
   </SettingRow>
   <SettingRow label="AcoustID" hint={acoustIdConfigured ? "Connection configured" : acoustidBuiltinKeyAvailable ? "Built-in key available · Recognition off" : "Optional audio fingerprint lookup"} wrap={false}>

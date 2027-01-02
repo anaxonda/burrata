@@ -198,7 +198,7 @@
                   {#if song.position !== null || song.videoTitle}
                     <small>{[song.position === null ? null : `Playlist position ${song.position}`, song.videoTitle].filter(Boolean).join(" · ")}</small>
                   {/if}
-                  <small>{song.usable ? "Usable for fallback" : song.reason || "No usable match"}</small>
+                  <small>{song.usable ? "Can be used" : song.reason || "No usable match"}</small>
                 </div>
               </li>
             {/each}

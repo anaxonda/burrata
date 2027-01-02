@@ -637,7 +637,7 @@
     const current=()=>!navigationDestroyed&&epoch===navigationRestoreEpoch&&request===generation;
     try {
       const saved=providerNavigationSnapshots.get<SearchNavigationSnapshot>("search-panel",key,"search-routes");
-      if(!saved){navigationNotice="Previous search snapshot expired. Search again to reload it.";return;}
+      if(!saved){navigationNotice="The earlier results are no longer kept. Search again.";return;}
       const ids=[...new Set([...Object.keys(saved.rowsBySource),...Object.keys(saved.overflowRows),...Object.keys(saved.cursors)])];
       const scopes=await searchNavigationScopes(call,ids);
       if(!current())return;
@@ -672,7 +672,7 @@
       collapsedSources=invalid.size?{}:(saved.collapsedSources??{});
       selectedTrackRows=invalid.size?[]:saved.selectedTrackRows;searchSelectionMode=!invalid.size&&saved.searchSelectionMode;
       collectionProgress=invalid.size?"":saved.collectionProgress;navigationAccountScopes=scopes;
-      navigationNotice=saved.needsRefetch?"Previous search rows were evicted from memory. Search again to reload them.":invalid.size?"Some search results were cleared because their account changed. Search again to reload them.":saved.chapterMetadataEvicted?"Some cached chapter details were dropped to bound memory. Expand chapters to inspect them again.":saved.navigationNotice;
+      navigationNotice=saved.needsRefetch?"Previous search rows were evicted from memory. Search again to reload them.":invalid.size?"Some search results were cleared because their account changed. Search again to reload them.":saved.chapterMetadataEvicted?"Some chapter lists were closed to save memory. Open them to see them again.":saved.navigationNotice;
       if(invalid.size){
         const cleared={...searchNavigationSnapshot(),scroll:saved.scroll,needsRefetch:saved.needsRefetch};
         const rows=retainedSearchNavigationRows(cleared);
@@ -1162,8 +1162,8 @@
           consumedPageCursors[sourceId] = consumed;
           if (page.nextCursor && consumed.has(page.nextCursor)) {
             page = { ...page, nextCursor: null, complete: false,
-              progress: "Pagination stopped; loaded results kept.",
-              warnings: [...(page.warnings ?? []), "The source repeated a page cursor. Loaded results are incomplete; start a new search to retry."] };
+              progress: "Stopped loading more; the results so far are kept.",
+              warnings: [...(page.warnings ?? []), "The source sent the same results again, so the list is incomplete. Search again to retry."] };
           }
         }
         // Rows kept by "See all" stay, unless a date filter now decides what the source returns.

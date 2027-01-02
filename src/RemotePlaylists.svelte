@@ -271,10 +271,10 @@
         || !Array.isArray(page.warnings) || typeof page.complete !== "boolean"
         || (page.complete === false && !page.nextCursor)) throw new Error("The channel returned an invalid upload page.");
       if (page.tracks.some(track => !channelTrackIdentity(track, page.channelId)))
-        throw new Error("The channel returned an upload without exact YouTube source identity.");
+        throw new Error("The channel sent a video that could not be identified.");
       const nextCursor = page.nextCursor || null;
       if (nextCursor && (nextCursor === requestedCursor || channelSeenCursors.has(nextCursor)))
-        throw new Error("Stopped loading because the channel repeated a page cursor. Loaded videos remain available.");
+        throw new Error("Stopped loading because the channel sent the same videos again. Loaded videos remain.");
       const nextTracks = reset ? page.tracks : [...channelTracks, ...page.tracks.filter(track => !channelTracks.some(previous => previous.id === track.id))];
       channelTracks = nextTracks;
       channelPage = { ...page, tracks: nextTracks };
@@ -458,7 +458,7 @@
     const deadline = { at: started + SELECT_ALL_BUDGET_MS, onExpire: () => { if (isCurrent()) { timedOut = true; providerReads.cancelAll(); } } };
     try {
       while (next && !selectAllCanceled && items.length < MAX_PROFILE_ROWS && Date.now() - started < SELECT_ALL_BUDGET_MS) {
-        if (seenCursors.has(next)) { error = "The provider repeated a page cursor; stopped to avoid loading the same playlists forever."; break; }
+        if (seenCursors.has(next)) { error = "Stopped loading because the same playlists came again."; break; }
         seenCursors.add(next);
         const result = await fetchBrowsePageBeforeDeadline(next, descriptor, deadline);
         if (!result) break;

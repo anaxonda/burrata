@@ -289,7 +289,7 @@ import { playingSourceNote } from "./lib/playing-source";
     if (loudnessStatus.status === "unavailable") return loudnessStatus.reason || "No trusted loudness measurement is available.";
     const source = loudnessMeasurementSourceLabel(loudnessStatus.measurementSource);
     const gain = Number.isFinite(loudnessStatus.appliedGainDb) ? `${loudnessStatus.appliedGainDb > 0 ? "+" : ""}${loudnessStatus.appliedGainDb.toFixed(1)} dB` : "0.0 dB";
-    return `${loudnessStatus.status === "album_fallback_track" ? "Track fallback" : "Applied"} · ${gain} · ${source}${loudnessStatus.reason ? ` · ${loudnessStatus.reason}` : ""}`;
+    return `${loudnessStatus.status === "album_fallback_track" ? "Track level used" : "Applied"} · ${gain} · ${source}${loudnessStatus.reason ? ` · ${loudnessStatus.reason}` : ""}`;
   }
 
   function analysisStatusText(): string {
@@ -701,14 +701,14 @@ import { playingSourceNote } from "./lib/playing-source";
       {#if plays !== null}<div><dt>Source plays</dt><dd>{formatCount(plays)}</dd></div>{/if}
       <!-- A song known only by name has no catalog to name as its origin. -->
       {#if catalogProvider && catalogProvider !== "catalog" && catalogProvider !== "radio_song"}
-        <div><dt>Metadata source</dt><dd>
+        <div><dt>Details from</dt><dd>
           {#if metadataPage}
             <a href={metadataPage.url} target="_blank" rel="noopener noreferrer" onclick={event => void openSource(event, metadataPage!.url, true)}>{providerLabel(catalogProvider)} ↗︎</a>
           {:else}{providerLabel(catalogProvider)}{/if}
         </dd></div>
       {/if}
       {#if sourcePage}<div class:radio-source={radioLinks.isRadio}><dt>Source</dt><dd><a href={sourcePage.url} target="_blank" rel="noopener noreferrer" onclick={event => void openSource(event, sourcePage!.url)}>{radioLinks.isRadio ? `${displayedStationName} ↗︎` : `Open ${sourcePage.label} ↗︎`}</a>{#if (radioLinks.isRadio || !candidate?.url && ["youtube","soundcloud","bandcamp"].includes(track.provider)) && copyableSourceUrl(sourcePage.url)}<button type="button" class="copy-source icon-button" aria-label={radioLinks.isRadio ? "Copy station page link" : "Copy audio source link"} title={radioLinks.isRadio ? "Copy station page link" : "Copy audio source link"} onclick={() => void copyAudioSource(copyableSourceUrl(sourcePage!.url))}><MenuIcon name="copy" /></button>{/if}</dd></div>{/if}
-      {#if candidate?.provider}<div><dt>Audio provider</dt><dd>{providerLabel(candidate.provider)}</dd></div>{/if}
+      {#if candidate?.provider}<div><dt>Audio from</dt><dd>{providerLabel(candidate.provider)}</dd></div>{/if}
       {#if albumSource}<div class="album-match"><dt>Audio source</dt><dd title={albumSourceText(albumSource)}>{#if albumSource.kind === "playlist" && onOpenPlaylistOrigin && albumSourceTarget}<button type="button" class="playlist-membership-link" onclick={() => onOpenPlaylistOrigin(albumSourceTarget)}>{albumSourceText(albumSource)}</button>{:else if candidate?.url}<a class="playlist-membership-link" href={candidate.url} target="_blank" rel="noopener noreferrer" onclick={event => void openSource(event, candidate!.url!)}>{albumSourceText(albumSource)} ↗︎</a>{:else}{albumSourceText(albumSource)}{/if}</dd></div>
       {:else if candidate?.title}<div><dt>Audio source</dt><dd title={candidate.title}>{#if candidate.url && /^https:\/\//i.test(candidate.url)}<a class="playlist-membership-link" href={candidate.url} target="_blank" rel="noopener noreferrer" onclick={event => void openSource(event, candidate!.url!)}>{candidate.title} ↗︎</a>{:else}{candidate.title}{/if}{#if copyableSourceUrl(candidate.url)}<button type="button" class="copy-source icon-button" aria-label="Copy audio source link" title="Copy audio source link" onclick={() => void copyAudioSource(copyableSourceUrl(candidate!.url))}><MenuIcon name="copy" /></button>{/if}</dd></div>{/if}
       {#if unverifiedBy}<div class="album-match"><dt>Match</dt><dd data-testid="match-note">Matched by {unverifiedBy}, not verified{#if onRejectMatch && !aiDownload} <button type="button" class="playlist-membership-link" data-testid="reject-match" disabled={refusingSource} title={albumSource ? "Look for another source and never use this one for this album again" : "Look for another source and never use this upload for this song again"} onclick={() => void refuseSource()}>Not the right song</button>{/if}</dd></div>{/if}

@@ -750,7 +750,7 @@
         ? albumArtistTrack ? () => onArtist(albumArtistTrack) : undefined
         : onOpenAlbumArtist ? () => void openAlbumArtist(album, () => resolveAlbumTracks()) : undefined}
       albumTracks={tracks} actionTrackCount={album.trackCount} resolveAlbumTracks={resolveAlbumTracks} analysisIdentity={`${album.id}:${album.trackCount}:${album.totalTracks ?? 'unknown'}:${scopeRevision}`}
-      ownsScroll={false} loading={loading} visibleTrackCount={total} loadingMessage="Loading saved tracks…" emptyMessage={albumFilterActive ? "No saved tracks match this filter. Album actions still use the full saved scope." : "No saved tracks in this album yet."}
+      ownsScroll={false} loading={loading} visibleTrackCount={total} loadingMessage="Loading saved tracks…" emptyMessage={albumFilterActive ? "No saved tracks match this filter. Album actions still include all saved songs." : "No saved tracks in this album yet."}
       playAlbumLabel={fullySaved || completeServerView ? '▶︎ Play album' : '▶︎ Play saved tracks'} queueAlbumLabel={fullySaved || completeServerView ? '＋ Queue album' : '＋ Queue saved tracks'} downloadAlbumLabel={fullySaved || completeServerView ? 'Download album' : 'Download saved tracks'}
       onPlayAlbum={(items, resource) => onPlay(items[0]!, items, 0, resource)} onQueueAlbum={(items, resource) => onQueue(items, 'append', resource)}
       onDownloadAlbum={webDevice.canDownloadAlbum ? onDownloadAlbum : undefined} onSearchAlbumYouTube={onSearchAlbumYouTube ? () => onSearchAlbumYouTube?.(album) : undefined} onSearchAlbumSoulseek={() => onSearchAlbumSoulseek?.(album)} soulseekSearchAvailable={soulseekSearchAvailable}

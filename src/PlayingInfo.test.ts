@@ -89,7 +89,7 @@ describe("PlayingInfo metadata source", () => {
   });
   const summaries = (target: HTMLElement) => Array.from(target.querySelectorAll("summary"), node => node.textContent);
   const metadataRow = (target: HTMLElement) => Array.from(target.querySelectorAll("dl > div"))
-    .find(row => row.querySelector("dt")?.textContent === "Metadata source")!.querySelector("dd")!;
+    .find(row => row.querySelector("dt")?.textContent === "Details from")!.querySelector("dd")!;
 
   it("opens the original listing from the docked panel and omits the two expandable sections", async () => {
     const audioUrl = "https://www.youtube.com/watch?v=AbCdEf123_-";
@@ -226,8 +226,8 @@ describe("PlayingInfo compact metadata", () => {
       candidate: { id: "yt-one", provider: "youtube", title: "Selected upload", url: "https://youtube.com/watch?v=one", formats: [], reasons: [] },
     }); await settle();
     const details = target.querySelector("dl")?.textContent;
-    expect(details).toContain("Metadata sourceMusicBrainz");
-    expect(details).toContain("Audio providerYouTube");
+    expect(details).toContain("Details fromMusicBrainz");
+    expect(details).toContain("Audio fromYouTube");
     const audioSource = target.querySelector('dl a[href="https://youtube.com/watch?v=one"]') as HTMLAnchorElement;
     expect(audioSource?.textContent).toContain("Selected upload");
     expect(target.querySelectorAll("dl a")).toHaveLength(1);
@@ -241,7 +241,7 @@ describe("PlayingInfo compact metadata", () => {
 
   it("does not invent provenance for a generic catalog entry", async () => {
     const target = render({ ...radioTrack, provider: "catalog", provenance: {} }); await settle();
-    expect(target.querySelector("dl")?.textContent).not.toContain("Metadata source");
+    expect(target.querySelector("dl")?.textContent).not.toContain("Details from");
     expect(target.querySelector("dl")?.textContent).not.toContain("Catalogcatalog");
   });
 

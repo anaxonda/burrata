@@ -125,7 +125,7 @@
         <div><h2 id="library-cleanup-title">Review unsorted library entries</h2><p>These entries may include old search results. The label does not establish that an item is unwanted.</p></div>
         <button type="button" aria-label="Close cleanup review" onclick={onClose}>Close</button>
       </header>
-      <p class="cleanup-scope">Review exact entries before removing their library membership. Source cache, downloaded files, favorites, playlists, and assets are kept.</p>
+      <p class="cleanup-scope">Check the entries before removing them from your library. Downloaded files, Liked Songs and playlists are kept.</p>
       {#if resultMessage}<p class="cleanup-result" role="status">{resultMessage}</p>{/if}
       {#if error}<p class="cleanup-error" role="alert">{error}</p>{/if}
       {#if busy}<p role="status">Loading review page…</p>
@@ -152,7 +152,7 @@
         {#if confirmOpen}
           <section class="cleanup-confirm" aria-label="Confirm selected removals">
             <h3>Remove {selectedEntries.length} selected entr{selectedEntries.length === 1 ? "y" : "ies"} from the library?</h3>
-            <p>This removes library membership only. Cache entries and audio files will remain.</p>
+            <p>This only removes them from your library. Saved data and audio files stay.</p>
             <ul>{#each selectedEntries as entry (entry.id)}<li>{entry.artist} — {entry.title}</li>{/each}</ul>
             <button type="button" disabled={applying} onclick={() => (confirmOpen = false)}>Cancel</button>
             <button type="button" class="remove-confirm danger" disabled={applying} onclick={() => void confirmRemoval()}>{applying ? "Removing…" : "Remove selected from library"}</button>

@@ -84,7 +84,7 @@ describe("PlayingTrackDetections", () => {
   });
 
   it("keeps the opt-in control aligned and disables it when no supported source is available", async () => {
-    const target=render({disabledReason:"Track detection needs a prepared audio source with a stable identity."});
+    const target=render({disabledReason:"Finding songs needs this track’s audio to be ready."});
     await tick();
     const row=target.querySelector(".detection-control-row")!;
     expect(row.querySelector("label")?.textContent).toContain("Detect tracks");
@@ -114,7 +114,7 @@ describe("PlayingTrackDetections", () => {
   });
 
   it("anchors help copy to the full control row so it stays within a narrow info panel", async () => {
-    const target=render({disabledReason:"Track detection needs a prepared audio source with a stable identity."});
+    const target=render({disabledReason:"Finding songs needs this track’s audio to be ready."});
     await tick();
     const row=target.querySelector<HTMLElement>(".detection-control-row")!;
     const helpButton=target.querySelector<HTMLButtonElement>('[aria-label="About track detection"]')!;
@@ -136,7 +136,7 @@ describe("PlayingTrackDetections", () => {
     expect(target.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(false);
     destroy?.();destroy=undefined;
     document.body.innerHTML="";
-    const unsupported=render({disabledReason:"Track detection needs a prepared audio source with a stable identity."});
+    const unsupported=render({disabledReason:"Finding songs needs this track’s audio to be ready."});
     await tick();
     expect(unsupported.querySelector<HTMLInputElement>('input[type="checkbox"]')?.disabled).toBe(true);
     expect(unsupported.textContent).toContain("stable identity");

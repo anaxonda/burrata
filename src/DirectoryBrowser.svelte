@@ -108,7 +108,7 @@
     let trackIndex = 0;
     return displayedFiles.map(file => file.track
       ? { kind: "track" as const, key: occurrenceKey(file), trackIndex: trackIndex++ }
-      : { kind: "status" as const, key: occurrenceKey(file), title: file.name, detail: "Metadata unavailable · Scan this folder to index" });
+      : { kind: "status" as const, key: occurrenceKey(file), title: file.name, detail: "Metadata unavailable · Scan this folder to read them" });
   });
 
   function directoryFileDetail(track: Track, index: number) {

@@ -2196,7 +2196,7 @@ import { compareTrackText } from "./lib/track-sort";
       const result = await profileRead;
       if (generation !== requestGeneration || !readableGuestProvider(artist.artist.provider)) return;
       if (guestCatalogProviders && artistCatalogKey(result.artist.artist) !== artistCatalogKey(artist.artist)) {
-        throw new Error("Artist profile did not match the requested catalog identity.");
+        throw new Error("The page found was for a different artist.");
       }
       selectedArtist = result.artist;
       publishArtistProfile(result, generation);

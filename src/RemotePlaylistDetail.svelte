@@ -149,7 +149,7 @@
     if (page?.complete !== true && page?.total != null && page.total > 0) {
       return `Couldn't load this playlist's tracks. The provider reported ${page.total} ${page.total === 1 ? "track" : "tracks"}, but returned none.`;
     }
-    if (page?.complete === false) return "The playlist snapshot is incomplete; no tracks have loaded yet.";
+    if (page?.complete === false) return "This playlist is incomplete; no songs have loaded yet.";
     if (page?.complete === true) return "The provider marked this playlist complete but returned no tracks.";
     return page ? "The provider returned no tracks and did not say why." : "";
   });
@@ -256,7 +256,7 @@
       if (!reset && nextCursor && seenCursors.has(nextCursor)) {
         cursor = null;
         page = { ...page!, complete: false };
-        error = "Stopped loading because the provider repeated a page cursor. The tracks loaded so far are shown; the playlist may be incomplete.";
+        error = "Stopped loading because the same songs came again. The playlist may be incomplete.";
       } else cursor = nextCursor;
     } catch (failure) {
       if (!destroyed && requestGeneration === browseGeneration && requestedKey === snapshotKey() && (restoreToken === undefined || restoreToken === restoreGeneration)) {
