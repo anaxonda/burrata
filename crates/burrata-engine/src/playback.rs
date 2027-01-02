@@ -1455,6 +1455,18 @@ fn apply_device_lost(state: &mut State, generation: u64, position: f64, reason: 
     true
 }
 
+/// A stream that fails while its pause is still fading is not opened again,
+/// which would sound at full volume: the song pauses where it was.
+fn pause_instead_of_retry(state: &mut State) -> bool {
+    if state.fading.take() != Some(state.generation) {
+        return false;
+    }
+    state.status = "paused".into();
+    state.message = "Paused".into();
+    state.revision += 1;
+    true
+}
+
 #[derive(Clone)]
 struct NativeDecoderDiagnosticContext {
     resolution_id: String,
@@ -8366,6 +8378,12 @@ impl PlaybackService {
                 || s.cancel.as_ref().is_some_and(|cancel| *cancel.borrow())
                 || !claim_recovery_failure_generation(&mut s, g)
             {
+                return;
+            }
+            if pause_instead_of_retry(&mut s) {
+                self.cancel_locked(&mut s);
+                drop(s);
+                self.publish();
                 return;
             }
             // Resolution exhausts its own attempts. A decoder transport failure
@@ -16619,6 +16637,22 @@ mod tests {
         assert_eq!(state.pause_after_entry_id.as_ref(), Some(&owner.entry));
         state.fading = Some(40);
         assert!(take_pause_successor(&mut state).is_none());
+    }
+
+    #[test]
+    fn a_stream_that_fails_during_a_fade_pauses_instead_of_retrying() {
+        let (mut state, _, _) = preparation_fixture();
+        state.position = 17.;
+        assert!(!pause_instead_of_retry(&mut state));
+        assert_eq!(state.status, "playing");
+        // A fade left over from an earlier song holds nothing back.
+        state.fading = Some(40);
+        assert!(!pause_instead_of_retry(&mut state));
+        state.fading = Some(41);
+        assert!(pause_instead_of_retry(&mut state));
+        assert_eq!(state.status, "paused");
+        assert_eq!(state.position, 17.);
+        assert!(state.fading.is_none());
     }
 
     #[test]
