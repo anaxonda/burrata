@@ -2765,7 +2765,7 @@ impl AutomationService {
             }
             // Party mode (item 73c): state lives in the embedded server.
             n if burrata_daemon::party::TOOLS.contains(&n) => {
-                crate::network_share::party_tool(n, a).await?
+                crate::network_share::tool(n, a).await?
             }
             _ => {
                 return Err(ToolError {

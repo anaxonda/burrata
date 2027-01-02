@@ -564,7 +564,7 @@ These stay for guests and paired devices and must never apply to the window: all
 | `remote_audio_control` | UI ONLY |  |  |  | Remote mode plays in this process: the window must keep a native player (built only in remote mode) or hand it to the daemon. Decision needed. | T/remote_mode.rs:719 |
 | `remote_proxy_base` | UI ONLY |  |  |  | Client of ANOTHER server; stays in the window as today. | T/remote_mode.rs:688 |
 | `get_network_share` | SAME | same name |  |  |  | T/network_share.rs:804 |
-| `set_network_share` | ADAPTED | same name |  |  | Daemon answers only when its runtime share switch is on (D/lib.rs:1028-1045); the player must set it. | T/network_share.rs:816 |
+| `set_network_share` | ADAPTED | same name |  |  | A player behind a window runs the app's own sharing (D/app_share.rs): same saved file, same answers, party included. It is the only listener on the network; the window has none. | T/network_share.rs:816 |
 | `create_share_invite` | SAME | same name |  |  |  | T/network_share.rs:829 |
 | `party_start` | ADAPTED | same name |  |  | Same party tools; app wraps them in {arguments} (src/lib/party.ts:193). | T/network_share.rs:842 |
 | `party_end` | ADAPTED | same name |  |  | Same party tools; app wraps them in {arguments} (src/lib/party.ts:193). | T/network_share.rs:853 |
@@ -584,7 +584,7 @@ These stay for guests and paired devices and must never apply to the window: all
 | `automation_search_controls_complete` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). | T/lib.rs:4461 |
 | `automation_player_panel_complete` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). | T/lib.rs:4403 |
 | `automation_ui_navigation_complete` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). | T/lib.rs:4415 |
-| `closed_window_report` | UI ONLY |  |  |  | What the closed window's page says (playing, busy), for the window's close handling. It must keep working when the player is a separate process. | T/background_window.rs:222 |
+| `closed_window_report` | UI ONLY |  |  |  | What the closed window's page says (playing, busy), for the window's close handling. It must keep working when the player is a separate process. In the split window it hides, and ends alone when the page may go (player_window/lifecycle.rs); the player stops the sound of a window that vanished with the setting off (D/window_life.rs). | T/background_window.rs:222 |
 | `set_now_playing_fullscreen` | UI ONLY |  |  |  | The window itself / its artwork cache. | T/lib.rs:3046 |
 | `open_external_url` | UI ONLY |  |  | LWM | xdg-open / open / rundll32. | T/lib.rs:10018 |
 
@@ -672,7 +672,7 @@ one small trait with the in-process implementation.
 | Playback caches invalidated on account change (acquisition, previews, native sources) | lib.rs:4518-4537, 4569-4589; managed_provider_session.rs:3229 | Inside the player after import/stop; window does nothing |
 | Confirm account, restore remote playlist connection | lib.rs:4657-4684 | `confirm_managed_provider_account` (existing, player) after the import |
 | YouTube handoff code and session from the extension | managed_provider_session.rs:541, 687; browser_bridge.rs:950-987 | Window keeps code and check; the accepted session goes to `import_provider_session` |
-| Monochrome check: proof and session held in memory, events | monochrome_check.rs:103-175; lib.rs:10450-10465 | Window only. The player has no Monochrome playback: silently the next source |
+| Monochrome check: proof and session held in memory, events | monochrome_check.rs:103-175; lib.rs:10450-10465 | The player plays Monochrome and asks the open window for the proof or session each time (D/window_monochrome.rs, player_window/monochrome.rs); with no window, silently the next source |
 | Companion: import preview and apply | browser_bridge.rs:654, 717 | Player commands (window tools over collection_imports) |
 | Companion: chart import | browser_bridge.rs:726 | Player command |
 | Companion: list target playlists | browser_bridge.rs:753 | `list_collections` |

@@ -336,6 +336,15 @@ impl Player {
         }
     }
 
+    /// Whether the player plays on without this window. One that is not there is not started.
+    pub(super) async fn plays_on(&self) -> bool {
+        let Some(link) = self.link.lock().await.clone() else {
+            return false;
+        };
+        let reply = self.post(&link, "window_closing", json!({})).await;
+        reply.is_ok_and(|reply| reply["keepPlaying"] == true)
+    }
+
     /// Ask the player to end; it was started so that its owner may.
     pub(super) async fn quit(&self) {
         let link = self.link.lock().await.clone();

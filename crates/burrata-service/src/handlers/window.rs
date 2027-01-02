@@ -28,6 +28,8 @@ pub trait WindowBridgeHost: Send + Sync {
     fn app_replied(&self, request_id: &str, answer: Result<Value, String>);
     /// Whether a browser extension is connected to the window. Gone with the window.
     fn companion_connected(&self, connected: bool);
+    /// "Keep playing when the window is closed" is on and somebody hears something.
+    fn plays_on(&self) -> bool;
 }
 
 /// The tools that work by asking the page. A daemon with a window offers these, and no other
@@ -60,6 +62,7 @@ pub(super) const NAMES: &[&str] = &[
     "automation_ui_navigation_complete",
     "window_reply",
     "window_companion",
+    "window_closing",
 ];
 
 fn switch(a: &Value, key: &str) -> Result<bool, CommandError> {
@@ -124,6 +127,9 @@ pub(super) fn call<'a>(
         if name == "window_companion" {
             host.companion_connected(a["connected"] == true);
             return Ok(Value::Null);
+        }
+        if name == "window_closing" {
+            return Ok(json!({"keepPlaying": host.plays_on()}));
         }
         let page = host.page();
         if name == "set_automation_frontend_ready" {

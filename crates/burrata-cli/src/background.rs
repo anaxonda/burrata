@@ -115,8 +115,15 @@ pub(super) fn start(options: &Start, g: &Globals) -> Result<(), CliError> {
     let log_path = log_path(&dir);
     let log = safe_file::open_log(&log_path)
         .map_err(|error| failed("open the background player's log", error))?;
+    // The player would write into the other file too.
+    if !safe_file::sole_name(&log) {
+        return Err(CliError::Unreachable(format!(
+            "{} has a second name; remove it and try again",
+            log_path.display()
+        )));
+    }
     let mut from = log.metadata().map_or(0, |data| data.len());
-    if from > LOG_LIMIT && !held(&dir) && safe_file::sole_name(&log) && log.set_len(0).is_ok() {
+    if from > LOG_LIMIT && !held(&dir) && log.set_len(0).is_ok() {
         from = 0;
     }
     let mut args: Vec<&OsStr> = vec!["--data-dir".as_ref(), dir.as_os_str()];

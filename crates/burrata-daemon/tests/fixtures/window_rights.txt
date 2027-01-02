@@ -584,6 +584,7 @@ x.....xxxxx.. update_track_bookmark
 x.....xxxxx.. update_youtube_support
 xxxxxxxxxxx.. verify_spotify_album_membership
 xxxxxxxxxxxx. wait_for
+............. window_closing
 ............. window_companion
 ............. window_reply
 x...xxxxxxx.. write_analysis_cache_record

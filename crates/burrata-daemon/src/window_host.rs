@@ -18,7 +18,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, OnceLock,
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -36,6 +36,8 @@ pub struct DaemonWindow {
     asked: Mutex<HashMap<String, oneshot::Sender<Answer>>>,
     /// The window has a browser extension connected to it.
     companion: AtomicBool,
+    /// When the last window's stream ended.
+    left: Mutex<Option<Instant>>,
     timings: Mutex<Option<Value>>,
     created_epoch_ms: f64,
     store: Arc<Store>,
@@ -59,6 +61,9 @@ impl Drop for Attached {
         };
         windows.retain(|(id, _)| *id != self.id);
         if windows.is_empty() {
+            if let Ok(mut left) = self.window.left.lock() {
+                *left = Some(Instant::now());
+            }
             self.window.page.abandon();
             self.window.companion.store(false, Ordering::Release);
             if let Ok(mut asked) = self.window.asked.lock() {
@@ -80,6 +85,7 @@ impl DaemonWindow {
             page: PageBridge::default(),
             asked: Mutex::new(HashMap::new()),
             companion: AtomicBool::new(false),
+            left: Mutex::new(None),
             timings: Mutex::new(None),
             created_epoch_ms: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -97,6 +103,31 @@ impl DaemonWindow {
         self.companion.load(Ordering::Acquire)
     }
 
+    pub fn has_window(&self) -> bool {
+        self.windows.lock().is_ok_and(|windows| !windows.is_empty())
+    }
+
+    /// How long the last window has been gone; `None` while one is there and before the first.
+    pub fn gone_for(&self) -> Option<Duration> {
+        self.left.lock().ok()?.map(|left| left.elapsed())
+    }
+
+    /// The setting "Keep playing when the window is closed".
+    pub fn keeps_playing(&self) -> bool {
+        self.store
+            .settings()
+            .is_ok_and(|settings| settings.keep_playing_when_closed)
+    }
+
+    fn sounding(&self) -> bool {
+        self.playback.as_ref().is_some_and(|playback| {
+            matches!(
+                playback.snapshot()["status"].as_str(),
+                Some("playing" | "buffering" | "resolving")
+            )
+        })
+    }
+
     pub fn link_servers(&self, secrets: Arc<dyn CredentialStore>) {
         let _ = self.links.set(secrets);
     }
@@ -106,6 +137,9 @@ impl DaemonWindow {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut windows) = self.windows.lock() {
             windows.push((id, sender));
+        }
+        if let Ok(mut left) = self.left.lock() {
+            *left = None;
         }
         Attached {
             window: self.clone(),
@@ -237,6 +271,13 @@ impl WindowBridgeHost for DaemonWindow {
                 )),
             }
         })
+    }
+
+    fn plays_on(&self) -> bool {
+        self.keeps_playing()
+            && (self.sounding()
+                || crate::guest_activity::listening()
+                || crate::guest_activity::open_streams() > 0)
     }
 
     fn companion_connected(&self, connected: bool) {

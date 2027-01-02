@@ -322,12 +322,18 @@ async fn no_longer_wanted(daemon: &crate::RunningDaemon, quiet: Option<Duration>
     };
     // One time of last activity: the quiet period runs from it, once.
     crate::quit::note_activity();
-    let every = (quiet / 4).min(Duration::from_secs(60));
+    let every = (quiet / 4).min(crate::window_life::CHECK);
     let mut check = tokio::time::interval(every);
+    let mut departure = Default::default();
     loop {
         tokio::select! {
             _ = daemon.quit.notified() => return,
             _ = check.tick() => {
+                match daemon.window_ends_it(&mut departure).await {
+                    Some(true) => return,
+                    Some(false) => continue,
+                    None => {}
+                }
                 if daemon.busy() {
                     crate::quit::note_activity();
                 } else if !crate::quit::active_within(quiet) {
@@ -362,11 +368,24 @@ pub type Attach = fn(&crate::RunningDaemon) -> Box<dyn std::any::Any>;
 
 /// Run with the arguments after the program's name, until asked to stop.
 pub fn run(args: Vec<String>) -> ExitCode {
-    run_with(args, |_| Box::new(()))
+    run_in_program(args, Program::default())
 }
 
-/// [`run`], with the host's own additions such as the system's media controls.
-pub fn run_with(args: Vec<String>, attach: Attach) -> ExitCode {
+/// What the desktop program has and the plain server program does not.
+#[derive(Default)]
+pub struct Program {
+    /// The web interface built into it.
+    pub web_assets: Option<std::sync::Arc<dyn crate::web::UiAssets>>,
+    /// See [`crate::DaemonConfig::monochrome_relay`].
+    pub monochrome_relay: Option<
+        std::sync::Arc<dyn burrata_providers::monochrome_playback::MonochromeResourceRegistrar>,
+    >,
+    /// What it adds to a running player.
+    pub attach: Option<Attach>,
+}
+
+/// [`run`] inside such a program.
+pub fn run_in_program(args: Vec<String>, program: Program) -> ExitCode {
     // glibc keeps one malloc arena (64-128 MB resident each) per busy thread; with dozens of
     // tokio, blocking and decoder threads that fragments into 1-2 GB of resident-but-free memory.
     // Capping the arenas keeps the heap compact.
@@ -374,11 +393,11 @@ pub fn run_with(args: Vec<String>, attach: Attach) -> ExitCode {
     unsafe {
         libc::mallopt(libc::M_ARENA_MAX, 2);
     }
-    run_with_runtime(args, attach)
+    run_with_runtime(args, program)
 }
 
 #[tokio::main]
-async fn run_with_runtime(args: Vec<String>, attach: Attach) -> ExitCode {
+async fn run_with_runtime(args: Vec<String>, program: Program) -> ExitCode {
     let (config, shutdown_on_stdin_eof, quit_when_idle) = match parse(args.into_iter()) {
         Ok(Parsed::Run {
             config,
@@ -451,6 +470,9 @@ async fn run_with_runtime(args: Vec<String>, attach: Attach) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let mut config = config;
+    config.web_assets = program.web_assets;
+    config.monochrome_relay = program.monochrome_relay;
     burrata_providers::tools::bind_tools_to_daemon();
     burrata_core::rt::set_handle(tokio::runtime::Handle::current());
     let daemon = match start(config).await {
@@ -493,7 +515,7 @@ async fn run_with_runtime(args: Vec<String>, attach: Attach) -> ExitCode {
             ttl.as_secs() / 60
         );
     }
-    let attached = attach(&daemon);
+    let attached = program.attach.map(|attach| attach(&daemon));
     let restart = daemon.restart.clone();
     let restarting = tokio::select! {
         _ = termination() => false,

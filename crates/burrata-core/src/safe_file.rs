@@ -101,9 +101,21 @@ pub fn read_own(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
         Err(error) => return Err(error),
         Ok(_) => {}
     }
-    let file = open_read(path)?;
+    // Never the advice to remove it: without it a half moved library looks like any other.
+    let keep = |why: &str| {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "Burrata opens nothing while {} {why}. It says how to finish a restore or \
+                 reset, so do not delete it: make it a plain file of your user, with no \
+                 second name, that only you can change, then start Burrata again.",
+                path.display()
+            ),
+        )
+    };
+    let file = open_read(path).map_err(|_| keep("cannot be opened as a plain file"))?;
     if !sole_name(&file) {
-        return Err(refused(path, "has a second name"));
+        return Err(keep("has a second name"));
     }
     #[cfg(unix)]
     {
@@ -111,15 +123,15 @@ pub fn read_own(path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
         let data = file.metadata()?;
         // SAFETY: geteuid takes nothing and cannot fail.
         if data.uid() != unsafe { libc::geteuid() } {
-            return Err(refused(path, "belongs to another user"));
+            return Err(keep("belongs to another user"));
         }
         if data.mode() & 0o022 != 0 {
-            return Err(refused(path, "can be changed by other users"));
+            return Err(keep("can be changed by other users"));
         }
     }
     #[cfg(windows)]
     if !windows::owned(&file)? {
-        return Err(refused(path, "belongs to another user"));
+        return Err(keep("belongs to another user"));
     }
     read_from(&file, limit).map(Some)
 }
@@ -375,7 +387,11 @@ mod tests {
         assert!(read_own(&dir.path().join("none"), 64).unwrap().is_none());
         let path = record(dir.path(), "{}", 0o644);
         assert_eq!(read_own(&path, 64).unwrap().unwrap(), b"{}");
-        assert!(read_own(&record(dir.path(), "{}", 0o660), 64).is_err());
+        let refused = read_own(&record(dir.path(), "{}", 0o660), 64).unwrap_err();
+        assert!(
+            refused.to_string().contains("do not delete it"),
+            "{refused}"
+        );
         let path = record(dir.path(), "{}", 0o600);
         symlink(&path, dir.path().join("link")).unwrap();
         assert!(read_own(&dir.path().join("link"), 64).is_err());

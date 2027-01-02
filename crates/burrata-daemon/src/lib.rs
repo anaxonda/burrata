@@ -12,6 +12,7 @@ mod test_script;
 
 pub mod acme;
 pub mod admin;
+pub mod app_share;
 pub mod artwork;
 pub mod backups;
 pub mod ca;
@@ -53,6 +54,8 @@ pub mod visibility;
 pub mod web;
 pub mod window_access;
 mod window_host;
+mod window_life;
+mod window_monochrome;
 
 use burrata_core::event_sink::EventSink;
 use burrata_engine::profile_lock::{self, ProfileLock};
@@ -139,6 +142,11 @@ pub struct DaemonConfig {
     /// Mount the owner window's routes (`window_access`). Off unless a window will use
     /// this player: a headless server has none.
     pub window_access: bool,
+    /// The web interface built into the program, for a player's "Share on network".
+    pub web_assets: Option<Arc<dyn web::UiAssets>>,
+    /// Serves Monochrome's encrypted audio to the decoder, for a player behind a window.
+    pub monochrome_relay:
+        Option<Arc<dyn burrata_providers::monochrome_playback::MonochromeResourceRegistrar>>,
     /// `--server-library`: take a database that cannot tell whose it is as this server's.
     pub server_library_claimed: bool,
     /// Connected Subsonic/Jellyfin sessions, when the host owns them (the desktop app does).
@@ -219,6 +227,8 @@ impl DaemonConfig {
             storage_exporter: None,
             share_toggle: false,
             window_access: false,
+            web_assets: None,
+            monochrome_relay: None,
             server_library_claimed: false,
             server_library: None,
             speakers: true,
@@ -382,6 +392,22 @@ async fn within<T>(
     done.ok()
 }
 
+struct PlayerLender {
+    ctx: ServiceCtx,
+    bus: Arc<EventBus>,
+    web_ui: Option<Arc<dyn web::UiAssets>>,
+}
+
+impl app_share::ShareHost for PlayerLender {
+    fn services(&self) -> Result<(ServiceCtx, Arc<EventBus>), String> {
+        Ok((self.ctx.clone(), self.bus.clone()))
+    }
+
+    fn web_ui(&self) -> Option<Arc<dyn web::UiAssets>> {
+        self.web_ui.clone()
+    }
+}
+
 pub struct RunningDaemon {
     youtube_support: burrata_providers::youtube_support::YouTubeSupportManager,
     /// The loopback HTTP listener (discovery files, the local CLI).
@@ -415,6 +441,10 @@ pub struct RunningDaemon {
     /// Takes up interrupted Soulseek downloads after the start.
     resume_task: JoinHandle<()>,
     share_manager: Option<Arc<embedded::ShareManager>>,
+    app_share: Option<Arc<app_share::AppShare>>,
+    app_share_task: Option<JoinHandle<()>>,
+    /// The window's side, on a player a window can use.
+    window: Option<Arc<window_host::DaemonWindow>>,
     /// Answers devices on the network that search for a typed owner code.
     _announce: Option<burrata_remote::discover::Responder>,
     /// Set by `POST /automation/quit` (see [`DaemonConfig::quit_on_request`]).
@@ -471,6 +501,12 @@ impl RunningDaemon {
         // process-wide broker and idle monitor can outlive both.
         if let Some(share) = &self.share_manager {
             share.disable().await;
+        }
+        if let Some(share) = &self.app_share {
+            share.shutdown().await;
+        }
+        if let Some(task) = self.app_share_task {
+            task.abort();
         }
         if let Err(error) = self.youtube_support.shutdown_for_exit().await {
             eprintln!("burrata-daemon: {error}");
@@ -540,15 +576,56 @@ impl RunningDaemon {
         drained
     }
 
-    /// Sound or running work: what keeps an idle player from quitting besides requests.
-    pub(crate) fn busy(&self) -> bool {
-        let ctx = &self.service.ctx;
-        let playing = ctx.playback.as_ref().is_some_and(|playback| {
+    /// Whether this computer plays.
+    fn sounding(&self) -> bool {
+        self.service.ctx.playback.as_ref().is_some_and(|playback| {
             matches!(
                 playback.snapshot()["status"].as_str(),
                 Some("playing" | "buffering" | "resolving")
             )
-        });
+        })
+    }
+
+    /// One look at the window: `true` when the player is to end now.
+    pub(crate) async fn window_ends_it(
+        &self,
+        departure: &mut window_life::Departure,
+    ) -> Option<bool> {
+        let window = self.window.as_ref()?;
+        if window.has_window() {
+            quit::note_activity();
+        }
+        let verdict = departure.verdict(
+            window.gone_for(),
+            window.keeps_playing(),
+            self.sounding(),
+            self.busy(),
+            quit::active_within(window_life::Departure::ends_after()),
+        );
+        match verdict {
+            window_life::Verdict::Usual => None,
+            window_life::Verdict::Stay => Some(false),
+            window_life::Verdict::End => Some(true),
+            window_life::Verdict::Pause => {
+                let pause = serde_json::json!({"command": {"action": "pause"}});
+                if let Err(error) =
+                    burrata_service::handlers::call(&self.service.ctx, "playback_command", pause)
+                        .await
+                {
+                    eprintln!(
+                        "burrata-daemon: could not stop the sound: {}",
+                        error.message
+                    );
+                }
+                Some(false)
+            }
+        }
+    }
+
+    /// Sound or running work: what keeps an idle player from quitting besides requests.
+    pub(crate) fn busy(&self) -> bool {
+        let ctx = &self.service.ctx;
+        let playing = self.sounding();
         let work = || burrata_service::app_status::Work {
             backup: ctx
                 .backups
@@ -1220,6 +1297,17 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
         )),
         None => signed_in,
     };
+    // The person's check is done in the window, which lends what it earned.
+    if let (Some(window), Some(relay)) = (&window, &config.monochrome_relay) {
+        let auth = Arc::new(window_monochrome::WindowAuth::new(window.clone()));
+        if let Ok(service) = burrata_providers::monochrome_playback::MonochromePlaybackService::new(
+            "https://monochrome.st",
+            auth,
+            relay.clone(),
+        ) {
+            acquisition.set_app_service(Some(Arc::new(service)));
+        }
+    }
     let remote_playlists = Some(Arc::new(
         burrata_providers::remote_playlists::RemotePlaylistService::new(store.clone(), transport),
     ));
@@ -1405,6 +1493,20 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
         let _ = service.share.set(manager.clone());
         let _ = service.share_manager.set(manager.clone());
         manager
+    });
+    // A player behind a window shares as the desktop app does: same saved choice, same answers.
+    let app_share = config.window_access.then(|| {
+        let share = app_share::AppShare::new(
+            data_dir.clone(),
+            Box::new(PlayerLender {
+                // Taken before the service knows the share, so neither holds the other.
+                ctx: service.ctx.clone(),
+                bus: bus.clone(),
+                web_ui: config.web_assets.clone(),
+            }),
+        );
+        let _ = service.app_share.set(share.clone());
+        share
     });
     // The window's own value, apart from the tools': neither opens the other's routes.
     let window_credential = config
@@ -1807,6 +1909,10 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
         // Back on after a restart when the owner left it on (needs the earlier acknowledgement).
         tokio::spawn(async move { manager.restore().await });
     }
+    let app_share_task = app_share.clone().map(|share| {
+        // Back on when it was left on, and moved along with the network after that.
+        tokio::spawn(async move { share.resume().await })
+    });
     // Accept no network commands while startup can still return an error.
     let network_server = network_server.map(tokio::spawn);
     let extra_servers: Vec<JoinHandle<()>> = extra_servers_pending
@@ -1873,6 +1979,9 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
         sync_task,
         resume_task,
         share_manager,
+        app_share,
+        app_share_task,
+        window,
         _announce: announce,
         quit,
         workers,

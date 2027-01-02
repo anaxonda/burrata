@@ -45,6 +45,8 @@ pub struct DaemonService {
     /// "Share on network" control, set by the desktop's embedded host only.
     pub share: std::sync::OnceLock<Arc<dyn crate::embedded::ShareControl>>,
     /// Runtime on/off for the daemon's own network listener (the Android app).
+    /// "Share on network" as the desktop app does it, on a player behind a window.
+    pub(crate) app_share: std::sync::OnceLock<Arc<crate::app_share::AppShare>>,
     pub share_manager: std::sync::OnceLock<Arc<crate::embedded::ShareManager>>,
     /// The paired-device tools on a daemon without an embedded share host.
     pub device_tools: std::sync::OnceLock<Arc<dyn crate::embedded::ShareControl>>,
@@ -90,6 +92,7 @@ impl DaemonService {
             bus,
             share: std::sync::OnceLock::new(),
             share_manager: std::sync::OnceLock::new(),
+            app_share: std::sync::OnceLock::new(),
             device_tools: std::sync::OnceLock::new(),
             visibility: std::sync::OnceLock::new(),
             restart_signal: std::sync::OnceLock::new(),
@@ -317,7 +320,11 @@ impl Handler for DaemonService {
         // Host availability applies to the embedded window too.
         // Anything `lists` offers to the host itself may be called. A host with no login window also
         // takes the sign-in call: its handler answers with a hint to sign in on a device and sync.
-        let login_hint = spec.name == LOGIN_WINDOW_TOOL && self.ctx.provider_session.is_some();
+        // An assistant of a player with a window is not one of them: it is refused like every
+        // other tool that drives the window, before its arguments are looked at.
+        let login_hint = spec.name == LOGIN_WINDOW_TOOL
+            && self.ctx.provider_session.is_some()
+            && !(LOCAL_ASSISTANT.try_with(|_| ()).is_ok() && self.ctx.window_bridge.is_some());
         if !self.lists(spec, true) && !login_hint {
             return Err(unsupported(&format!(
                 "{} (it drives the desktop window)",
@@ -436,6 +443,15 @@ impl Handler for DaemonService {
                     let store = self.ctx.store.clone();
                     self.stream.beats.guest_answer(&arguments, &store).await;
                     self.stream.beats.command(arguments, call.principal, store)
+                }
+                name if self.app_share.get().is_some()
+                    && crate::app_share::AppShare::handles(name) =>
+                {
+                    self.app_share
+                        .get()
+                        .unwrap()
+                        .call(name, arguments)
+                        .await
                 }
                 name if crate::party::TOOLS.contains(&name) => {
                     self.party.tool(&self.ctx, name, &arguments).await

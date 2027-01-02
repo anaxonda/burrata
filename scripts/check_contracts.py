@@ -115,7 +115,7 @@ class Contracts(unittest.TestCase):
         unknown={name for name in invoked if name not in registered and name not in tools}
         self.assertFalse(unknown-{'start','stop','status','list','pair','forget'},unknown)
         # Sent by the window's own process, never by a page.
-        shared_only=sorted(tools-registered-{'window_reply','window_companion'})
+        shared_only=sorted(tools-registered-{'window_closing','window_reply','window_companion'})
         listed=re.findall(r'^  "(\w+)",$',(ROOT/'src/lib/shared-tools.ts').read_text(encoding='utf-8'),flags=re.M)
         self.assertEqual(listed,shared_only,'src/lib/shared-tools.ts must list registry tools without a Tauri command')
         self.assertIn('call_shared_tool',registered)

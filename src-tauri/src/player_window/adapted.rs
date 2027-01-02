@@ -312,7 +312,13 @@ pub(super) async fn run(
     match command {
         // The player follows its own playback, and the webview capture stays unused.
         "automation_playback_state" => return Ok(json!({"accepted": true})),
-        "automation_identify_complete" | "closed_window_report" => return Ok(Value::Null),
+        "automation_identify_complete" => return Ok(Value::Null),
+        "closed_window_report" => {
+            let report = serde_json::from_value(a.remove("report").unwrap_or_default())
+                .map_err(|_| "closed_window_report needs the page's report".to_owned())?;
+            super::lifecycle::page_report(app, &report);
+            return Ok(Value::Null);
+        }
         "list_track_bookmarks" => return player.every_page("list_track_bookmarks", a).await,
         "get_autotag_jobs" => return player.every_page("get_autotag_status", a).await,
         "get_analysis_status" => return player.every_page("analysis_status", a).await,
