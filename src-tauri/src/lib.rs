@@ -2504,7 +2504,7 @@ async fn artist_catalog_credentials(
 ) -> Result<artists::ArtistCredentials> {
     if matches!(
         provider,
-        youtube_music::catalog::PROVIDER | bandcamp_artist_catalog::PROVIDER
+        youtube_music::catalog::PROVIDER | bandcamp_artist_catalog::PROVIDER | "archive78"
     ) {
         return Ok(artists::ArtistCredentials::default());
     }
@@ -2949,12 +2949,13 @@ async fn list_library_entities(
     source: Option<String>,
     added_from: Option<String>,
     year: Option<String>,
+    countries: Option<Vec<String>>,
     sort: Option<String>,
     descending: Option<bool>,
     limit: usize,
     offset: usize,
 ) -> Result<serde_json::Value> {
-    service_tool(&state, "ui_list_library_entities", serde_json::json!({"kind": kind, "artistId": artist_id, "artistGrouping": artist_grouping, "query": query, "source": source, "addedFrom": added_from, "year": year, "sort": sort, "descending": descending, "limit": limit, "offset": offset})).await
+    service_tool(&state, "ui_list_library_entities", serde_json::json!({"kind": kind, "artistId": artist_id, "artistGrouping": artist_grouping, "query": query, "source": source, "addedFrom": added_from, "year": year, "countries": countries, "sort": sort, "descending": descending, "limit": limit, "offset": offset})).await
 }
 
 #[tauri::command]
@@ -4336,6 +4337,7 @@ mod webview_cenc_boundary_tests {
                         .unwrap(),
                 )
             }),
+            transport: Default::default(),
         }
     }
 
@@ -5255,6 +5257,7 @@ mod playback_metadata_tests {
             headers: vec![],
             decoder_hint: None,
             cenc: None,
+            transport: Default::default(),
         };
         assert!(!playback_relay_required(
             &direct_source,
@@ -7985,6 +7988,7 @@ async fn resolve_candidate_audio(
             }),
 
             cenc: None,
+            transport: Default::default(),
         };
         hls_transport = webview_audio_transport::is_hls(&source);
         if webview_audio_transport::needs_relay_for_normalization(
@@ -8040,6 +8044,7 @@ async fn resolve_candidate_audio(
                     decoder_hint: None,
 
                     cenc: None,
+                    transport: Default::default(),
                 },
                 detection_source_identity,
                 false,

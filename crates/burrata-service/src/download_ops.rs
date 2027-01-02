@@ -1010,7 +1010,9 @@ impl DownloadService {
                         .iter()
                         .filter(|&&i| inner.tracks[i].pick.is_none())
                         .filter(|&&i| {
-                            inner.tracks[i].track.provider != burrata_providers::relisten::PROVIDER
+                            !burrata_providers::relisten::download::own_source(
+                                &inner.tracks[i].track.provider,
+                            )
                         })
                         .map(|&i| inner.tracks[i].track.clone())
                         .collect()
@@ -1058,10 +1060,11 @@ impl DownloadService {
                 self.emit(&ctx, &op, Some(index));
 
                 let outcome = match pick {
-                    // Skipped with its reason; the other songs download as usual.
-                    _ if track.provider == burrata_providers::relisten::PROVIDER => {
-                        Err(Outcome::Skipped(
-                            burrata_providers::relisten::playback::DOWNLOAD_REFUSED.into(),
+                    // Its own tape is the only source; nothing is searched.
+                    _ if burrata_providers::relisten::download::own_source(&track.provider) => {
+                        Ok((
+                            burrata_providers::relisten::download::candidate(&track),
+                            true,
                         ))
                     }
                     Some(candidate) => Ok((candidate, true)),
@@ -2638,9 +2641,17 @@ pub async fn enqueue_job(
     explicit: bool,
     options: EnqueueOptions<'_>,
 ) -> Result<DownloadJob, String> {
-    // Any other file would be a different recording from the tape.
-    if track.provider == burrata_providers::relisten::PROVIDER {
-        return Err(burrata_providers::relisten::playback::DOWNLOAD_REFUSED.into());
+    // Any other file would be a different recording from the tape or record.
+    if burrata_providers::relisten::download::own_source(&track.provider)
+        && candidate.provider != track.provider
+    {
+        return Err(
+            if track.provider == burrata_providers::archive78::PROVIDER {
+                burrata_providers::archive78::NOT_A_SOURCE.into()
+            } else {
+                burrata_providers::relisten::playback::NOT_A_SOURCE.into()
+            },
+        );
     }
     if !track.provenance.is_object() {
         track.provenance = json!({});

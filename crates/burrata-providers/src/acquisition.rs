@@ -1379,7 +1379,7 @@ pub fn is_preserved_source(asset: &LocalAsset, candidate: &Candidate) -> bool {
     if asset.track.provenance["aiMatched"] == true {
         return false;
     }
-    let same_source = if candidate.provider == "slskd" {
+    let same_source = if matches!(candidate.provider.as_str(), "slskd" | "relisten") {
         asset.track.provenance["acquisition"]["id"].as_str() == Some(candidate.id.as_str())
     } else {
         asset.track.provenance["acquisition"]["url"].as_str() == Some(candidate.url.as_str())
@@ -10188,7 +10188,10 @@ impl AcquisitionManager {
     }
 
     fn autotag_download(&self, asset: &LocalAsset) {
-        self.inner.host.queue_autotag(&asset.id);
+        // Catalog tags would describe a studio release, not this concert.
+        if !crate::relisten::download::own_source(&asset.track.provider) {
+            self.inner.host.queue_autotag(&asset.id);
+        }
     }
     pub async fn search_audio_tracks(
         &self,
@@ -13236,6 +13239,15 @@ impl AcquisitionManager {
             &mut rx,
         )
         .await?;
+        // A concert song or record side is saved from its own archive file only.
+        let tape = crate::relisten::download::own_source(&job.candidate.provider);
+        if tape != crate::relisten::download::own_source(&job.track.provider)
+            || tape
+                && (job.candidate.id != job.track.id
+                    || job.candidate.provider != job.track.provider)
+        {
+            return Err(crate::relisten::playback::NOT_A_SOURCE.into());
+        }
         let requested_recording_id = self.inner.store.recording_id(&job.track.id)?;
         let preserved_assets: Vec<_> = self
             .inner
@@ -13280,7 +13292,7 @@ impl AcquisitionManager {
                     );
                 }
                 let original_id = job.candidate.id.clone();
-                let mut candidate = if job.candidate.provider == "slskd" {
+                let mut candidate = if tape || job.candidate.provider == "slskd" {
                     job.candidate.clone()
                 } else {
                     let mut inspected =
@@ -13441,7 +13453,7 @@ impl AcquisitionManager {
             matching::score_candidate(&job.track, &mut inspected);
             job.candidate = inspected;
             bandcamp_audio = Some(resolved);
-        } else if job.candidate.provider != "slskd" {
+        } else if !tape && job.candidate.provider != "slskd" {
             // Acquisition must verify against current provider identity evidence.
             // The chooser's short-lived inspection cache is useful for UI, but
             // it is not the final automatic-download gate.
@@ -13460,7 +13472,7 @@ impl AcquisitionManager {
                 job.flexible_matching,
             ),
         );
-        let explicitly_selected = explicit_download_source(&job.track, &job.candidate);
+        let explicitly_selected = tape || explicit_download_source(&job.track, &job.candidate);
         let needs_verification = (ai
             && job.track.provenance["downloadAudioVerificationEnabled"] == true
             && self
@@ -13472,7 +13484,8 @@ impl AcquisitionManager {
                 .track
                 .duration_seconds
                 .is_some_and(|d| (50.0..=86400.).contains(&d)))
-            || !bandcamp_exact
+            || !tape
+                && !bandcamp_exact
                 && !explicitly_selected
                 && crate::download_verification::needs_staged_verification(
                     &job.track,
@@ -13492,6 +13505,7 @@ impl AcquisitionManager {
             );
         }
         if !bandcamp_exact
+            && !tape
             && explicitly_selected
             && selected_assessment.action != crate::recording_match::MatchAction::Accept
         {
@@ -13652,6 +13666,14 @@ impl AcquisitionManager {
                 "codec": "mp3", "bitrateKbps": bitrate, "bitrateOrigin": "stream",
             });
             path
+        } else if tape {
+            crate::relisten::download::fetch(
+                &job.track.provider,
+                &job.track.provider_id,
+                &staging,
+                rx.clone(),
+            )
+            .await?
         } else if matches!(job.candidate.provider.as_str(), "direct" | "monochrome") {
             download_direct(&job.candidate.url, &staging, rx.clone()).await?
         } else {
@@ -14069,11 +14091,14 @@ impl AcquisitionManager {
                 .next()
                 .ok_or_else(|| "No chapters selected".into());
         }
-        let separate_source_identity = selected_assessment.relationship
-            == crate::recording_match::MatchRelationship::Alternative
-            || (explicitly_selected
-                && selected_assessment.action != crate::recording_match::MatchAction::Accept);
-        let artifact_track = if ai {
+        let separate_source_identity = !tape
+            && (selected_assessment.relationship
+                == crate::recording_match::MatchRelationship::Alternative
+                || (explicitly_selected
+                    && selected_assessment.action != crate::recording_match::MatchAction::Accept));
+        let artifact_track = if tape {
+            job.track.clone()
+        } else if ai {
             soulseek_ai::artifact(&job.track, &job.candidate)
         } else {
             let artifact_track = artifact_track_for_match(

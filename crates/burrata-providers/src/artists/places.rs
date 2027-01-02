@@ -122,6 +122,9 @@ pub struct ArtistPlace {
     pub begin_area: Option<ArtistArea>,
     pub associated_area: Option<ArtistArea>,
     pub associated_country_code: Option<String>,
+    /// MusicBrainz life span: born or formed, and died or ended.
+    pub begin_date: Option<String>,
+    pub end_date: Option<String>,
     pub genres: Vec<String>,
     pub matched_begin: bool,
     pub matched_associated: bool,
@@ -518,6 +521,8 @@ pub fn parse_artist_place(
         begin_area,
         associated_area,
         associated_country_code,
+        begin_date: display_text(&value["life-span"]["begin"]),
+        end_date: display_text(&value["life-span"]["end"]),
         genres,
         matched_begin,
         matched_associated,

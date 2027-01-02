@@ -16,7 +16,7 @@ fn reserve_fixture_source(
         headers: vec![],
         decoder_hint: None,
 
-        cenc: None,
+        cenc: None, transport: Default::default()
     };
     (
         QueuedSamples {
@@ -84,7 +84,7 @@ fn experimental_reserve_admission_is_format_derived_bounded_and_explicit() {
             decoder_fingerprint: None,
         }),
 
-        cenc: None,
+        cenc: None, transport: Default::default()
     };
     let policy = StartupReservePolicy::DecodedTwoSeconds;
     assert_eq!(
@@ -315,7 +315,7 @@ fn decoded_startup_reserve_independent_timeline_ab_bridges_bounded_body_gap() {
                     decoder_fingerprint: None,
                 }),
 
-                cenc: None,
+                cenc: None, transport: Default::default()
             },
             0.,
             None,
@@ -570,7 +570,7 @@ fn run_actual_reserve_worker_case(case: ReserveWorkerCase) {
                 decoder_fingerprint: None,
             }),
 
-            cenc: None,
+            cenc: None, transport: Default::default()
         },
         0.,
         None,

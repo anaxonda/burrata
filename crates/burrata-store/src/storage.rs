@@ -3915,6 +3915,40 @@ impl Store {
         self.set_provider_cache(GUEST_CATALOG_TRACKS, &track.id, &value, GUEST_CATALOG_TTL)
     }
 
+    /// Keep what the concert archive says about one song, for guests. A `relisten:` listing is
+    /// read only from here: what the owner has opened, saved or imported must not be observable.
+    pub fn remember_guest_concert_track(&self, track: &Track) -> Result<()> {
+        if track.provider != "relisten" || track.id != format!("relisten:{}", track.provider_id) {
+            return Ok(());
+        }
+        // The public concert page and the tape chosen on it.
+        let source_url = url::Url::parse(&track.source_url)
+            .ok()
+            .filter(|u| {
+                u.scheme() == "https"
+                    && u.username().is_empty()
+                    && u.password().is_none()
+                    && u.port().is_none()
+                    && u.host_str() == Some("relisten.net")
+            })
+            .map(String::from)
+            .unwrap_or_default();
+        let public = Track {
+            id: track.id.clone(),
+            provider: "relisten".into(),
+            provider_id: track.provider_id.clone(),
+            source_url,
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            album: track.album.clone(),
+            version: track.version.clone(),
+            duration_seconds: track.duration_seconds,
+            ..Default::default()
+        };
+        let value = serde_json::to_value(public).map_err(err)?;
+        self.set_provider_cache(GUEST_CATALOG_TRACKS, &track.id, &value, GUEST_CATALOG_TTL)
+    }
+
     /// Keep a looked-up Spotify song for a while, with its public details only; gives that copy.
     pub fn cache_guest_spotify_track(&self, track: &Track) -> Result<Track> {
         let public = guest_spotify_projection(track).ok_or("Invalid public Spotify track")?;
@@ -3975,8 +4009,8 @@ impl Store {
         let Some((provider, item)) = id.split_once(':') else {
             return Ok(None);
         };
-        if provider == "catalog" {
-            if !guest_catalog_id(id) {
+        if provider == "catalog" || provider == "relisten" {
+            if (provider == "catalog" && !guest_catalog_id(id)) || item.is_empty() {
                 return Ok(None);
             }
             let row: Option<(String, String)> = conn
@@ -4005,7 +4039,7 @@ impl Store {
                     | "itunes"
                     | "deezer"
                     | "musicbrainz"
-                    | "relisten"
+                    | "archive78"
             )
         {
             return Ok(None);
@@ -4047,18 +4081,13 @@ impl Store {
                     u.to_string()
                 })
                 .unwrap_or_default(),
-            // The public concert page and the tape chosen on it.
-            "relisten" => url::Url::parse(&url)
-                .ok()
-                .filter(|u| {
-                    u.scheme() == "https"
-                        && u.username().is_empty()
-                        && u.password().is_none()
-                        && u.port().is_none()
-                        && u.host_str() == Some("relisten.net")
-                })
-                .map(String::from)
-                .unwrap_or_default(),
+            "archive78"
+                if item
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.')) =>
+            {
+                format!("https://archive.org/details/{item}")
+            }
             _ => String::new(),
         };
         // Older imports can carry field-level overrides directly in a listing.
@@ -4078,7 +4107,6 @@ impl Store {
             title: text("title").unwrap_or_default(),
             artist: text("artist").unwrap_or_default(),
             album: text("album"),
-            version: text("version").filter(|_| provider == "relisten"),
             duration_seconds: metadata["durationSeconds"]
                 .as_f64()
                 .filter(|_| public("durationSeconds")),

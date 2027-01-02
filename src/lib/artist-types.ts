@@ -3,7 +3,7 @@ import type { ArtistCorroborationLookup } from "./artist-corroboration";
 import type { Track } from "./types";
 import type { TrackSortField, SortDirection } from "./track-sort";
 
-export type ArtistProvider = "musicbrainz" | "discogs" | "monochrome" | "spotify" | "youtube-music" | "bandcamp";
+export type ArtistProvider = "musicbrainz" | "discogs" | "monochrome" | "spotify" | "youtube-music" | "bandcamp" | "archive78";
 
 export interface ArtistRef {
   provider: ArtistProvider;

@@ -108,6 +108,7 @@ pub mod acquisition;
 pub mod acquisition_host;
 pub mod album_excerpt_audio;
 pub mod android_ytdlp;
+pub mod archive78;
 pub mod artist_artwork_chain;
 pub mod audio_recognition;
 pub mod automation_resolve;

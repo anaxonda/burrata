@@ -11,6 +11,7 @@ fn source(input: &str, quality: Value) -> ResolvedSource {
             headers: Vec::new(),
             decoder_hint: None,
             cenc: None,
+            transport: Default::default(),
         },
         candidate: None,
         quality,

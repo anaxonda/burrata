@@ -1,6 +1,6 @@
 import type { ArtistCredit, ArtistExternalLink, ArtistProvider, ArtistRef } from "./artist-types";
 
-const artistPaths: Record<Exclude<ArtistProvider, "bandcamp">, [origin: string, path: string]> = {
+const artistPaths: Record<Exclude<ArtistProvider, "bandcamp" | "archive78">, [origin: string, path: string]> = {
   musicbrainz: ["https://musicbrainz.org", "/artist/"],
   discogs: ["https://www.discogs.com", "/artist/"],
   monochrome: ["https://tracks.monochrome.st", "/artists/"],
@@ -14,6 +14,7 @@ export function artistCatalogKey(artist: { provider: string; id: string }): stri
 
 export function artistCatalogUrl(artist: ArtistRef): string {
   if (artist.provider === "bandcamp") return nativeBandcampArtist(artist.id)?.id ?? "";
+  if (artist.provider === "archive78") return "";
   const [origin, path] = artistPaths[artist.provider];
   return origin + path + encodeURIComponent(artist.id);
 }
