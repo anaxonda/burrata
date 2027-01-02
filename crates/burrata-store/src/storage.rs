@@ -28954,3 +28954,11 @@ mod user_playlist_track_tests {
 #[cfg(test)]
 #[path = "storage_read_cost_tests.rs"]
 mod read_cost_tests;
+
+#[cfg(any(test, feature = "test-support"))]
+#[path = "storage_step_count.rs"]
+mod step_count;
+
+#[cfg(test)]
+#[path = "storage_idle_cost_tests.rs"]
+mod idle_cost_tests;
