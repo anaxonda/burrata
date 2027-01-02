@@ -1374,8 +1374,8 @@ mod tests {
 
         // Downloads-only, read-only and guest devices can never hold it.
         for target in [&dl.id, &read.id, &guest.id] {
-            assert!(store.request_sync(target).is_err());
-            assert!(store.set_sync(target, true).is_err());
+            assert!(reopened.request_sync(target).is_err());
+            assert!(reopened.set_sync(target, true).is_err());
         }
         assert!(!can_hold_sync(Tier::Downloads, "x"));
         assert!(!can_hold_sync(
