@@ -642,11 +642,11 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
         finishes: config.credentials.is_some() || config.secrets_file.is_none(),
         own_window: config.window_access,
     };
-    let lock = profile_lock::acquire(&data_dir, profile_lock::Owner::Server)
-        .map_err(|error| error.to_string())?;
+    let lock = profile_lock::acquire_unannounced(&data_dir).map_err(|error| error.to_string())?;
     // No database is opened before the lock is held.
     let desktop = profile_lock::examine_as(&data_dir, &app_version, claimed, duties)?
         == profile_lock::Library::Desktop;
+    lock.announce();
     burrata_store::sqlite_tmp::init(&data_dir);
     // A server finishes its own factory reset and restore, and the app's when it can do it
     // completely (otherwise a pending one was refused above). Only the holder of the lock gets

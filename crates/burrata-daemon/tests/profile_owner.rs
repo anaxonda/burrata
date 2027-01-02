@@ -283,17 +283,14 @@ fn the_apps_own_sharing_does_not_lock_itself_out() {
     assert!(!old_program_can_start(&dir, OLD_DAEMON), "still held");
 }
 
-/// Every file under `dir` with its bytes, but for the lock's own: a start takes the lock
-/// before it opens a database, even one it then refuses.
+/// Every file under `dir` with its bytes, but for the daemon's lock file: a start takes the
+/// lock before it opens a database, even one it then refuses.
 fn contents(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
     let mut found = std::collections::BTreeMap::new();
     for entry in fs::read_dir(dir).unwrap().flatten() {
         if entry.file_type().unwrap().is_dir() {
             found.extend(contents(&entry.path()));
-        } else if ![OLD_APP, OLD_DAEMON, ".burrata-owner.json"]
-            .iter()
-            .any(|name| entry.file_name() == *name)
-        {
+        } else if entry.file_name() != OLD_DAEMON {
             found.insert(entry.path(), fs::read(entry.path()).unwrap());
         }
     }

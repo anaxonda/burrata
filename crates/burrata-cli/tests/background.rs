@@ -78,19 +78,15 @@ fn text(output: &Output) -> String {
     )
 }
 
-/// Without the lock's own files: a start takes the lock before it opens a database.
+/// Without the lock files: a start takes the lock before it opens a database.
 fn contents(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     fs::read_dir(dir)
         .unwrap()
         .flatten()
         .filter(|entry| {
-            ![
-                ".burrata-profile.lock",
-                "daemon.lock",
-                ".burrata-owner.json",
-            ]
-            .iter()
-            .any(|name| entry.file_name() == *name)
+            ![".burrata-profile.lock", "daemon.lock"]
+                .iter()
+                .any(|name| entry.file_name() == *name)
         })
         .map(|entry| (entry.path(), fs::read(entry.path()).unwrap()))
         .collect()

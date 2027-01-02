@@ -84,6 +84,18 @@ pub struct ProfileLock {
 }
 
 impl ProfileLock {
+    /// Say who holds the profile. Nobody listens for one that was free, so what an ended
+    /// process left is stale.
+    pub fn announce(&self) {
+        for name in ["automation.json", "automation-read.json"] {
+            let _ = fs::remove_file(self.dir.join(name));
+        }
+        let _ = safe_file::replace(
+            &self.dir.join(OWNER_FILE),
+            format!("{{\"owner\":\"{}\"}}", self.owner.name()).as_bytes(),
+        );
+    }
+
     pub fn owner(&self) -> Owner {
         self.owner
     }
@@ -142,12 +154,24 @@ pub fn join(dir: &Path) -> Result<Arc<ProfileLock>, LockError> {
     }
 }
 
+/// [`acquire`] for a server that may yet find the library is not its to open: nothing but the
+/// lock files is written or removed until [`ProfileLock::announce`].
+pub fn acquire_unannounced(dir: &Path) -> Result<Arc<ProfileLock>, LockError> {
+    take(dir, Owner::Server, SERVER_WAIT)
+}
+
 /// [`acquire`] with an explicit wait (tests).
 pub fn acquire_within(
     dir: &Path,
     owner: Owner,
     wait: Duration,
 ) -> Result<Arc<ProfileLock>, LockError> {
+    let lock = take(dir, owner, wait)?;
+    lock.announce();
+    Ok(lock)
+}
+
+fn take(dir: &Path, owner: Owner, wait: Duration) -> Result<Arc<ProfileLock>, LockError> {
     let dir = canonical(dir)?;
     if owner == Owner::Server {
         let stopped = held(&SERVER_HELD)
@@ -186,14 +210,6 @@ pub fn acquire_within(
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    // Nobody listens for a profile that was free: what an ended process left is stale.
-    for name in ["automation.json", "automation-read.json"] {
-        let _ = fs::remove_file(dir.join(name));
-    }
-    let _ = safe_file::replace(
-        &dir.join(OWNER_FILE),
-        format!("{{\"owner\":\"{}\"}}", owner.name()).as_bytes(),
-    );
     let lock = Arc::new(ProfileLock {
         dir,
         owner,
