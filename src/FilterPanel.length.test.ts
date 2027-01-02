@@ -120,7 +120,7 @@ it("applies validated release bounds together and clears them with Reset", async
   const instance = mount(FilterPanelHarness, { target, props: { spec: releaseSpec, initial: defaultState(releaseSpec), onchange } });
   destroy = () => unmount(instance);
   const from = target.querySelector<HTMLInputElement>('[aria-label="Released from"]')!;
-  const through = target.querySelector<HTMLInputElement>('[aria-label="Released to"]')!;
+  const through = target.querySelector<HTMLInputElement>('[aria-label="Released through"]')!;
   const apply = target.querySelector<HTMLButtonElement>(".fp-release-apply")!;
   async function type(input: HTMLInputElement, value: string) {
     input.value = value;

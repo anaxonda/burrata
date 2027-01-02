@@ -27,6 +27,8 @@ export interface ArtistPlace {
   associatedArea?: ArtistArea | null;
   associatedCountryCode?: string | null;
   genres?: string[];
+  beginDate?: string | null;
+  endDate?: string | null;
   matchedBegin: boolean;
   matchedAssociated: boolean;
 }

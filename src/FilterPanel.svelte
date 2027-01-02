@@ -3,6 +3,7 @@
   // them. The release range applies as a pair so partial edits never request a broader page.
   import type { Snippet } from "svelte";
   import { parseReleaseWindow, releaseWindowProblems } from "./lib/release-window";
+  import MenuIcon from "./MenuIcon.svelte";
   import { gridCardPrefs, type GridCardSize } from "./lib/grid-card-prefs.svelte";
   import {
     LENGTH_PRESETS, SHOW_LABELS, chosenValues, lengthProblems, lengthState, lengthValues, SORT_LABELS, TYPE_LABELS, VIEW_LABELS, GROUP_LABELS, chooseSort, countLabel, defaultState, isDefault, saveAsDefaultForAll, toggleIn, toggleShow,
@@ -97,13 +98,22 @@
         {@const listed = short ? extra.choices : []}
         <div class="fp-chips">
           {#each chosen.filter(value => !listed.some(choice => choice.id.toLowerCase() === value.toLowerCase())) as value (value)}
-            <button type="button" class="fp-chip" aria-pressed="true" onclick={() => choose(extra, value)}>{extra.choices.find(choice => choice.id === value)?.label ?? value} <span aria-hidden="true">✕</span></button>
+            <button type="button" class="fp-chip" aria-pressed="true" onclick={() => choose(extra, value)}>{extra.choices.find(choice => choice.id === value)?.label ?? value} <MenuIcon name="close" size="1em" /></button>
           {/each}
           {#each listed as choice (choice.id)}
             <button type="button" class="fp-chip" aria-pressed={chosen.some(value => value.toLowerCase() === choice.id.toLowerCase())} onclick={() => choose(extra, choice.id)}>{choice.label}</button>
           {/each}
         </div>
-        {#if !short}
+        {#if !short && extra.multi.search}
+          {@const wanted = (typedValues[extra.id] ?? "").trim().toLocaleLowerCase()}
+          <input type="search" class="fp-input" autocomplete="off" placeholder={extra.placeholder ?? "Find…"} aria-label={`Find ${(extra.ariaLabel ?? extra.label).toLocaleLowerCase()}`} value={typedValues[extra.id] ?? ""}
+            oninput={event => { typedValues = { ...typedValues, [extra.id]: event.currentTarget.value }; }} />
+          <div class="fp-chips">
+            {#each extra.choices.filter(choice => !chosen.includes(choice.id) && choice.label.toLocaleLowerCase().includes(wanted)).slice(0, 12) as choice (choice.id)}
+              <button type="button" class="fp-chip" aria-pressed="false" onclick={() => { choose(extra, choice.id); typedValues = { ...typedValues, [extra.id]: "" }; }}>{choice.label}</button>
+            {/each}
+          </div>
+        {:else if !short}
           <select class="fp-input" aria-label={extra.ariaLabel ?? extra.label} value="" onchange={event => { const value = event.currentTarget.value; event.currentTarget.value = ""; if (!chosen.includes(value)) choose(extra, value); }}>
             <option value="">{extra.placeholder ?? "Add…"}</option>
             {#each extra.choices as choice (choice.id)}<option value={choice.id} disabled={chosen.includes(choice.id)}>{choice.label}</option>{/each}
