@@ -514,6 +514,72 @@ pub(crate) fn lock_for_host(data_dir: &Path) -> Result<Arc<ProfileLock>, String>
     profile_lock::join(data_dir).map_err(|error| error.to_string())
 }
 
+struct Listeners {
+    /// Loopback: plain HTTP for the discovery files and the local CLI. With a network
+    /// listen it has its own ephemeral port; the configured address then serves HTTPS only.
+    local: tokio::net::TcpListener,
+    network: Option<tokio::net::TcpListener>,
+    extra: Vec<tokio::net::TcpListener>,
+    plain: Option<tokio::net::TcpListener>,
+}
+
+impl Listeners {
+    async fn bind(config: &DaemonConfig, networked: bool) -> Result<Self, String> {
+        let bind = |address: SocketAddr| async move {
+            tokio::net::TcpListener::bind(address)
+                .await
+                .map_err(|error| format!("cannot listen on {address}: {error}"))
+        };
+        let local = bind(if networked {
+            "127.0.0.1:0".parse().expect("loopback address")
+        } else {
+            config.listen
+        })
+        .await?;
+        let mut listeners = Self {
+            local,
+            network: None,
+            extra: Vec::new(),
+            plain: None,
+        };
+        if !networked {
+            return Ok(listeners);
+        }
+        let network = bind(config.listen).await?;
+        let port = network
+            .local_addr()
+            .map_err(|error| error.to_string())?
+            .port();
+        listeners.network = Some(network);
+        for address in &config.extra_listen {
+            // The same port on each address, so one name works on all of them.
+            listeners
+                .extra
+                .push(bind(SocketAddr::new(address.ip(), port)).await?);
+        }
+        if config.chain.allow_plain_http {
+            // Cleartext carries pairing codes and tokens: loopback only, never
+            // the network interface the HTTPS listener uses.
+            let ip = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+            let explicit = config.chain.plain_http_port;
+            // Unset: listen port + 1, or an ephemeral port when that is
+            // impossible (ephemeral listen port, or the neighbour is taken).
+            let first = explicit.unwrap_or(if config.listen.port() == 0 {
+                0
+            } else {
+                port.wrapping_add(1)
+            });
+            let plain = match bind(SocketAddr::new(ip, first)).await {
+                Ok(plain) => plain,
+                Err(_) if explicit.is_none() && first != 0 => bind(SocketAddr::new(ip, 0)).await?,
+                Err(error) => return Err(format!("{error} (plain HTTP)")),
+            };
+            listeners.plain = Some(plain);
+        }
+        Ok(listeners)
+    }
+}
+
 /// Turn the user permission switch `manage` on, keeping read and control as
 /// they are.
 pub fn enable_manage_permission(store: &Store) -> Result<(), String> {
@@ -598,6 +664,13 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
 
     let bus = EventBus::new(None);
     let events: Arc<dyn EventSink> = bus.clone();
+    // Every address is taken before anything starts working on the library.
+    let Listeners {
+        local: listener,
+        network,
+        extra: extra_listeners,
+        plain,
+    } = Listeners::bind(&config, networked).await?;
     let store = Arc::new(
         Store::open(&data_dir.join("burrata.sqlite"), hooks::store_hooks())
             .map_err(|error| error.to_string())?,
@@ -1149,17 +1222,6 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     .merge(subsonic.router())
     .merge(jellyfin.router());
 
-    // Loopback listener: plain HTTP for the discovery files and the local CLI.
-    // With a network listen it binds its own ephemeral port; the configured
-    // address then serves HTTPS only.
-    let local_bind = if networked {
-        "127.0.0.1:0".parse().expect("loopback address")
-    } else {
-        config.listen
-    };
-    let listener = tokio::net::TcpListener::bind(local_bind)
-        .await
-        .map_err(|error| format!("cannot listen on {local_bind}: {error}"))?;
     let addr = listener.local_addr().map_err(|error| error.to_string())?;
     subsonic.set_base_url(format!("http://{addr}"));
     jellyfin.set_base_url(format!("http://{addr}"));
@@ -1175,7 +1237,6 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let mut advertised_sans = Vec::new();
     let mut tls_fingerprint = None;
     let mut network_server = None;
-    let mut extra_listeners: Vec<tokio::net::TcpListener> = Vec::new();
     let mut extra_servers_pending = Vec::new();
     let mut guest_server_pending = None;
     let mut guest_http_addr = None;
@@ -1199,20 +1260,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         }
         let identity = Arc::new(tls::load_or_create(&data_dir, sans.clone())?);
         advertised_sans = sans;
-        let network = tokio::net::TcpListener::bind(config.listen)
-            .await
-            .map_err(|error| format!("cannot listen on {}: {error}", config.listen))?;
+        let network = network.ok_or("the network listener is missing")?;
         let bound = network.local_addr().map_err(|error| error.to_string())?;
         network_addr = Some(bound);
-        for address in &config.extra_listen {
-            // The same port on each address, so one name works on all of them.
-            let address = SocketAddr::new(address.ip(), bound.port());
-            extra_listeners.push(
-                tokio::net::TcpListener::bind(address)
-                    .await
-                    .map_err(|error| format!("cannot listen on {address}: {error}"))?,
-            );
-        }
         tls_fingerprint = Some(identity.fingerprint.clone());
         web.set_fingerprint(identity.fingerprint.clone());
         web.set_identity(identity.clone());
@@ -1228,28 +1278,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             bound,
             Some((web.clone(), advertised_sans.clone())),
         );
-        if config.chain.allow_plain_http {
-            // Cleartext carries pairing codes and tokens: loopback only, never
-            // the network interface the HTTPS listener uses.
-            let ip = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
-            let explicit = config.chain.plain_http_port;
-            // Unset: listen port + 1, or an ephemeral port when that is
-            // impossible (ephemeral listen port, or the neighbour is taken).
-            let first = explicit.unwrap_or(if config.listen.port() == 0 {
-                0
-            } else {
-                bound.port().wrapping_add(1)
-            });
-            let bind = SocketAddr::new(ip, first);
-            let plain = match tokio::net::TcpListener::bind(bind).await {
-                Ok(plain) => plain,
-                Err(_) if explicit.is_none() && first != 0 => {
-                    tokio::net::TcpListener::bind(SocketAddr::new(ip, 0))
-                        .await
-                        .map_err(|error| format!("cannot listen on {ip}:0 (plain HTTP): {error}"))?
-                }
-                Err(error) => return Err(format!("cannot listen on {bind} (plain HTTP): {error}")),
-            };
+        if let Some(plain) = plain {
             plain_http_addr = Some(plain.local_addr().map_err(|error| error.to_string())?);
             let plain_app = remote_http::router_with_shutdown(
                 bus.clone(),
@@ -1311,7 +1340,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             Arc::new(move |status| publisher.set_setup(status)),
         ));
         let acceptor = identity.acceptor();
-        for listener in extra_listeners.drain(..) {
+        for listener in extra_listeners {
             extra_servers_pending.push(tls::serve(
                 listener,
                 remote_app.clone(),

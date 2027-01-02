@@ -463,3 +463,18 @@ async fn no_automatic_backups_run_on_the_apps_library() {
         running.shutdown().await;
     }
 }
+
+/// A start that cannot listen must not have begun any work on the library.
+#[tokio::test]
+async fn a_port_in_use_fails_before_the_library_is_touched() {
+    let dir = tempfile::tempdir().unwrap();
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut config = burrata_daemon::DaemonConfig::new(dir.path().to_path_buf());
+    config.listen = taken.local_addr().unwrap();
+    config.start_playback = false;
+    config.secrets_file = Some(dir.path().join("secrets.enc"));
+    assert!(burrata_daemon::start(config)
+        .await
+        .is_err_and(|error| error.contains("cannot listen")));
+    assert!(!dir.path().join("burrata.sqlite").exists());
+}
