@@ -98,7 +98,7 @@
 {/if}
 
 <style>
-  .restored-sync-review{display:grid;gap:10px;max-width:680px;padding:14px;border:1px solid var(--line);border-radius:9px;margin-top:12px}.restored-sync-review h3,.restored-sync-review p,.section-relink-review h4{margin:0}.restored-sync-review p,.restored-sync-review dt,.restored-sync-message{color:var(--muted);font-size:.88rem;line-height:1.45}.restored-sync-review dl{display:grid;gap:7px;margin:0}
+  .restored-sync-review{display:grid;gap:10px;max-width:680px;padding:14px;border:1px solid var(--line);border-radius:var(--preset-corner, 9px);margin-top:12px}.restored-sync-review h3,.restored-sync-review p,.section-relink-review h4{margin:0}.restored-sync-review p,.restored-sync-review dt,.restored-sync-message{color:var(--muted);font-size:.88rem;line-height:1.45}.restored-sync-review dl{display:grid;gap:7px;margin:0}
   .restored-sync-review dl div { display: flex; flex-wrap: wrap; gap: 2px 10px; }
   .restored-sync-review dt { flex: 1 1 145px; }
   .restored-sync-review dd { flex: 2 1 210px; margin: 0; overflow-wrap: normal; }

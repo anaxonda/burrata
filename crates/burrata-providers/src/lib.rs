@@ -71,6 +71,7 @@ pub mod regional_song_chart;
 pub mod remote_playlists;
 #[cfg(test)]
 mod script_pair_tests;
+pub mod setlistfm;
 pub mod slskd;
 pub mod soulseek_share;
 pub mod source_fallback;
@@ -84,6 +85,8 @@ pub mod lyrics;
 pub mod lyrics_aliases;
 pub mod lyrics_autoplay_metadata;
 pub mod lyrics_discovery;
+pub(crate) mod lyrics_forms;
+pub mod lyrics_further;
 pub mod lyrics_translation;
 pub(crate) mod lyrics_youtube;
 pub mod media;

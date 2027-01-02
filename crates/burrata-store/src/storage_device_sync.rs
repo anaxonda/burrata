@@ -5468,7 +5468,7 @@ impl Store {
         let id = prefs[FAVORITES_KEY]
             .as_str()
             .filter(|id| !id.is_empty())
-            .ok_or("Choose a favorites playlist")?;
+            .ok_or("Choose a playlist for Liked Songs")?;
         let choice = json!({"id": id, "explicit": true});
         let mut conn = self.lock_connection()?;
         let device = sync_device_id_in(&conn)?;
@@ -5611,7 +5611,7 @@ impl Store {
                 )
                 .map_err(err)?;
             return if legacy_members {
-                Err("local favorites have not been collected yet".into())
+                Err("local Liked Songs have not been collected yet".into())
             } else {
                 Ok(())
             };
@@ -5641,7 +5641,7 @@ impl Store {
             .iter()
             .any(|row| !source_records.contains_key(&row.listing_id))
         {
-            return Err("local favorites have not been collected yet".into());
+            return Err("local Liked Songs have not been collected yet".into());
         }
         let mut seen: BTreeSet<String> = ordered_occurrence_rows(tx, target)?
             .into_iter()
@@ -6883,6 +6883,49 @@ mod tests {
             .sync_meta(&format!("unmat:entries|{new}"))
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn a_concert_song_keeps_its_tape_through_sync() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let mut song = track("artist.show.tape.song");
+        song.provider = "relisten".into();
+        song.id = format!("relisten:{}", song.provider_id);
+        song.source_url = "https://relisten.net/fixture-band/1977/05/08?source=tape".into();
+        song.version = Some("Live 1977-05-08".into());
+        song.track_number = Some(3);
+        song.duration_seconds = Some(211.0);
+        song.provenance = json!({"explicitSourceLock": true, "playbackMode": "source",
+            "concert": {"showId": "show", "sourceId": "tape", "position": 3}});
+        a.save_library_tracks(std::slice::from_ref(&song)).unwrap();
+        let playlist = a.create_collection("Tapes").unwrap().id;
+        a.replace_playlist_entries(&playlist, std::slice::from_ref(&song))
+            .unwrap();
+        push(&a, &b);
+        let copy = b.get_track(&song.id).unwrap().unwrap();
+        assert_eq!(
+            (&copy.provider_id, &copy.source_url, &copy.version),
+            (&song.provider_id, &song.source_url, &song.version)
+        );
+        assert_eq!(copy.track_number, Some(3));
+        assert_eq!(copy.provenance["concert"], song.provenance["concert"]);
+        assert_eq!(copy.provenance["explicitSourceLock"], true);
+        assert_eq!(b.list_playlist_occurrences(&playlist).unwrap().len(), 1);
+
+        // An older version edits the playlist and sends the song back without the marks.
+        let mut older = copy.clone();
+        older.title = "Renamed there".into();
+        older.provenance = json!({});
+        b.save_track(&older).unwrap();
+        b.replace_playlist_entries(&playlist, &[track("other"), older])
+            .unwrap();
+        push(&b, &a);
+        let back = a.get_track(&song.id).unwrap().unwrap();
+        assert_eq!(back.provider_id, song.provider_id);
+        assert_eq!(back.provenance["explicitSourceLock"], true);
+        assert_eq!(back.provenance["concert"], song.provenance["concert"]);
+        assert_eq!(a.list_playlist_occurrences(&playlist).unwrap().len(), 2);
     }
 
     #[test]

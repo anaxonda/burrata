@@ -1279,6 +1279,7 @@ pub const ONLINE_STREAM_PROVIDERS: &[&str] = &[
     "monochrome",
     "itunes",
     "deezer",
+    "relisten",
 ];
 
 /// A guest with Search online at a Spotify level that allows `get_remote_track` may play (and, with

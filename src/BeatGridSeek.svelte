@@ -329,16 +329,16 @@
   :global(.app-shell.np-side) .bgs.over .bgs-grid { left: 16px; right: calc(50% + 16px); }
   .bgs.light { color: #1c1a22; --bg-ink: #1c1a22; --bg-soft: rgba(28,26,34,.62); }
   /* Docked (page scrolled): bottom of the screen, opaque, grid in the flow, like the normal playback bar. Placed last in the cascade on purpose. */
-  .bgs.docked { top: auto !important; bottom: 0; box-sizing: border-box; padding: 10px 12px calc(8px + var(--sai-bottom)); border-radius: 14px 14px 0 0;
+  .bgs.docked { top: auto !important; bottom: 0; box-sizing: border-box; padding: 10px 12px calc(8px + var(--sai-bottom)); border-radius: var(--preset-corner, 14px) var(--preset-corner, 14px) 0 0;
     background: color-mix(in srgb, var(--bg-deep) 94%, #000); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); box-shadow: 0 -10px 28px -8px rgba(0,0,0,.45); }
   .bgs.docked.light { background: color-mix(in srgb, var(--bg-accent) 8%, rgb(250 248 246 / .97)); box-shadow: 0 -10px 28px -8px rgba(40,30,60,.25); }
-  .bgs.docked .bgs-grid { position: relative !important; left: auto !important; right: auto !important; top: auto !important; translate: none !important; overflow: hidden; border-radius: 12px; }
+  .bgs.docked .bgs-grid { position: relative !important; left: auto !important; right: auto !important; top: auto !important; translate: none !important; overflow: hidden; border-radius: var(--preset-corner, 12px); }
   .bgs.docked.full .g-slimwrap, .bgs.docked.full .g-times { margin-left: 4px; margin-right: 4px; }
   .bgs.revealed { opacity: 0; pointer-events: none; }
   @media (max-width: PHONE_MAX_WIDTH) { .bgs { width: calc(100% - 32px); } }
   /* Phone landscape with the grid in a bar: the cover fills the left column, so the chrome takes the right column, centred vertically. */
   @media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) { .bgs.bar { left: calc(var(--np-left, 50%) + 12px); right: calc(14px + var(--sai-right)); width: auto; margin: 0; top: 50%; translate: 0 -50%; } }
-  .bgs-grid { position: relative; height: 64px; border-radius: 14px; overflow: hidden; cursor: grab; touch-action: pan-y; outline: none; isolation: isolate;
+  .bgs-grid { position: relative; height: 64px; border-radius: var(--preset-corner, 14px); overflow: hidden; cursor: grab; touch-action: pan-y; outline: none; isolation: isolate;
     background: linear-gradient(180deg, rgba(255,255,255,.09), rgba(255,255,255,.03)), color-mix(in srgb, var(--bg-deep) 58%, rgba(8,8,12,.4));
     box-shadow: inset 0 0 0 1px rgba(255,255,255,.13), inset 0 1px 0 rgba(255,255,255,.18), 0 14px 34px -12px rgba(0,0,0,.5); }
   .bgs.light .bgs-grid { background: linear-gradient(180deg, rgba(255,255,255,.7), rgba(255,255,255,.4)), color-mix(in srgb, var(--bg-accent) 9%, rgba(250,248,246,.7)); box-shadow: inset 0 0 0 1px rgba(255,255,255,.7), 0 12px 30px -12px rgba(40,30,60,.3); }
@@ -347,9 +347,9 @@
   .bgs-grid[aria-disabled="true"] { cursor: default; }
   .bgs-grid::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--bg-blur) 50% 50% / cover; opacity: .2; filter: saturate(1.2); }
   .bgs.light .bgs-grid::before { opacity: .16; }
-  @media (max-width: PHONE_MAX_WIDTH) { .bgs-grid { height: 56px; border-radius: 12px; } }
+  @media (max-width: PHONE_MAX_WIDTH) { .bgs-grid { height: 56px; border-radius: var(--preset-corner, 12px); } }
   .g-trackline { position: absolute; left: 0; top: 0; height: 100%; width: 0; will-change: transform; }
-  .g-nowline { position: absolute; left: 50%; top: 5px; bottom: 5px; width: 2px; margin-left: -1px; border-radius: 2px; background: var(--bg-accent); box-shadow: 0 0 10px 1px var(--bg-accent); pointer-events: none; }
+  .g-nowline { position: absolute; left: 50%; top: 5px; bottom: 5px; width: 2px; margin-left: -1px; border-radius: var(--preset-corner, 2px); background: var(--bg-accent); box-shadow: 0 0 10px 1px var(--bg-accent); pointer-events: none; }
   .g-nowline::before { content: ""; position: absolute; left: 50%; top: -3px; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: var(--bg-accent); }
   .bgs-grid::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(90deg, rgba(8,8,12,.28) 0, transparent 8%, transparent 92%, rgba(8,8,12,.28) 100%); }
   .bgs.light .bgs-grid::after { background: linear-gradient(90deg, rgba(250,248,246,.5) 0, transparent 8%, transparent 92%, rgba(250,248,246,.5) 100%); }
@@ -365,11 +365,11 @@
   .g-sub .g-sep { flex: none; opacity: .6; overflow: visible; line-height: 1.5; }
   .bgs.light .g-title { text-shadow: none; }
   @media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) { .g-title strong { font-size: 16px; } }
-  .g-tip { position: absolute; top: -26px; transform: translateX(-50%); padding: 2px 7px; border-radius: 6px; background: rgba(8,8,12,.82); color: #fff; font-size: 11px; opacity: 0; pointer-events: none; transition: opacity .12s; z-index: 3; }
+  .g-tip { position: absolute; top: -26px; transform: translateX(-50%); padding: 2px 7px; border-radius: var(--preset-corner, 6px); background: rgba(8,8,12,.82); color: #fff; font-size: 11px; opacity: 0; pointer-events: none; transition: opacity .12s; z-index: 3; }
   /* Whole track */
   .g-wc { display: block; position: absolute; left: 0; top: 0; }
   .g-played { position: absolute; left: 0; top: 0; bottom: 0; width: 0; overflow: hidden; }
-  .g-playhead { position: absolute; left: 0; top: 4px; bottom: 4px; width: 1.5px; margin-left: -.75px; border-radius: 2px; background: var(--bg-ink); will-change: transform; pointer-events: none; }
+  .g-playhead { position: absolute; left: 0; top: 4px; bottom: 4px; width: 1.5px; margin-left: -.75px; border-radius: var(--preset-corner, 2px); background: var(--bg-ink); will-change: transform; pointer-events: none; }
   /* Live: beat ticks only */
   .g-ticks { position: absolute; left: 0; top: 50%; height: 12px; margin-top: -6px; will-change: transform; background-image: radial-gradient(circle at 50% 50%, var(--bg-accent) 0 2.6px, transparent 3.2px); background-repeat: repeat-x; background-position: 0 50%; opacity: .85; }
   .g-ticks.g-proj { opacity: .55; pointer-events: none; }
@@ -397,7 +397,7 @@
   .g-slimgap { height: 16px; }
   .g-loadline { position: absolute; inset: -7px 0 auto; color: var(--bg-ink); pointer-events: none; }
   .g-times { position: relative; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin-top: 2px; padding: 0 4px; font-size: 11.5px; color: var(--bg-soft); }
-  .g-cur, .g-dur { background: transparent; border: 0; padding: 4px 6px; margin: -4px -6px; color: var(--bg-ink); font: inherit; cursor: pointer; border-radius: 6px; }
+  .g-cur, .g-dur { background: transparent; border: 0; padding: 4px 6px; margin: -4px -6px; color: var(--bg-ink); font: inherit; cursor: pointer; border-radius: var(--preset-corner, 6px); }
   .g-cur:hover, .g-dur:hover { background: color-mix(in srgb, var(--bg-ink) 10%, transparent); }
   .g-cur { justify-self: start; } .g-right { justify-self: end; display: inline-flex; align-items: center; gap: 14px; }
   .g-info { width: 23ch; text-align: center; letter-spacing: .04em; font-size: 11px; white-space: nowrap; }
@@ -407,6 +407,6 @@
     .paired .g-right { gap: 6px; }
     .paired .g-zoom { padding-inline: 2px; }
   }
-  .g-zoom { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; margin-right: 2px; border: 0; border-radius: 999px; background: color-mix(in srgb, var(--bg-ink) 9%, rgba(255,255,255,.35)); color: var(--bg-ink); font: inherit; font-size: 10.5px; letter-spacing: .06em; cursor: pointer; opacity: 0; transition: opacity .2s; }
+  .g-zoom { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; margin-right: 2px; border: 0; border-radius: var(--preset-corner, 999px); background: color-mix(in srgb, var(--bg-ink) 9%, rgba(255,255,255,.35)); color: var(--bg-ink); font: inherit; font-size: 10.5px; letter-spacing: .06em; cursor: pointer; opacity: 0; transition: opacity .2s; }
   .bgs:hover .g-zoom, .bgs:focus-within .g-zoom, .bgs.touched .g-zoom { opacity: 1; }
 </style>

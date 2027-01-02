@@ -1,6 +1,7 @@
 import { parseReleaseWindow, releaseMatches } from "./release-window";
 import type { Collection, Track } from "./types";
 import { GuestPlaylists, type GuestPlaylist } from "./guest-playlists";
+import { randomUuid } from "./uuid";
 
 /**
  * A browser guest's own playlists as ordinary collections, so the normal Playlists section, playlist page and
@@ -19,6 +20,7 @@ const toCollection = (playlist: GuestPlaylist): Collection => ({
 const localId = (id: string) => id.slice(GUEST_COLLECTION_PREFIX.length);
 
 export class GuestCollections {
+  private removals = new Map<string, { before: GuestPlaylist; after: string[] }>();
   constructor(private readonly store: GuestPlaylists) {}
 
   async list(): Promise<Collection[]> {
@@ -52,6 +54,15 @@ export class GuestCollections {
       case "add_to_collection":
       case "append_playlist_entries": {
         if (!isGuestCollection(id)) return { handled: false };
+        if (Array.isArray(args.undoTokens)) {
+          for (const token of [...args.undoTokens as string[]].reverse()) {
+            const removal = this.removals.get(token);
+            if (!removal) throw new Error("Undo is no longer available.");
+            await this.store.restore(removal.before, removal.after);
+            this.removals.delete(token);
+          }
+          return { handled: true, value: id };
+        }
         const tracks = Array.isArray(args.tracks) ? (args.tracks as Track[]) : [];
         // Explicit ids keep an imported playlist's order and repeats; `tracks` then only supplies the snapshots.
         const ids = Array.isArray(args.trackIds) ? (args.trackIds as string[]) : tracks.map(track => track.id);
@@ -68,7 +79,8 @@ export class GuestCollections {
         if (!isGuestCollection(id)) return { handled: false };
         // Highest first, so earlier removals do not shift the later positions.
         // The list names an entry as the host does: the n-th copy (from 0) of a recording in stored order.
-        const ids = (await this.store.get(localId(id)))?.trackIds ?? [];
+        const before = await this.store.get(localId(id));
+        const ids = before?.trackIds ?? [];
         const named = (Array.isArray(args.entries) ? (args.entries as { trackId: string; ordinal: number }[]) : []).flatMap(entry => {
           let seen = 0;
           const at = ids.findIndex(trackId => trackId === entry.trackId && seen++ === entry.ordinal);
@@ -77,7 +89,9 @@ export class GuestCollections {
         const listed = (Array.isArray(args.positions) ? (args.positions as unknown[]) : []).map(Number).filter(Number.isInteger);
         const positions = [...new Set([...named, ...listed])].filter(at => at >= 0 && at < ids.length).sort((a, b) => b - a);
         for (const position of positions) await this.store.removeAt(localId(id), position);
-        return { handled: true, value: { playlistId: id, removed: positions } };
+        const undoToken = before && positions.length ? randomUuid() : undefined;
+        if (before && undoToken) this.removals.set(undoToken, { before, after: (await this.store.get(localId(id)))?.trackIds ?? [] });
+        return { handled: true, value: { playlistId: id, removed: positions, ...(undoToken ? { undoToken } : {}) } };
       }
       case "move_playlist_entry":
         if (!isGuestCollection(id)) return { handled: false };

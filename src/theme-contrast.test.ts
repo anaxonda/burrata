@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { RAVE_PAPERS, ravePaperColor, type RavePaper } from "./lib/print-theme";
+import { PAGE_BASE, pageColour } from "./lib/page-tone";
+import { RAVE_PAPERS, ravePaperColor, sectionKind, type AppearancePalette, type RavePaper } from "./lib/print-theme";
 
 // Vitest serves CSS imports as empty strings, so read the stylesheets from disk.
 // @ts-ignore node builtin without @types/node
@@ -27,8 +28,12 @@ const light = tokensFor(".app-shell.light", dark);
 
 function parse(value: string, tokens: Record<string, string>): Rgb {
   value = value.trim();
-  const variable = value.match(/^var\((--[\w-]+)\)$/);
-  if (variable) return parse(tokens[variable[1]!]!, tokens);
+  const variable = value.match(/^var\((--[\w-]+)(?:,\s*(.+))?\)$/);
+  if (variable) {
+    const next = tokens[variable[1]!] ?? variable[2];
+    if (next === undefined) throw new Error(`undefined token ${variable[1]}`);
+    return parse(next, tokens);
+  }
   const hex = value.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
   if (hex) {
     const h = hex[1]!.length === 3 ? [...hex[1]!].map(c => c + c).join("") : hex[1]!;
@@ -71,76 +76,107 @@ const pairs: Array<[string, string, number]> = [
   ["var(--danger)", "color-mix(in srgb, var(--danger) 10%, var(--surface))", 4.5],
 ];
 
-describe("theme token contrast (WCAG AA text)", () => {
-  for (const [name, tokens] of [["dark", dark], ["light", light]] as const) {
-    for (const [fg, bg, min] of pairs) {
-      it(`${name}: ${fg} on ${bg}`, () => {
-        const resolved = { ...tokens };
-        // button tokens are computed from the others in each theme
-        for (const key of ["--button-fill", "--button-hover", "--button-down"]) if (!resolved[key]) throw new Error(`missing ${key}`);
-        expect(contrast(parse(fg, resolved), parse(bg, resolved))).toBeGreaterThanOrEqual(min);
-      });
-    }
+// Every appearance as the app applies it: the blocks of style.css in cascade order (a light theme also has .light).
+const pick = (...selectors: string[]) => selectors.reduce((tokens, selector) => {
+  const next = tokensFor(selector, tokens);
+  expect(Object.keys(next).length, selector).toBeGreaterThanOrEqual(Object.keys(tokens).length);
+  return next;
+}, root);
+const RAVE_BOTH = '.app-shell:is([data-theme="rave"], [data-theme="rave-dark"])';
+const MONO_BOTH = '.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"])';
+const OKABE = '.app-shell[data-theme="okabe-ito"]';
+const printed = (palette: string) => pick(".app-shell", ".app-shell.light", ".app-shell[data-print-palette]", `.app-shell[data-print-palette="${palette}"]`);
+const themes: Record<string, Record<string, string>> = {
+  dark, light,
+  lemon: printed("lemon"), rose: printed("rose"), blue: printed("blue"),
+  "okabe-ito": pick(".app-shell", OKABE),
+  "okabe-light": pick(".app-shell", ".app-shell.light", OKABE, '.app-shell.light[data-theme="okabe-ito"]'),
+  monochrome: pick(".app-shell", ".app-shell.light", MONO_BOTH, '.app-shell.light[data-theme="monochrome"]'),
+  "monochrome-dark": pick(".app-shell", MONO_BOTH),
+};
+for (const preset of ["rave", "rave-dark"] as const) {
+  for (const paper of Object.keys(RAVE_PAPERS) as RavePaper[]) {
+    themes[`${preset} ${paper}`] = { ...pick(".app-shell", RAVE_BOTH, `.app-shell[data-theme="${preset}"]`), "--rave-paper": ravePaperColor(paper) };
   }
-});
+}
+const KINDS = ["tracks", "albums", "artists", "playlists", "liked", "radio", "history"];
+const surfaces = ["--base", "--surface", "--raised"];
+const mixed = (colour: string, share: number, other: string) => `color-mix(in srgb, ${colour} ${share}%, ${other})`;
 
-describe("Rave inks, edges and keyboard focus", () => {
-  const rave = tokensFor('.app-shell:is([data-theme="rave"], [data-theme="rave-dark"])');
-  const surfaces = ["var(--base)", "var(--surface)", "var(--raised)"];
-  const checks: Array<[string, string, number]> = [
-    ...pairs,
-    ...surfaces.flatMap((background) => [
-      ...["muted", "accent", "danger", "warning", "success"].map(ink => [`var(--${ink})`, background, 4.5] as [string, string, number]),
-      ["var(--button-edge)", background, 3] as [string, string, number],
-    ]),
-  ];
-  for (const preset of ["rave", "rave-dark"] as const) {
-    for (const paper of Object.keys(RAVE_PAPERS) as RavePaper[]) {
-      it(`${preset} uses readable ${paper} ink and paper combinations`, () => {
-        const tokens = tokensFor(`.app-shell[data-theme="${preset}"]`, { ...rave, "--rave-paper": ravePaperColor(paper) });
-        for (const [foreground, background, minimum] of checks) {
-          expect(contrast(parse(foreground, tokens), parse(background, tokens)), `${foreground} on ${background}`).toBeGreaterThanOrEqual(minimum);
-        }
-        expect(contrast(parse(ravePaperColor(paper), tokens), [0, 0, 0])).toBeGreaterThanOrEqual(4.5);
-      });
-    }
-  }
-});
-
-describe("Okabe–Ito contrast", () => {
-  const dark = tokensFor('.app-shell[data-theme="okabe-ito"]');
-  const light = tokensFor('.app-shell.light[data-theme="okabe-ito"]', dark);
-
-  it("keeps the eight source colors in the palette", () => {
-    expect(["black", "orange", "sky-blue", "green", "yellow", "blue", "vermilion", "purple"].map(name => dark[`--okabe-${name}`]))
-      .toEqual(["#000000", "#e69f00", "#56b4e9", "#009e73", "#f0e442", "#0072b2", "#d55e00", "#cc79a7"]);
+describe("theme token contrast (WCAG AA), all appearances and Rave papers", () => {
+  it("covers the eleven approved themes and the six papers", () => {
+    expect(Object.keys(themes)).toHaveLength(9 + 2 * 6);
   });
 
-  for (const [scheme, tokens] of [["dark", dark], ["light", light]] as const) {
-    it(`${scheme} keeps text, selection, focus and control edges legible`, () => {
-      const checks: Array<[string, string, number]> = [
-        ...pairs,
-        ["var(--okabe-black)", "var(--okabe-purple)", 4.5],
-        ["var(--text)", "color-mix(in srgb, var(--danger) 9%, var(--surface))", 4.5],
-      ];
-      for (const bg of ["var(--base)", "var(--surface)", "var(--raised)"]) {
-        for (const fg of ["muted", "accent", "warning", "success", "danger"]) checks.push([`var(--${fg})`, bg, 4.5]);
-        checks.push(["var(--okabe-focus)", bg, 3], ["var(--button-edge)", bg, 3]);
+  for (const [name, tokens] of Object.entries(themes)) {
+    it(`${name}: text, controls, status, marks, map and kind colours`, () => {
+      const low: string[] = [];
+      const ratio = (fg: string, bg: string) => contrast(parse(fg, tokens), parse(bg, tokens));
+      const check = (fg: string, bg: string, minimum: number) => {
+        const got = ratio(fg, bg);
+        if (got < minimum) low.push(`${fg} on ${bg}: ${got.toFixed(2)} < ${minimum}`);
+      };
+      for (const [fg, bg, minimum] of pairs) check(fg, bg, minimum);
+      for (const bg of surfaces) {
+        check("var(--text)", `var(${bg})`, 4.5);
+        check("var(--muted)", `var(${bg})`, 4.5);
+        check("var(--edge)", `var(${bg})`, 3);
+        check("var(--button-edge)", `var(${bg})`, 3);
       }
-      for (const [foreground, background, minimum] of checks) {
-        expect(contrast(parse(foreground, tokens), parse(background, tokens)), `${foreground} on ${background}`).toBeGreaterThanOrEqual(minimum);
+      for (const bg of ["var(--base)", "var(--surface)"]) {
+        for (const ink of ["accent", "success", "warning", "danger", "info"]) check(`var(--${ink})`, bg, 4.5);
       }
+      // Marks (icons, stripes). Okabe–Ito light keeps the published purple: names there are written in --party-ink.
+      for (const mark of ["heart", "note", ...(name === "okabe-light" ? [] : ["party"])]) check(`var(--${mark})`, "var(--base)", 3);
+      check("var(--party-ink, var(--party))", "var(--base)", 4.5);
+      const selected = mixed("var(--accent)", 12, "var(--base)");
+      check("var(--text)", selected, 4.5);
+      check("var(--muted)", selected, 4.5);
+      if (!name.startsWith("rave") && !name.startsWith("monochrome")) {
+        for (const status of ["success", "warning"]) check(`var(--${status})`, mixed(`var(--${status})`, 13, "var(--base)"), 4.5);
+      }
+      // A map pin stands out by its fill or by its outline (Okabe–Ito's published green needs the outline).
+      for (const ground of ["var(--map-water)", "var(--map-land)"]) {
+        const got = Math.max(ratio("var(--map-pin)", ground), ratio("var(--map-pin-edge)", ground));
+        if (got < 3) low.push(`map pin on ${ground}: ${got.toFixed(2)} < 3`);
+      }
+      // Kind colours. Monochrome has none; in Rave they are the papers themselves.
+      if (!name.startsWith("monochrome")) for (const kind of KINDS) {
+        const colour = `var(--k-${kind})`;
+        if (name.startsWith("rave-dark")) check(colour, "#000000", 4.5);
+        else if (name.startsWith("rave")) check("#000000", colour, 4.5);
+        else if (name.startsWith("okabe")) check(name === "okabe-ito" && kind === "tracks" ? "#ffffff" : "#000000", colour, 3);
+        else {
+          check(colour, mixed(colour, 20, "var(--surface)"), 3);
+          check(colour, "var(--base)", 4.5);
+        }
+      }
+      expect(low).toEqual([]);
     });
   }
+
+  it("keeps Okabe–Ito to the published colours", () => {
+    for (const name of ["okabe-ito", "okabe-light"]) {
+      expect(["black", "orange", "sky-blue", "green", "yellow", "blue", "vermilion", "purple"].map(colour => themes[name]![`--okabe-${colour}`]))
+        .toEqual(["#000000", "#e69f00", "#56b4e9", "#009e73", "#f0e442", "#0072b2", "#d55e00", "#cc79a7"]);
+    }
+  });
+
+  it("paints the page around the app in each theme's base colour", () => {
+    const light = new Set(["light", "okabe-light"]);
+    for (const [name, tokens] of Object.entries(themes)) {
+      const [theme, paper] = name.split(" ") as [string, RavePaper?];
+      const palette = (theme === "dark" || theme === "light" ? null : theme === "okabe-light" ? "okabe-ito" : theme) as AppearancePalette | null;
+      const shown = pageColour(light.has(theme) ? "light" : "dark", null, true, palette, paper ?? "yellow");
+      expect(parse(shown, {}), name).toEqual(parse(tokens["--base"]!, tokens));
+    }
+    expect(Object.keys(PAGE_BASE)).toEqual(["dark", "light"]);
+  });
 });
 
-describe("Monochrome contrast", () => {
-  const dark = tokensFor('.app-shell:is([data-theme="monochrome"], [data-theme="monochrome-dark"])');
-  const light = tokensFor('.app-shell.light[data-theme="monochrome"]', dark);
-
-  it("desaturates blurred banners and record faces in both monochrome themes", () => {
-    expect(dark["--ambient-saturation"]).toBe("0");
-    expect(light["--ambient-saturation"]).toBe("0");
+describe("Monochrome", () => {
+  it("desaturates blurred banners and record faces", () => {
+    for (const name of ["monochrome", "monochrome-dark"]) expect(themes[name]!["--ambient-saturation"]).toBe("0");
     const face = ".hero-art.record.label-cover:not(.soft-face)";
     for (const [component, selector, fallback] of [
       ["ArtistBanner", ".artist-banner::before", "1"],
@@ -156,18 +192,22 @@ describe("Monochrome contrast", () => {
     }
   });
 
-  for (const [scheme, tokens] of [["dark", dark], ["light", light]] as const) {
-    it(`${scheme} uses neutral tones and keeps labels and edges readable`, () => {
-      for (const property of ["base", "surface", "raised", "text", "muted", "line", "accent", "accent-ink", "danger", "warning", "success"]) {
-        const [r, g, b] = parse(tokens[`--${property}`]!, tokens);
-        expect(r, property).toBe(g);
-        expect(g, property).toBe(b);
+  it("uses only neutral tones", () => {
+    for (const name of ["monochrome", "monochrome-dark"]) {
+      for (const [token, value] of Object.entries(themes[name]!)) {
+        if (!/^#[0-9a-f]{6}$/i.test(value) || token.startsWith("--okabe")) continue;
+        const [r, g, b] = parse(value, themes[name]!);
+        expect([g, b], `${name} ${token}`).toEqual([r, r]);
       }
-      for (const [foreground, background, minimum] of [...pairs, ["var(--line)", "var(--raised)", 3] as const]) {
-        expect(contrast(parse(foreground, tokens), parse(background, tokens)), `${foreground} on ${background}`).toBeGreaterThanOrEqual(minimum);
-      }
-    });
-  }
+    }
+  });
+});
+
+describe("no component reads a colour variable that nothing defines", () => {
+  it("has no --bg, --surface-hover, --accent-soft or --hover", () => {
+    const used = Object.entries(svelte).filter(([, text]) => /var\(--(bg|surface-hover|accent-soft|hover)(?![\w-])/.test(text)).map(([name]) => name);
+    expect(used).toEqual([]);
+  });
 });
 
 describe("Library and Track Info status colours", () => {
@@ -237,5 +277,18 @@ describe("accent backgrounds always use the accent ink", () => {
       }
     }
     expect(offenders).toEqual([]);
+  });
+});
+
+describe("kinds and states are not told by colour alone", () => {
+  it("gives the Library sections, tabs and result headings one kind each", () => {
+    expect(["tracks", "works", "artists", "folders", "concerts", "notes", "videos"].map(sectionKind))
+      .toEqual(["tracks", "albums", "artists", "playlists", "radio", "history", undefined]);
+  });
+  it("marks a missing file as an amber warning with its own symbol", () => {
+    const styles = strip(svelte["./TrackList.svelte"]!);
+    expect(styles).toContain(".local-asset-status.local-asset-missing{color:var(--warning);");
+    expect(styles).toContain('.local-asset-status.local-asset-missing::before{content:"▲ "}');
+    expect(styles).not.toMatch(/\.local-asset-missing\{[^}]*--danger/);
   });
 });

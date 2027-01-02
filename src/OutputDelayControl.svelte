@@ -110,7 +110,7 @@
   :global(#output-delay) .od :global(.timing-adjust) { max-width:360px }
   h3 small { font-weight:400 }
   h3,p { margin:0; font-size:inherit }
-  .od-error { color:#ffb4a8 }
+  .od-error { color:var(--danger) }
   .od-actions button,.od-confirm button { width:auto; padding:4px 8px; min-height:44px; justify-content:center }
   .od-actions button { flex:1 0 auto; width:auto !important; margin:0; font-size:13px }
   small,.dm-beatinfo { color:var(--muted); font-size:12px }

@@ -145,7 +145,7 @@
       {/if}
       {#if loaded && error !== "unsupported" && error !== "denied" && (loaded.nextCursor || pageCount > 1)}
         <button type="button" aria-disabled={loading || !loaded.nextCursor} onclick={() => void load()}>
-          {error === "retry" ? "Retry loading more versions" : loaded.nextCursor ? "Load more versions" : "No more pages"}
+          {error === "retry" ? "Retry loading more versions" : loaded.nextCursor ? "Load more versions" : "All versions shown"}
         </button>
       {/if}
     </section>

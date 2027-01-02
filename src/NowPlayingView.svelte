@@ -411,16 +411,16 @@
     width: min(100%, 1000px, var(--cover-height));
     min-width: 0;
     aspect-ratio: 1;
-    border-radius: 16px;
+    border-radius: var(--preset-corner, 16px);
     overflow: hidden;
-    box-shadow: 0 18px 60px #0003;
+    box-shadow: var(--cover-shadow, 0 18px 60px #0003);
   }
   /* One ambient backdrop for every Now Playing layout: the blurred cover over the whole screen under a scrim (theme colours),
      so text and controls keep their contrast in dark and light. The phone landscape controls column is transparent over it. */
   .np-backdrop { position: fixed; inset: 0; z-index: 54; overflow: hidden; pointer-events: none; background: var(--base, #101512); }
   /* The same square crop as the visible cover (object-fit: cover), scaled up to cover the whole screen: the black side bars of 16:9
      thumbnails never reach the backdrop. */
-  .np-backdrop-crop { position: absolute; left: 50%; top: 50%; width: max(100vw, 100dvh); height: max(100vw, 100dvh); transform: translate(-50%, -50%); overflow: hidden; opacity: var(--np-dark-op, .5); }
+  .np-backdrop-crop { position: absolute; left: 50%; top: 50%; width: max(100vw, 100dvh); height: max(100vw, 100dvh); transform: translate(-50%, -50%); overflow: hidden; opacity: calc(var(--np-dark-op, .5) * var(--wash, 1)); }
   /* Slow Plexamp/Apple-Music-like drift of the ambient background: transform only, long cycles, no jumps. */
   .np-backdrop.drifting .np-backdrop-crop { will-change: transform; animation: np-drift var(--np-drift, 70s) steps(var(--np-drift-steps, 560), end) infinite alternate; }
   /* 8 steps a second: the drift moves a fraction of a pixel per step (invisible), but a screen-sized layer is re-composited 8x, not 60x, a second (software compositing: ~62% -> ~12% of a core). */
@@ -435,12 +435,12 @@
   .np-backdrop-crop img { width: 100%; height: 100%; object-fit: cover; filter: blur(60px) saturate(var(--ambient-saturation, 1.2)); }
   .np-backdrop::after { content: ""; position: absolute; inset: 0; background: linear-gradient(color-mix(in srgb, var(--base, #101512) var(--np-veil-top, 45%), transparent), color-mix(in srgb, var(--base, #101512) var(--np-veil-bottom, 85%), transparent)); }
   /* Light theme: a clearly visible pastel of the cover (not a white wash); the base shows through only softly. */
-  :global(.app-shell.light) .np-backdrop-crop { opacity: var(--np-light-op, .5); }
+  :global(.app-shell.light) .np-backdrop-crop { opacity: calc(var(--np-light-op, .5) * var(--wash, 1)); }
   :global(.app-shell.light) .np-backdrop-crop img { filter: blur(60px) saturate(var(--ambient-saturation, 1.1)) brightness(1.12); }
   :global(.app-shell.light) .np-backdrop::after { background: linear-gradient(rgba(255,255,255,.05), rgba(255,255,255,.42)); }
   /* In Now Playing the playback bar is translucent so the ambient backdrop runs edge to edge beneath it (no seam); a soft local scrim keeps text legible. */
   :global(.app-shell.np-open > footer.player) { background: linear-gradient(transparent, color-mix(in srgb, var(--base, #101512) 40%, transparent)) !important; border-top-color: transparent !important; box-shadow: none !important; backdrop-filter: none; }
-  :global(.app-shell.light.np-open footer.player) { background: linear-gradient(transparent, rgba(255,255,255,.4)) !important; }
+  :global(.app-shell.light.np-open footer.player) { background: linear-gradient(transparent, color-mix(in srgb, #fff calc(40% * var(--wash, 1)), transparent)) !important; }
   @media (prefers-reduced-transparency: reduce), (prefers-reduced-data: reduce) { .np-backdrop-crop { display: none; } }
   /* ARTWORK MOTION RULES (spinning record, background drift, beat views). Priority: never jarring.
      - Speed changes, start and stop ease over >= 1 s; no jumps when the track changes.
@@ -470,7 +470,7 @@
   /* overflow:hidden on the stage clipped the cover glow into a hard horizontal edge (the y≈426 seam on phones). */
   :global(.app-shell.phone) .artwork-stage, :global(.app-shell.np-gridbar) .artwork-stage { overflow: visible; }
   /* A big dark shadow is clipped flat by the Now Playing view's bottom edge (olive seam on pastel backdrops): keep it inside the gap. */
-  :global(.app-shell.light) .hero-art:not(.record) { box-shadow: 0 2px 20px rgba(60, 30, 70, .2); }
+  :global(.app-shell.light) .hero-art:not(.record) { box-shadow: var(--cover-shadow, 0 2px 20px rgba(60, 30, 70, .2)); }
   :global(.app-shell.phone) .artwork-stage :global(.artwork-ambient), :global(.app-shell.light) .artwork-stage :global(.artwork-ambient) { display: none; }
   /* Light theme backdrop: oversize the blurred crop so its faded edges stay off-screen (no grey bands), and use a pale cover-tinted base instead of the dark one. */
   :global(.app-shell.light) .np-backdrop { background: color-mix(in srgb, var(--base, #d8d4d8) 22%, #fff); }
@@ -478,8 +478,8 @@
   /* Vinyl sheen: fixed light that stays put while the disc turns (it is a sibling of the rotating disc), groove texture and rim shadow. */
   /* Sideways they follow the stage (justify-items), like the cover: small phones put it on the left. */
   .hero-art, .record-sheen, .record-shadow { grid-area: 1 / 1; }
-  .record-shadow { width: min(100%, 1000px, var(--cover-height)); aspect-ratio: 1; border-radius: 50%; pointer-events: none; align-self: center; box-shadow: 0 18px 60px #0006; will-change: transform; /* its own layer: otherwise the wide blur is painted again while the disc turns */ }
-  :global(.app-shell.light) .record-shadow { box-shadow: 0 2px 20px rgba(60, 30, 70, .2); }
+  .record-shadow { width: min(100%, 1000px, var(--cover-height)); aspect-ratio: 1; border-radius: 50%; pointer-events: none; align-self: center; box-shadow: var(--cover-shadow, 0 18px 60px #0006); will-change: transform; /* its own layer: otherwise the wide blur is painted again while the disc turns */ }
+  :global(.app-shell.light) .record-shadow { box-shadow: var(--cover-shadow, 0 2px 20px rgba(60, 30, 70, .2)); }
   .record-sheen { z-index: 1; width: min(100%, 1000px, var(--cover-height)); aspect-ratio: 1; border-radius: 50%; pointer-events: none; align-self: center;
     background:
       conic-gradient(from 28deg, transparent 0 5%, rgba(255,255,255,.16) 10%, transparent 17%, transparent 50%, rgba(255,255,255,.11) 60%, transparent 68%),
@@ -492,7 +492,7 @@
   /* Double tap on the artwork: no browser zoom or selection under the two taps. */
   .artwork-stage.double-tap { touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
   /* Its hint sits over the tapped third without taking room; its own dark pill reads over any cover. */
-  .skip-hint { position: absolute; top: 50%; z-index: 3; translate: -50% -50%; padding: 10px 16px; border-radius: 999px; background: rgba(8,8,12,.78); box-shadow: 0 0 0 1px rgba(255,255,255,.35); color: #fff; font-size: 17px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; animation: skip-hint-in .12s ease-out; }
+  .skip-hint { position: absolute; top: 50%; z-index: 3; translate: -50% -50%; padding: 10px 16px; border-radius: var(--preset-corner, 999px); background: rgba(8,8,12,.78); box-shadow: 0 0 0 1px rgba(255,255,255,.35); color: #fff; font-size: 17px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; animation: skip-hint-in .12s ease-out; }
   .skip-hint.left { left: 16.667%; }
   .skip-hint.right { left: 83.333%; }
   .skip-hint.still { animation: none; }
@@ -570,7 +570,7 @@
     padding: 0;
     gap: 16px;
   }
-  .recording{width:100%;box-sizing:border-box;align-self:stretch;max-width:650px;margin:16px auto 0;position:relative;padding-right:55px}.recording h1{font-size:clamp(22px,3vw,36px);margin:0 0 10px;overflow-wrap:anywhere}.artist-link,.album-link{display:block;max-width:100%;text-align:left;white-space:normal;overflow-wrap:anywhere}.artist-link,.artist-caption{font-size:18px}.artist-caption{margin:0}.album-link,.album-caption{font-size:14px;color:var(--muted);margin:8px 0 0}.favorite{position:absolute;right:0;top:8px;background:transparent;border:0;color:var(--accent);font-size:30px}.cards{align-items:start;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-top:24px}.right-cards{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:18px}article{background:var(--surface);border-radius:18px;padding:28px;min-width:0}.lyrics-card{grid-column:1/-1}h2{font-size:24px;margin:0 0 22px}p{line-height:1.6;color:var(--muted);overflow-wrap:anywhere}.credit-name{color:var(--text);margin:18px 0 2px}small{color:var(--muted)}.subtle{background:transparent;border:0;color:var(--muted);padding:0;font-size:13px;cursor:pointer}.card-heading{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:16px}.next-track{display:flex;align-items:center;gap:16px}.next-art{width:64px;height:64px;flex-shrink:0;border-radius:5px;overflow:hidden}.next-track strong{overflow-wrap:anywhere}.next-track p{margin:5px 0 0}button:hover:not(:disabled){text-decoration:underline}button:focus-visible{outline:2px solid var(--accent);outline-offset:5px}@media(max-width: PHONE_MAX_WIDTH){.content{width:calc(100% - 36px)}}@media(max-height:600px){.recording{margin-top:12px}.recording h1{font-size:18px;line-height:1.15;margin-bottom:6px}.artist-link,.artist-caption{font-size:15px}.album-link,.album-caption{font-size:12px;margin-top:5px}}
+  .recording{width:100%;box-sizing:border-box;align-self:stretch;max-width:650px;margin:16px auto 0;position:relative;padding-right:55px}.recording h1{font-size:clamp(22px,3vw,36px);margin:0 0 10px;overflow-wrap:anywhere}.artist-link,.album-link{display:block;max-width:100%;text-align:left;white-space:normal;overflow-wrap:anywhere}.artist-link,.artist-caption{font-size:18px}.artist-caption{margin:0}.album-link,.album-caption{font-size:14px;color:var(--muted);margin:8px 0 0}.favorite{position:absolute;right:0;top:8px;background:transparent;border:0;color:var(--accent);font-size:30px}.cards{align-items:start;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-top:24px}.right-cards{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:18px}article{background:var(--surface);border-radius:var(--preset-corner, 18px);padding:28px;min-width:0}.lyrics-card{grid-column:1/-1}h2{font-size:24px;margin:0 0 22px}p{line-height:1.6;color:var(--muted);overflow-wrap:anywhere}.credit-name{color:var(--text);margin:18px 0 2px}small{color:var(--muted)}.subtle{background:transparent;border:0;color:var(--muted);padding:0;font-size:13px;cursor:pointer}.card-heading{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:16px}.next-track{display:flex;align-items:center;gap:16px}.next-art{width:64px;height:64px;flex-shrink:0;border-radius:var(--preset-corner, 5px);overflow:hidden}.next-track strong{overflow-wrap:anywhere}.next-track p{margin:5px 0 0}button:hover:not(:disabled){text-decoration:underline}button:focus-visible{outline:2px solid var(--accent);outline-offset:5px}@media(max-width: PHONE_MAX_WIDTH){.content{width:calc(100% - 36px)}}@media(max-height:600px){.recording{margin-top:12px}.recording h1{font-size:18px;line-height:1.15;margin-bottom:6px}.artist-link,.artist-caption{font-size:15px}.album-link,.album-caption{font-size:12px;margin-top:5px}}
   @container (max-width: 630px) {
     .cards { grid-template-columns: minmax(0, 1fr); }
     .lyrics-card { grid-column: auto; }
@@ -582,7 +582,7 @@
   .artwork-menu summary::-webkit-details-marker{display:none}
   .artwork-menu summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
   .artwork-choice{position:absolute;top:calc(100% + 4px);right:0;display:grid;gap:2px;margin:0;width:210px;max-width:calc(100vw - 110px);box-sizing:border-box}
-  .hero-art.both-art{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:min(100%,1200px,calc(2 * var(--cover-height) + 12px));aspect-ratio:auto;gap:12px;overflow:visible;box-shadow:none;border-radius:0}.hero-art.both-art > :global(*){width:100%;min-width:0;height:auto;aspect-ratio:1;justify-self:center;border-radius:12px;overflow:hidden;object-fit:cover}
+  .hero-art.both-art{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:min(100%,1200px,calc(2 * var(--cover-height) + 12px));aspect-ratio:auto;gap:12px;overflow:visible;box-shadow:none;border-radius:0}.hero-art.both-art > :global(*){width:100%;min-width:0;height:auto;aspect-ratio:1;justify-self:center;border-radius:var(--preset-corner, 12px);overflow:hidden;object-fit:cover}
   .artist-card :global(.artist-name){max-width:100%;white-space:normal;overflow-wrap:anywhere}
   .hero-art > img.detected-artwork{width:100%;height:100%;object-fit:cover}
   .hero-art.full-artwork > img.detected-artwork{object-fit:contain}

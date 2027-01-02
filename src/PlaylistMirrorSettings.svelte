@@ -1,7 +1,7 @@
 <script lang="ts">
+  import { sheetDialog } from "./lib/sheet-dialog";
   import SettingChoice from "./SettingChoice.svelte";
 import { compareTrackText } from "./lib/track-sort";
-  import { modalDialog } from "./lib/modal-dialog";
   import { untrack } from "svelte";
   import type { Collection, PlaylistMirrorOptions, PlaylistMirrorOptionsView } from "./lib/types";
 
@@ -95,7 +95,7 @@ import { compareTrackText } from "./lib/track-sort";
   }
 </script>
 
-<dialog use:modalDialog={onClose} class="playlist-mirror-dialog" aria-label="Playlist file settings" aria-modal="true">
+<dialog use:sheetDialog={onClose} class="playlist-mirror-dialog" aria-label="Playlist file settings" aria-modal="true">
   <header>
     <h2>Playlist file settings</h2>
     <button type="button" aria-label="Close playlist file settings" onclick={onClose}>×</button>
@@ -114,11 +114,11 @@ import { compareTrackText } from "./lib/track-sort";
       <span><strong>Include local and online media links</strong><small>Write media paths and links for local and online audio.</small></span>
     </label>
     <label class="settings-option">
-      <input type="checkbox" aria-label="Include yt-dlp search fallback in this playlist file" checked={resolved("includeYtdlpSearch")} onchange={(event) => setResolved("includeYtdlpSearch", event.currentTarget.checked)} disabled={saving} />
-      <span><strong>Include yt-dlp search fallback</strong><small>Add a search fallback for playlist entries without an available media link.</small></span>
+      <input type="checkbox" aria-label="Add a search for songs without a link to this playlist file" checked={resolved("includeYtdlpSearch")} onchange={(event) => setResolved("includeYtdlpSearch", event.currentTarget.checked)} disabled={saving} />
+      <span><strong>Add a search for songs without a link</strong><small>Some players use it to find the song online when it is played.</small></span>
     </label>
     {#if draft.included && !resolved("includeMediaLinks") && !resolved("includeYtdlpSearch")}
-      <p class="playlist-mirror-metadata-note">This copy will contain playlist metadata only. Enable media links or the search fallback to include audio references.</p>
+      <p class="playlist-mirror-metadata-note">This copy will contain playlist metadata only. Turn on media links or the search to include the audio.</p>
     {/if}
     {#if draft.includeMediaLinks !== null || draft.includeYtdlpSearch !== null}
       <button type="button" class="secondary" disabled={saving} onclick={useDefaults}>Use current defaults</button>
@@ -139,7 +139,7 @@ import { compareTrackText } from "./lib/track-sort";
 </dialog>
 
 <style>
-  .playlist-mirror-dialog { margin:auto; width: min(480px, calc(100vw - 32px)); max-height: min(80vh, 680px); overflow: auto; border: 1px solid var(--line); border-radius: 14px; padding: 20px; color: var(--text); background: var(--panel); box-shadow: 0 20px 70px #0008; }
+  .playlist-mirror-dialog { margin:auto; width: min(480px, calc(100vw - 32px)); max-height: min(80vh, 680px); overflow: auto; border: 1px solid var(--line); border-radius: var(--preset-corner, 14px); padding: 20px; color: var(--text); background: var(--panel); box-shadow: 0 20px 70px #0008; }
   .playlist-mirror-dialog::backdrop { background:#0009; }
   header, footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   header h2 { margin: 0; font-size: 18px; }
@@ -148,7 +148,7 @@ import { compareTrackText } from "./lib/track-sort";
   .settings-option { display: flex; flex-direction:row; gap: 10px; align-items: flex-start; padding: 12px 0; }
   .settings-option span { display: grid; gap: 4px; }
   .settings-option small, .playlist-mirror-metadata-note { color: var(--muted); }
-  .playlist-mirror-metadata-note { padding: 10px; border-radius: 8px; background: var(--raised); }
+  .playlist-mirror-metadata-note { padding: 10px; border-radius: var(--preset-corner, 8px); background: var(--raised); }
   footer { justify-content: flex-end; margin-top: 18px; }
-  select { color: inherit; background: var(--raised); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  select { color: inherit; background: var(--raised); border: 1px solid var(--line); border-radius: var(--preset-corner, 8px); padding: 8px 10px; }
 </style>

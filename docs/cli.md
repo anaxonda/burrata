@@ -127,7 +127,9 @@ burrata-cli --read-only concerts songs ARTIST_ID 'Song title'
 `--cursor` or `--offset` exactly as shown for the next page and keep the original
 filters. Use `--format json` to see the available years, all song performance
 examples returned and the complete metadata for each recording source. Show
-details group the tracklists by source and include public Relisten links.
+details group the tracklists by source and include public Relisten links. When
+song names are missing and a setlist.fm key is saved, the answer says so; add
+`--setlist` to `concerts show` to fill them.
 
 If Relisten has no song index for the artist, pass up to four exact shows you
 have inspected using `--viewed-shows 1977-05-08=SHOW_ID,1977-05-09=OTHER_ID`.

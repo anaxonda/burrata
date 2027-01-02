@@ -146,7 +146,7 @@
   .artist-history-controls > :global(.list-header) { position:static; }
   .history-summary { display:flex; flex-wrap:wrap; gap:.4rem 1.25rem; align-items:baseline; font-size:13px; color:var(--muted,#a3a8ae); }
   .history-summary strong { color:var(--text,inherit); font-weight:600; }
-  .most-played { padding:.55rem .8rem; border:1px solid var(--border,#383d43); border-radius:8px; }
+  .most-played { padding:.55rem .8rem; border:1px solid var(--border,#383d43); border-radius:var(--preset-corner, 8px); }
   .most-played > summary { cursor:pointer; font-size:13px; color:var(--muted,#a3a8ae); }
   .most-played ol { list-style:none; margin:.6rem 0 0; padding:0; display:flex; flex-direction:column; gap:.3rem; }
   .most-played li { display:flex; gap:.6rem; align-items:baseline; min-width:0; font-size:13px; }

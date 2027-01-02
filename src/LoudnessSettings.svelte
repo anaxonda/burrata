@@ -96,5 +96,5 @@
   p{margin:0 0 6px;color:var(--muted,#a3a8ae);font-size:12px;line-height:1.45}
   .loudness-status{padding-left:2px}
   .loudness-error{color:var(--danger,#ff8c8c)}
-  .analysis-status{display:grid;gap:.4rem;margin:4px 0 8px;padding:.65rem;border:1px solid var(--line,#454a50);border-radius:7px}.analysis-status div{display:flex;gap:.5rem}.analysis-status progress{width:100%}
+  .analysis-status{display:grid;gap:.4rem;margin:4px 0 8px;padding:.65rem;border:1px solid var(--line,#454a50);border-radius:var(--preset-corner, 7px)}.analysis-status div{display:flex;gap:.5rem}.analysis-status progress{width:100%}
 </style>

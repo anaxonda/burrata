@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { autoPage } from "./lib/auto-page";
   import ChapterLink from "./ChapterLink.svelte";
   import { chapterOrigin } from "./lib/chapter-origin";
   import PageError from "./PageError.svelte";
@@ -270,7 +271,7 @@
     {/each}
   </ul>
   {#if !rows.length && !loading && loadedOnce && !failure}<EmptyState title={status === "all" && !filters.query ? "Your queue is clear" : "No downloads match"} hint="Choose a recording, compare its sources, then start a download." />{/if}
-  {#if total > items.length}<button type="button" class="download-list-more" onclick={() => void load(true)} disabled={loading}>Load more</button>{/if}
+  {#if total > items.length}<button type="button" class="download-list-more" use:autoPage={{ key: items.length, enabled: !loading && !failure, onMore: () => load(true) }} onclick={() => void load(true)} disabled={loading}>Load more</button>{/if}
   {#if menu}<ActionSheet class="download-menu" label={`Actions for ${downloadTitle(menu.job)}`} title={downloadTitle(menu.job)} closeLabel="Close download actions" anchorRect={menu.rect} groups={rowGroups(menu.job)} onClose={() => menu = null} />{/if}
 </section>
 
@@ -290,8 +291,10 @@
   :global(.app-shell.phone) .download-list-bar button:last-of-type:nth-of-type(odd) { grid-column: 1 / -1; }
   .download-rows { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
   .download-row-status { font-size: 12px; font-weight: 600; }
-  .download-row-status[data-status="failed"], .download-row-status[data-status="missing"] { color: #d14; }
-  .download-row-status[data-status="done"] { color: #2e9e5b; }
+  .download-row-status[data-status="failed"], .download-row-status[data-status="missing"] { color: var(--danger); }
+  .download-row-status[data-status="failed"]::before, .download-row-status[data-status="missing"]::before { content: "✕ "; }
+  .download-row-status[data-status="done"] { color: var(--success); }
+  .download-row-status[data-status="done"]::before { content: "✓ "; }
   progress { width: 100%; height: 5px; }
   .download-row-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .download-row-actions button { min-height: 32px; padding-inline: .6rem; font-size: 12px; }

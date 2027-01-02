@@ -1,8 +1,8 @@
 <script lang="ts">
+  import { sheetDialog } from "./lib/sheet-dialog";
   import UndoNotice from "./UndoNotice.svelte";
   import { isRemoved, removeWithUndo, undoRemoval, undoState } from "./lib/undo-removal.svelte";
   import ConflictTexts from "./ConflictTexts.svelte";
-  import { modalDialog } from "./lib/modal-dialog";
   import { formatSeekTime } from "./lib/seek-preview";
   import { noteTargetArgs, noteTargetTitle, trackEditorContext, type NoteEditorRequest } from "./lib/note-editor";
   import { defaultNoteLevel, noteFor, noteLevelChoices, removeNote, saveNote, type NoteLevel } from "./lib/notes";
@@ -66,7 +66,7 @@
   const focusField = (node: HTMLElement) => queueMicrotask(() => node.focus());
 </script>
 
-<dialog class="note-dialog" aria-labelledby={titleId} use:modalDialog={onClose}>
+<dialog class="note-dialog" aria-labelledby={titleId} use:sheetDialog={onClose}>
   <form onsubmit={save}>
     <h2 id={titleId}>{existing ? "Edit note" : "Add note"}</h2>
     <p class="note-target">{noteTargetTitle(request)}</p>
@@ -92,11 +92,11 @@
 </dialog>
 
 <style>
-  .note-dialog{width:min(480px,calc(100% - 32px));max-height:calc(100dvh - 32px - var(--sai-top));overflow:auto;padding:20px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--text)}
+  .note-dialog{width:min(480px,calc(100% - 32px));max-height:calc(100dvh - 32px - var(--sai-top));overflow:auto;padding:20px;border:1px solid var(--line);border-radius:var(--preset-corner, 12px);background:var(--surface);color:var(--text)}
   .note-dialog form{display:grid;gap:12px}
   .note-dialog h2{margin:0;font-size:16px}
   .note-target{margin:0;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
-  fieldset{display:grid;gap:6px;margin:0;padding:8px 10px;border:1px solid var(--line);border-radius:8px}
+  fieldset{display:grid;gap:6px;margin:0;padding:8px 10px;border:1px solid var(--line);border-radius:var(--preset-corner, 8px)}
   legend{padding:0 4px;font-size:12px;color:var(--muted)}
   .level{display:flex;gap:8px;align-items:flex-start;font-size:13px}
   .level small{display:block;color:var(--muted);font-size:11px}

@@ -294,7 +294,7 @@
 <style>
   :global(.remote-account-panel) { container-type:inline-size; min-width:0; }
   .managed-provider { padding:10px 0; }
-  .native-access-paused { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:10px 0; padding:10px 12px; border:1px solid var(--line); border-radius:8px; }
+  .native-access-paused { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:10px 0; padding:10px 12px; border:1px solid var(--line); border-radius:var(--preset-corner, 8px); }
   .native-access-paused p { flex:1; margin:0; font-size:12px; }
   .managed-provider summary { cursor:pointer; font-size:12px; font-weight:600; }
   .managed-provider > p { margin:7px 0; color:var(--muted); font-size:12px; line-height:1.45; }
@@ -303,7 +303,7 @@
   .remote-account-intro p { margin:4px 0 0 !important; }
   .remote-account-intro p,.remote-account-card p { margin:5px 0 0; color:var(--muted); font-size:12px; line-height:1.45; }
   .remote-account-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
-  .remote-account-card { min-width:0; display:grid; align-content:start; gap:8px; padding:12px; border:1px solid var(--line); border-radius:9px; background:var(--surface); }
+  .remote-account-card { min-width:0; display:grid; align-content:start; gap:8px; padding:12px; border:1px solid var(--line); border-radius:var(--preset-corner, 9px); background:var(--surface); }
   .remote-account-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; }
   .remote-account-heading h3 { min-width:0; margin:0; font-size:14px; }
   .remote-account-state { flex:none; color:var(--muted); font-size:10px; }
@@ -316,7 +316,7 @@
   .write-sync-setting { display:flex; flex-direction:row; gap:8px; align-items:flex-start; font-size:12px; line-height:1.4; }
   .write-sync-setting input { width:16px; height:16px; min-width:16px; padding:0; flex:0 0 16px; margin:2px 0 0; }
   .remote-account-message { overflow-wrap:anywhere; color:var(--warning,#d39c45)!important; }
-  .handoff-code-copy { overflow-wrap:anywhere; padding:8px; border:1px solid var(--line); border-radius:7px; background:var(--raised); }
+  .handoff-code-copy { overflow-wrap:anywhere; padding:8px; border:1px solid var(--line); border-radius:var(--preset-corner, 7px); background:var(--raised); }
   .handoff-code-copy code { user-select:all; font-weight:700; letter-spacing:.08em; }
   @container (max-width:430px) { .remote-account-grid { grid-template-columns:minmax(0,1fr); } }
 </style>

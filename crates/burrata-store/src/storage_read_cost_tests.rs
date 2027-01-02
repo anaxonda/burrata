@@ -1,0 +1,239 @@
+use super::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+/// SQLite virtual-machine steps, in thousands, that `work` costs on every
+/// connection of the store: rows looked at, without timing noise.
+fn steps(store: &Store, work: impl FnOnce()) -> u64 {
+    let count = Arc::new(AtomicU64::new(0));
+    let watch = |handler: Option<Arc<AtomicU64>>| {
+        let connections = std::iter::once(&store.connection).chain(store.read_connections.iter());
+        for connection in connections {
+            let connection = connection.lock().unwrap();
+            match handler.clone() {
+                Some(count) => connection.progress_handler(
+                    100,
+                    Some(move || {
+                        count.fetch_add(1, Ordering::Relaxed);
+                        false
+                    }),
+                ),
+                None => connection.progress_handler(0, None::<fn() -> bool>),
+            }
+        }
+    };
+    watch(Some(count.clone()));
+    work();
+    watch(None);
+    count.load(Ordering::Relaxed)
+}
+
+/// A library of `files` saved files that are all missing from disk (the dear
+/// case: every read also looks for a shared copy) and one playlist of ten.
+fn library(files: usize) -> (tempfile::TempDir, Store) {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open_for_test(&directory.path().join("library.sqlite")).unwrap();
+    let mut tracks = Vec::new();
+    for i in 0..files {
+        let id = format!("song-{i:05}");
+        let track = Track {
+            id: format!("manual:{id}"),
+            provider: "manual".into(),
+            provider_id: id.clone(),
+            title: format!("Title {i}"),
+            artist: format!("Artist {}", i % 50),
+            duration_seconds: Some(200.),
+            ..Default::default()
+        };
+        let asset: LocalAsset = serde_json::from_value(serde_json::json!({
+            "id": format!("asset-{i:05}"), "recordingId": "",
+            "path": directory.path().join(format!("{id}.flac")), "hash": id,
+            "sourceCodec": "flac", "finalCodec": "flac", "sourceBitrate": null,
+            "finalBitrate": null, "durationSeconds": 200.0, "processing": "complete",
+            "track": track,
+        }))
+        .unwrap();
+        store.save_asset(&asset).unwrap();
+        if i < 10 {
+            tracks.push(store.get_track(&format!("manual:{id}")).unwrap().unwrap());
+        }
+    }
+    let playlist = store.create_collection("Mine").unwrap();
+    store.add_to_collection(&playlist.id, &tracks).unwrap();
+    (directory, store)
+}
+
+#[test]
+fn reading_the_next_playlist_song_does_not_grow_with_the_library() {
+    let cost = |files| {
+        let (_directory, store) = library(files);
+        let next = || {
+            let mut pass = store.user_playlist_pass().unwrap();
+            let found = store.next_user_playlist_track(&mut pass, |_| true);
+            assert!(found.unwrap().is_some());
+        };
+        next(); // Keys for newly saved files are worked out once.
+        steps(&store, next)
+    };
+    let (small, large) = (cost(100), cost(2_000));
+    assert!(
+        large <= small * 2 + 10,
+        "{small} thousand steps with 100 files, {large} with 2,000"
+    );
+}
+
+/// Files that have neither a current key nor a note that one is due.
+fn hidden(conn: &Connection) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM local_assets a JOIN recordings r ON r.id=a.recording_id
+         WHERE NOT EXISTS(SELECT 1 FROM local_asset_match_keys k WHERE k.asset_id=a.id AND k.revision=1)
+           AND NOT EXISTS(SELECT 1 FROM local_asset_match_keys_pending p WHERE p.asset_id=a.id)",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+fn waiting(conn: &Connection) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM local_asset_match_keys_pending",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+fn title_key_of(store: &Store, asset: &str) -> String {
+    let conn = store.lock_connection().unwrap();
+    local_matches::ensure_asset_keys(&conn).unwrap();
+    conn.query_row(
+        "SELECT title_key FROM local_asset_match_keys WHERE asset_id=?1",
+        [asset],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+// A marker that wrongly says "current" would silently stop songs from finding
+// their files, so every kind of write must leave a note, also from a program
+// that knows nothing of these tables (an older Burrata after a rollback).
+#[test]
+fn no_write_can_leave_a_file_without_a_key_unnoticed() {
+    let (directory, store) = library(4);
+    title_key_of(&store, "asset-00000");
+    assert_eq!(waiting(&store.lock_connection().unwrap()), 0);
+    let path = directory.path().join("library.sqlite");
+    let other = Connection::open(&path).unwrap();
+    for (case, write) in [
+        ("payload", "UPDATE local_assets SET payload=json_set(payload,'$.track.title','Changed tags') WHERE id='asset-00001'"),
+        ("title set by hand", "UPDATE recordings SET manual_metadata='{\"title\":\"Hand written\"}' WHERE id=(SELECT recording_id FROM local_assets WHERE id='asset-00001')"),
+        ("moved to another recording", "UPDATE local_assets SET recording_id=(SELECT recording_id FROM local_assets WHERE id='asset-00003') WHERE id='asset-00002'"),
+        ("new id", "UPDATE local_assets SET id='asset-renamed' WHERE id='asset-00002'"),
+        ("copied row", "INSERT INTO local_assets(id,recording_id,path,hash,payload) SELECT 'asset-copy',recording_id,path||'.copy',hash,payload FROM local_assets WHERE id='asset-00000'"),
+        ("keys cleared", "DELETE FROM local_asset_match_keys"),
+        ("file removed", "DELETE FROM local_assets WHERE id='asset-copy'"),
+    ] {
+        other.execute(write, []).unwrap();
+        let conn = store.lock_connection().unwrap();
+        assert_eq!(hidden(&conn), 0, "{case}");
+        local_matches::ensure_asset_keys(&conn).unwrap();
+        assert_eq!((hidden(&conn), waiting(&conn)), (0, 0), "{case}");
+    }
+    assert_eq!(title_key_of(&store, "asset-00001"), "hand written");
+
+    // A new key revision makes a whole pass again.
+    other
+        .execute_batch("UPDATE local_asset_match_keys_state SET revision=0; UPDATE local_asset_match_keys SET revision=0")
+        .unwrap();
+    let conn = store.lock_connection().unwrap();
+    local_matches::ensure_asset_keys(&conn).unwrap();
+    assert_eq!((hidden(&conn), waiting(&conn)), (0, 0));
+
+    // A restored backup is a copy of the database, notes included.
+    let copy = directory.path().join("restored.sqlite");
+    conn.execute(
+        "UPDATE local_assets SET payload=payload||' ' WHERE id='asset-00000'",
+        [],
+    )
+    .unwrap();
+    conn.execute("VACUUM INTO ?1", [copy.to_str().unwrap()])
+        .unwrap();
+    drop(conn);
+    let restored = Store::open_for_test(&copy).unwrap();
+    let conn = restored.lock_connection().unwrap();
+    assert_eq!(hidden(&conn), 0);
+}
+
+#[test]
+fn a_file_without_its_recording_costs_reads_nothing_and_is_keyed_when_it_appears() {
+    let (directory, store) = library(2_000);
+    title_key_of(&store, "asset-00000");
+    let path = directory.path().join("library.sqlite");
+    let other = Connection::open(&path).unwrap();
+    other.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+    let recording: String = other
+        .query_row(
+            "SELECT recording_id FROM local_assets WHERE id='asset-00001'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    other
+        .execute(
+            "UPDATE local_assets SET recording_id='late' WHERE id='asset-00001'",
+            [],
+        )
+        .unwrap();
+
+    // Another writer holds the lock: a read that tried to write would fail.
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let cost = steps(&store, || {
+        let conn = store.lock_connection().unwrap();
+        for _ in 0..100 {
+            local_matches::ensure_asset_keys(&conn).unwrap();
+        }
+    });
+    assert!(cost < 100, "{cost} hundred steps for 100 reads");
+    other.execute_batch("ROLLBACK").unwrap();
+
+    other
+        .execute("UPDATE recordings SET id='late' WHERE id=?1", [&recording])
+        .unwrap();
+    assert!(!title_key_of(&store, "asset-00001").is_empty());
+    assert_eq!(waiting(&store.lock_connection().unwrap()), 0);
+}
+
+#[test]
+fn a_read_only_connection_with_files_to_key_fails_as_before_and_changes_nothing() {
+    let (directory, store) = library(20);
+    title_key_of(&store, "asset-00000");
+    let path = directory.path().join("library.sqlite");
+    let other = Connection::open(&path).unwrap();
+    other
+        .execute(
+            "UPDATE local_assets SET payload=payload||' ' WHERE id='asset-00000'",
+            [],
+        )
+        .unwrap();
+    let conn = store.lock_connection().unwrap();
+    conn.execute_batch("PRAGMA query_only=ON").unwrap();
+    // Callers take the error to mean "scan the payloads instead".
+    assert!(local_matches::ensure_asset_keys(&conn).is_err());
+    assert!(conn.is_autocommit());
+    assert_eq!(waiting(&conn), 1);
+    conn.execute_batch("PRAGMA query_only=OFF").unwrap();
+    local_matches::ensure_asset_keys(&conn).unwrap();
+    assert_eq!((hidden(&conn), waiting(&conn)), (0, 0));
+}
+
+#[test]
+fn a_whole_pass_over_many_files_keys_every_one() {
+    let (_directory, store) = library(2_500);
+    let conn = store.lock_connection().unwrap();
+    conn.execute_batch(
+        "DELETE FROM local_asset_match_keys; DELETE FROM local_asset_match_keys_state; DELETE FROM local_asset_match_keys_pending",
+    )
+    .unwrap();
+    local_matches::ensure_asset_keys(&conn).unwrap();
+    assert_eq!((hidden(&conn), waiting(&conn)), (0, 0));
+}

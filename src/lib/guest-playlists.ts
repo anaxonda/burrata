@@ -117,6 +117,13 @@ export class GuestPlaylists {
     }
   }
 
+  /** Put a playlist back as it was before a removal, unless it has changed since. */
+  async restore(before: GuestPlaylist, after: readonly string[]): Promise<void> {
+    const playlist = await this.get(before.id);
+    if (!playlist || playlist.trackIds.length !== after.length || playlist.trackIds.some((id, i) => id !== after[i])) throw new Error("The playlist changed. Could not undo the removal.");
+    await this.backend.put({ ...playlist, trackIds: before.trackIds, tracks: before.tracks, updatedAt: this.now() });
+  }
+
   async delete(id: string): Promise<void> {
     await this.backend.remove(id);
   }

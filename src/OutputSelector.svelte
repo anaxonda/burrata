@@ -59,10 +59,10 @@
 
 <style>
   .output-selector { display: flex; gap: 8px; align-items: center; font-size: 13px; }
-  .output-selector select { background: var(--raised); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 6px; font-size: 13px; }
+  .output-selector select { background: var(--raised); color: var(--text); border: 1px solid var(--line); border-radius: var(--preset-corner, 8px); padding: 4px 6px; font-size: 13px; }
   .output-remote-visible { color: var(--muted); font-size: 12px; }
   .output-remote { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .output-icon { position: relative; display: grid; place-items: center; flex: 0 0 auto; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; }
+  .output-icon { position: relative; display: grid; place-items: center; flex: 0 0 auto; padding: 0; border: 0; border-radius: var(--preset-corner, 8px); background: transparent; color: var(--muted); cursor: pointer; }
   .output-bar { width: 28px; height: 28px; }
   .output-phone { width: 48px; height: 48px; }
   .output-icon.remote { color: var(--accent); }

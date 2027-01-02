@@ -15,6 +15,8 @@ pub const TOO_LARGE: &str = "Portable playlist exceeds the 2 MB format limit";
 const MAX_ENTRIES: usize = 10_000;
 const MAX_RECORD_BYTES: usize = 32 * 1024;
 const TOKEN_MAX: usize = 64;
+/// The catalog reference of one song on one Relisten tape.
+const CONCERT_NAMESPACE: &str = "relisten.track";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -243,6 +245,9 @@ impl PortableTrack {
     }
 
     pub fn to_track(&self) -> Track {
+        if let Some(track) = self.concert_track() {
+            return track;
+        }
         let artist = format_artist_credit(&self.artists);
         let identity = format!(
             "{}\n{}\n{}",
@@ -288,6 +293,42 @@ impl PortableTrack {
             }),
             ..Track::default()
         }
+    }
+
+    /// A concert song names its tape, so it comes back as that song and is never looked for
+    /// by name. Everything needed to play it is in the reference.
+    pub fn concert_track(&self) -> Option<Track> {
+        let reference = self.catalog_references.iter().find(|reference| {
+            reference.namespace == CONCERT_NAMESPACE && public_reference(reference)
+        })?;
+        let provider_id = reference.id.trim();
+        let mut keys = provider_id.split('.');
+        let mut next = |prefix: &str| keys.next().map(|key| format!("{prefix}_{key}"));
+        let concert = serde_json::json!({
+            "artistId": next("artist")?, "showId": next("show")?,
+            "sourceId": next("source")?, "trackId": next("track")?,
+        });
+        Some(Track {
+            id: format!("relisten:{provider_id}"),
+            provider: "relisten".into(),
+            provider_id: provider_id.into(),
+            artist: format_artist_credit(&self.artists),
+            title: self.title.clone(),
+            version: self.version.clone(),
+            album: self.album.clone(),
+            album_artist: self.album_artist.clone(),
+            duration_seconds: self.duration_seconds,
+            provenance: serde_json::json!({
+                "explicitSourceLock": true,
+                "playbackMode": "source",
+                "downloadable": false,
+                "concert": concert,
+                "catalogReferences": self.catalog_references,
+                "tags": self.tags,
+                "rating": self.rating
+            }),
+            ..Track::default()
+        })
     }
 
     fn validate(&self) -> Result<()> {
@@ -1336,6 +1377,17 @@ fn history_value(
 /// The references of a track by its page and, for one that came from a playlist file, those the file gave it.
 fn known_catalog_references(track: &Track) -> Vec<CatalogReference> {
     let mut references = public_catalog_references(track);
+    if track.provider == "relisten" {
+        let reference = CatalogReference {
+            namespace: CONCERT_NAMESPACE.into(),
+            id: track.provider_id.clone(),
+            url: None,
+            extensions: BTreeMap::new(),
+        };
+        if public_reference(&reference) {
+            references.push(reference);
+        }
+    }
     if track.provider == "import" {
         let own = references.len();
         let saved = track.provenance["catalogReferences"].as_array();
@@ -1467,6 +1519,18 @@ fn valid_catalog_id(namespace: &str, id: &str) -> bool {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
         }
+        // Artist, show, tape and song: Relisten's public keys without their prefixes.
+        CONCERT_NAMESPACE => {
+            let mut keys = 0;
+            id.split('.').all(|key| {
+                keys += 1;
+                key.len() == 26
+                    && matches!(key.as_bytes()[0], b'0'..=b'7')
+                    && key
+                        .bytes()
+                        .all(|byte| b"0123456789abcdefghjkmnpqrstvwxyz".contains(&byte))
+            }) && keys == 4
+        }
         _ => false,
     }
 }
@@ -1485,6 +1549,7 @@ fn public_reference(reference: &CatalogReference) -> bool {
             | "bandcamp.album"
             | "apple_music.song"
             | "apple_music.album"
+            | CONCERT_NAMESPACE
     );
     if !allowed_namespace || !valid_catalog_id(&reference.namespace, reference.id.trim()) {
         return false;
@@ -2069,6 +2134,48 @@ mod tests {
             .to_track()
             .source_url
             .is_empty());
+    }
+
+    #[test]
+    fn a_concert_song_keeps_its_tape_through_a_playlist_file() {
+        let key = |last: u32| format!("{last:026}");
+        let provider_id = format!("{}.{}.{}.{}", key(1), key(2), key(3), key(4));
+        let track = Track {
+            id: format!("relisten:{provider_id}"),
+            provider: "relisten".into(),
+            provider_id: provider_id.clone(),
+            source_url: "https://relisten.net/a/1977/05/08/x?source=source_1".into(),
+            artist: "Fixture Band".into(),
+            title: "Opening".into(),
+            ..Track::default()
+        };
+        let text = serialize(
+            &PlaylistInput::from_tracks("Tapes", std::slice::from_ref(&track)),
+            &PlaylistExportOptions::default(),
+        )
+        .unwrap();
+        // Version 1, so a reader that does not know the namespace still opens the file.
+        assert!(!text.contains("\"schemaVersion\":2"));
+        let back = parse(&text).unwrap().entries[0].track.to_track();
+        assert_eq!(
+            (&back.id, &back.provider, &back.provider_id),
+            (&track.id, &track.provider, &track.provider_id)
+        );
+        assert_eq!(back.provenance["explicitSourceLock"], true);
+        assert_eq!(
+            back.provenance["concert"]["sourceId"],
+            format!("source_{}", key(3))
+        );
+
+        // A damaged reference is an ordinary unverified song, not another tape.
+        let damaged = text.replace(&provider_id, &format!("{}.{}", key(1), key(2)));
+        assert_eq!(
+            parse(&damaged).unwrap().entries[0]
+                .track
+                .to_track()
+                .provider,
+            "import"
+        );
     }
 
     #[test]

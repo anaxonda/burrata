@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { autoPage } from "./lib/auto-page";
   // "Server downloads": every download the server runs, with the paired device that asked for it. Shown only to the
   // owner of the server (manage permission) when this app runs as the server's own web client; the host refuses
   // everyone else. The host sends the data, so what shows here is what the server recorded.
@@ -77,7 +78,7 @@
     {/each}
   </ul>
   {#if !items.length && !loading && !error}<p class="server-downloads-note">{hostIsThisPhone() ? "This phone" : "The server"} has no downloads.</p>{/if}
-  {#if total > items.length}<button type="button" onclick={() => void load(true)} disabled={loading}>Load more</button>{/if}
+  {#if total > items.length}<button type="button" use:autoPage={{ key: items.length, enabled: !loading && !error, onMore: () => load(true) }} onclick={() => void load(true)} disabled={loading}>Load more</button>{/if}
 </details>
 {/if}
 
@@ -87,8 +88,10 @@
   .server-downloads-filter { display: flex; align-items: center; gap: 10px; padding: 6px 0; }
   .server-download-rows { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
   .server-download-status { display: block; font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .server-download-status[data-status="failed"], .server-download-status[data-status="missing"] { color: #d14; }
-  .server-download-status[data-status="done"] { color: #2e9e5b; }
+  .server-download-status[data-status="failed"], .server-download-status[data-status="missing"] { color: var(--danger); }
+  .server-download-status[data-status="failed"]::before, .server-download-status[data-status="missing"]::before { content: "✕ "; }
+  .server-download-status[data-status="done"] { color: var(--success); }
+  .server-download-status[data-status="done"]::before { content: "✓ "; }
   .server-downloads-note { color: var(--muted); font-size: 12px; margin: 0; }
   progress { width: 100%; height: 5px; }
 </style>

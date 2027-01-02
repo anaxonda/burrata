@@ -388,32 +388,25 @@ pub(crate) async fn enrich_track(
     result
 }
 
-/// Every track in the in-scope playlists, once.
-pub(crate) fn scope_tracks(store: &Store) -> Vec<Track> {
-    let mut seen = std::collections::HashSet::new();
-    let mut tracks = Vec::new();
-    for id in store.user_created_playlist_ids().unwrap_or_default() {
-        for track in store
-            .list_tracks("collection", Some(&id))
-            .unwrap_or_default()
-        {
-            if seen.insert(track.id.clone()) {
-                tracks.push(track);
-            }
-        }
-    }
-    tracks
-}
+/// Songs loaded at a time while counting: the whole scope at once held
+/// thousands of songs in memory.
+const COUNT_BATCH: usize = 50;
 
 /// Done / remaining / skipped over the in-scope tracks.
 pub(crate) fn progress(store: &Store) -> AutomaticWorkProgress {
+    count(store, &store.user_playlist_track_ids().unwrap_or_default())
+}
+
+fn count(store: &Store, ids: &[String]) -> AutomaticWorkProgress {
     let mut progress = AutomaticWorkProgress::default();
-    for track in scope_tracks(store) {
-        match remembered(store, &track) {
-            Some(TrackOutcome::Filled | TrackOutcome::Unchanged) => progress.done += 1,
-            Some(TrackOutcome::Ambiguous | TrackOutcome::NotFound) => progress.skipped += 1,
-            _ if needs(&track).is_some() => progress.remaining += 1,
-            _ => {}
+    for batch in ids.chunks(COUNT_BATCH) {
+        for track in store.get_tracks(batch).unwrap_or_default() {
+            match remembered(store, &track) {
+                Some(TrackOutcome::Filled | TrackOutcome::Unchanged) => progress.done += 1,
+                Some(TrackOutcome::Ambiguous | TrackOutcome::NotFound) => progress.skipped += 1,
+                _ if needs(&track).is_some() => progress.remaining += 1,
+                _ => {}
+            }
         }
     }
     progress
@@ -449,13 +442,14 @@ pub(crate) struct Status {
 }
 
 pub(crate) fn status(store: &Store) -> Status {
-    let progress = progress(store);
+    let ids = store.user_playlist_track_ids().unwrap_or_default();
+    let progress = count(store, &ids);
     Status {
         enabled: enabled(store),
         paused: crate::restore_work_policy::is_paused(store, AutomaticWorkKind::PlaylistEnrichment),
         running: RUNNING.load(std::sync::atomic::Ordering::Relaxed),
         playlists: store.user_created_playlist_ids().map_or(0, |ids| ids.len()),
-        tracks: scope_tracks(store).len(),
+        tracks: ids.len(),
         done: progress.done,
         remaining: progress.remaining,
         skipped: progress.skipped,
@@ -481,7 +475,11 @@ impl burrata_service::PlaylistEnrichmentHost for ServiceHost {
     }
 }
 
+/// Set by `wake`: songs refused before may be wanted again.
+static CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub(crate) fn wake() {
+    CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
     notify().notify_one();
 }
 
@@ -490,15 +488,35 @@ fn allowed(store: &Store) -> bool {
         && !crate::restore_work_policy::is_paused(store, AutomaticWorkKind::PlaylistEnrichment)
 }
 
-/// The next unprocessed track that still needs enrichment.
-fn next_pending(store: &Store) -> Option<Track> {
+/// The songs still to look at in this pass over the playlists.
+type Pass = std::collections::VecDeque<(String, String)>;
+
+/// The next unprocessed track that still needs enrichment. Each song is looked
+/// at once per pass; a new pass starts when this one ends or on `wake`.
+fn next_pending(store: &Store, pass: &mut Option<Pass>) -> Option<Track> {
     let failed = transient_failures()
         .lock()
         .map(|rows| rows.clone())
         .unwrap_or_default();
-    scope_tracks(store).into_iter().find(|track| {
-        !failed.contains(&track.id) && needs(track).is_some() && remembered(store, track).is_none()
-    })
+    if CHANGED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        *pass = None;
+    }
+    let songs = match pass {
+        Some(songs) => songs,
+        None => pass.insert(store.user_playlist_pass().ok()?),
+    };
+    let next = store
+        .next_user_playlist_track(songs, |track| {
+            !failed.contains(&track.id)
+                && needs(track).is_some()
+                && remembered(store, track).is_none()
+        })
+        .ok()
+        .flatten();
+    if next.is_none() {
+        *pass = None;
+    }
+    next
 }
 
 /// Start the background job once per process.
@@ -516,16 +534,23 @@ pub(crate) fn start(acquisition: Arc<AcquisitionManager>) {
             Arc::new(DeezerSearch),
             Arc::new(MusicBrainzSearch),
         ];
+        let mut pass = None;
         loop {
             let store = acquisition.alias_store();
             let next = {
                 let store = store.clone();
-                tokio::task::spawn_blocking(move || {
-                    allowed(&store).then(|| next_pending(&store)).flatten()
+                let mut songs = pass.take();
+                let found = tokio::task::spawn_blocking(move || {
+                    let next = allowed(&store)
+                        .then(|| next_pending(&store, &mut songs))
+                        .flatten();
+                    (next, songs)
                 })
                 .await
-                .ok()
-                .flatten()
+                .ok();
+                let (next, songs) = found.unwrap_or_default();
+                pass = songs;
+                next
             };
             let Some(track) = next else {
                 let _ = tokio::time::timeout(RESCAN_INTERVAL, notify().notified()).await;
@@ -1071,7 +1096,7 @@ mod tests {
             (0, 0, 1)
         );
         assert!(
-            next_pending(&store).is_none(),
+            next_pending(&store, &mut None).is_none(),
             "a skipped track is not retried this month"
         );
         // A transient failure is not remembered.
@@ -1083,7 +1108,10 @@ mod tests {
             enrich_track(&store, &saved, &[failing]).await,
             TrackOutcome::Failed
         );
-        assert_eq!(next_pending(&store).map(|track| track.id), Some(other.id));
+        assert_eq!(
+            next_pending(&store, &mut None).map(|track| track.id),
+            Some(other.id)
+        );
     }
 
     #[test]
@@ -1105,10 +1133,7 @@ mod tests {
             .insert_test_browser_import_payload(&json!({"collectionId": chart}))
             .unwrap();
         assert_eq!(store.user_created_playlist_ids().unwrap(), vec![own]);
-        let ids = scope_tracks(&store)
-            .into_iter()
-            .map(|track| track.id)
-            .collect::<Vec<_>>();
+        let ids = store.user_playlist_track_ids().unwrap();
         assert_eq!(ids, vec![mine.id]);
         assert_eq!(progress(&store).remaining, 1);
     }

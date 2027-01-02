@@ -11,6 +11,7 @@
   // The one top row of Search, Concerts, Works and By place on a phone: back, the page's field, the type button
   // (which also names the page) and one filter button.
   import { tick } from "svelte";
+  import { sectionKind } from "./lib/print-theme";
   import PhoneSheet from "./PhoneSheet.svelte";
   import FilterWindow from "./FilterWindow.svelte";
 
@@ -84,7 +85,7 @@
     {/if}
     <div class="type-sheet">
       {#each others ?? [] as item (item.id)}
-        <button type="button" class="sheet-row" aria-pressed={item.id === type} disabled={item.disabled} title={item.title} aria-describedby={item.describedby} onclick={() => void choose(item.id)}>
+        <button type="button" class="sheet-row" data-kind={sectionKind(item.id)} aria-pressed={item.id === type} disabled={item.disabled} title={item.title} aria-describedby={item.describedby} onclick={() => void choose(item.id)}>
           <span>{item.label}</span>{#if item.count !== undefined}<small>{item.count}</small>{/if}
         </button>
       {/each}

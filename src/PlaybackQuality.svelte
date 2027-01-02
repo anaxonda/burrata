@@ -81,7 +81,7 @@
 </section>
 
 <style>
-  .playback-quality{padding:11px 12px;border:1px solid var(--line);border-radius:11px;background:var(--raised);}
+  .playback-quality{padding:11px 12px;border:1px solid var(--line);border-radius:var(--preset-corner, 11px);background:var(--raised);}
   h3{margin:0 0 7px;color:var(--muted);font-size:10px;font-weight:650;letter-spacing:.08em;text-transform:uppercase}
   p{margin:0}.quality-summary{display:flex;align-items:center;flex-wrap:wrap;gap:7px;font-size:12px}.quality-summary strong{font-weight:650}.quality-icon{color:var(--accent);font-size:13px}.quality-summary span:not(.quality-icon){color:var(--muted)}.quality-summary .lossless{color:var(--accent)}
   .source-note{margin-top:5px;color:var(--muted);font-size:10px}

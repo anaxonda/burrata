@@ -70,17 +70,17 @@
   .artist-banner {
     position:relative; isolation:isolate; display:flex; align-items:flex-end;
     gap:clamp(12px,2vw,20px); flex:none; min-width:0; min-height:clamp(132px,16vw,198px);
-    box-sizing:border-box; padding:clamp(12px,2vw,20px); border-radius:9px;
-    background:linear-gradient(145deg,color-mix(in srgb,var(--accent) 13%,var(--surface)),var(--base));
+    box-sizing:border-box; padding:clamp(12px,2vw,20px); border-radius:var(--preset-corner, 9px);
+    background:linear-gradient(145deg,color-mix(in srgb,var(--accent) calc(13% * var(--wash, 1)),var(--surface)),var(--base));
   }
   .artist-banner::before {
     content:""; position:absolute; inset:0; z-index:-1; border-radius:inherit;
     background:linear-gradient(90deg,var(--base),transparent),var(--artist-artwork) center / cover no-repeat;
-    filter:blur(24px) saturate(var(--ambient-saturation,1)); clip-path:inset(0 round 9px); opacity:.35; pointer-events:none;
+    filter:blur(24px) saturate(var(--ambient-saturation,1)); clip-path:inset(0 round 9px); opacity:calc(.35 * var(--wash, 1)); pointer-events:none;
   }
   .portrait {
     position:relative; display:grid; place-items:center; flex:none; width:clamp(72px,14vw,148px);
-    aspect-ratio:1; overflow:hidden; border-radius:8px; background:var(--surface); box-shadow:0 8px 24px #0004;
+    aspect-ratio:1; overflow:hidden; border-radius:var(--preset-corner, 8px); background:var(--surface); box-shadow:0 8px 24px #0004;
   }
   .artwork-sentinel { position:absolute; inset:0; pointer-events:none; }
   .portrait img { width:100%; height:100%; object-fit:cover; }

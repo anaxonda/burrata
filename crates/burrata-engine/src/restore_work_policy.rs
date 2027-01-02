@@ -335,6 +335,39 @@ pub fn state(
     }
 }
 
+/// The choices alone, for a page that only needs to know what is paused:
+/// nothing is counted and the library is not read.
+pub fn flags(store: &Store) -> RestoreWorkPolicyState {
+    let (policy, warning) = match read_policy(store) {
+        Ok(policy) => (policy, None),
+        Err(error) => (PersistedPolicy::fail_closed(), Some(error)),
+    };
+    compose(
+        store,
+        policy,
+        warning,
+        PendingCounts::default(),
+        AutomaticWorkProgress::default(),
+    )
+}
+
+/// What the review panel shows. It stays hidden on a profile that was never
+/// restored, so nothing is counted there.
+pub fn panel(
+    store: &Store,
+    enrichment_progress: &dyn Fn(&Store) -> AutomaticWorkProgress,
+) -> Result<RestoreWorkPolicyState, String> {
+    let flags = flags(store);
+    if !flags.review_required
+        && flags.snapshot_id.is_none()
+        && flags.reviewed_at.is_none()
+        && flags.warning.is_none()
+    {
+        return Ok(flags);
+    }
+    state(store, enrichment_progress)
+}
+
 /// Progress callback for hosts without playlist enrichment.
 pub fn no_enrichment_progress(_: &Store) -> AutomaticWorkProgress {
     AutomaticWorkProgress::default()
@@ -347,6 +380,17 @@ fn state_with_policy(
     enrichment_progress: &dyn Fn(&Store) -> AutomaticWorkProgress,
 ) -> Result<RestoreWorkPolicyState, String> {
     let counts = pending_counts(store)?;
+    let enrichment = enrichment_progress(store);
+    Ok(compose(store, policy, warning, counts, enrichment))
+}
+
+fn compose(
+    store: &Store,
+    policy: PersistedPolicy,
+    warning: Option<String>,
+    counts: PendingCounts,
+    enrichment: AutomaticWorkProgress,
+) -> RestoreWorkPolicyState {
     let metadata_retag_analysis_paused = policy.paused(AutomaticWorkKind::MetadataRetagAnalysis);
     let asset_autotag_paused = policy.paused(AutomaticWorkKind::AssetAutotag);
     let background_source_preparation_paused =
@@ -354,8 +398,7 @@ fn state_with_policy(
     let background_stream_media_analysis_paused =
         policy.paused(AutomaticWorkKind::BackgroundStreamMediaAnalysis);
     let playlist_enrichment_paused = policy.paused(AutomaticWorkKind::PlaylistEnrichment);
-    let enrichment = enrichment_progress(store);
-    Ok(RestoreWorkPolicyState {
+    RestoreWorkPolicyState {
         revision: policy.revision,
         review_required: policy.review_required,
         snapshot_id: policy.snapshot_id,
@@ -407,7 +450,7 @@ fn state_with_policy(
                 progress: Some(enrichment),
             },
         ],
-    })
+    }
 }
 
 #[derive(Debug, Default)]
@@ -425,25 +468,30 @@ fn pending_counts(store: &Store) -> Result<PendingCounts, String> {
     })
 }
 
+// Both counts read only the rows they are about, a batch at a time: listing
+// every file held the whole library in memory and the writer for seconds.
 fn pending_metadata_retag_count(store: &Store) -> Result<usize, String> {
-    let candidates = store
+    // Not analyzed yet and not read-only; of those, only files still there.
+    let ids = store
         .list_analysis_queue_assets(None, false, analysis::VERSION)
-        .map_err(|error| error.to_string())?;
-    let candidate_ids = candidates
+        .map_err(|error| error.to_string())?
         .into_iter()
+        .filter(|asset| std::path::Path::new(&asset.path).is_file())
         .map(|asset| asset.id)
-        .collect::<std::collections::HashSet<_>>();
-    let assets = store.list_assets().map_err(|error| error.to_string())?;
-    Ok(assets
-        .iter()
-        .filter(|asset| candidate_ids.contains(&asset.id) && needs_metadata_retag(asset))
-        .count())
+        .collect::<Vec<_>>();
+    let mut pending = 0;
+    for batch in ids.chunks(200) {
+        pending += store
+            .list_assets_by_ids(batch)
+            .map_err(|error| error.to_string())?
+            .iter()
+            .filter(|asset| needs_metadata_retag(asset))
+            .count();
+    }
+    Ok(pending)
 }
 
 fn needs_metadata_retag(asset: &LocalAsset) -> bool {
-    if asset.processing == "external-readonly" || !std::path::Path::new(&asset.path).is_file() {
-        return false;
-    }
     let manual = &asset.track.provenance["manualFields"];
     let bpm_present = asset.track.bpm.is_some() || manual["bpm"] == true;
     let key_present = asset
@@ -456,26 +504,30 @@ fn needs_metadata_retag(asset: &LocalAsset) -> bool {
 }
 
 fn pending_autotag_count(store: &Store) -> Result<usize, String> {
-    let assets = store
-        .list_assets()
+    let waiting = store
+        .list_autotag_records()
         .map_err(|error| error.to_string())?
         .into_iter()
-        .map(|asset| (asset.id.clone(), asset.hash))
-        .collect::<std::collections::HashMap<_, _>>();
-    let records = store
-        .list_autotag_records()
-        .map_err(|error| error.to_string())?;
-    Ok(records
-        .iter()
         .filter(|record| {
             matches!(
                 record["status"].as_str(),
                 Some("queued" | "retry" | "matching" | "paused" | "restore_review")
-            ) && record["assetId"]
-                .as_str()
-                .zip(record["inputHash"].as_str())
-                .is_some_and(|(id, hash)| assets.get(id).is_some_and(|current| current == hash))
+            )
         })
+        .filter_map(|record| {
+            Some((
+                record["assetId"].as_str()?.to_owned(),
+                record["inputHash"].as_str()?.to_owned(),
+            ))
+        })
+        .collect::<Vec<_>>();
+    let ids = waiting.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+    let hashes = store
+        .asset_hashes(&ids)
+        .map_err(|error| error.to_string())?;
+    Ok(waiting
+        .iter()
+        .filter(|(id, hash)| hashes.get(id) == Some(hash))
         .count())
 }
 
@@ -573,6 +625,47 @@ mod tests {
             AutomaticWorkKind::BackgroundStreamMediaAnalysis
         ));
         assert!(ensure_stream_media_analysis_allowed(&store, true).is_ok());
+    }
+
+    #[test]
+    fn the_page_asks_what_is_paused_without_reading_the_library() {
+        let store = empty_store();
+        let dir = tempdir().unwrap();
+        for (name, bpm) in [("untagged", None), ("tagged", Some(120.0))] {
+            let path = dir.path().join(format!("{name}.flac"));
+            std::fs::write(&path, name).unwrap();
+            let asset: LocalAsset = serde_json::from_value(json!({
+                "id": name, "recordingId": "", "path": path, "hash": format!("hash-{name}"),
+                "sourceCodec": "flac", "finalCodec": "flac", "sourceBitrate": null,
+                "finalBitrate": null, "processing": "copied",
+                "track": burrata_core::models::Track {
+                    id: format!("manual:{name}"),
+                    provider: "manual".into(),
+                    provider_id: name.into(),
+                    title: name.into(),
+                    artist: "Fixture".into(),
+                    bpm,
+                    key: bpm.map(|_| "8A".into()),
+                    ..Default::default()
+                },
+            }))
+            .unwrap();
+            store.save_asset(&asset).unwrap();
+        }
+        let hydrations = || burrata_store::storage::history_counts::take().0;
+        let _ = hydrations();
+
+        assert!(!flags(&store).review_required);
+        let ordinary = panel(&store, &no_enrichment_progress).unwrap();
+        assert!(ordinary.categories.iter().all(|c| c.pending_count == 0));
+        assert_eq!(hydrations(), 0, "neither call may read the library");
+
+        pause_all_after_restore(&store, "snapshot-1").unwrap();
+        let _ = hydrations();
+        assert!(flags(&store).review_required);
+        assert_eq!(hydrations(), 0);
+        let counted = panel(&store, &no_enrichment_progress).unwrap();
+        assert_eq!(counted.categories[0].pending_count, 1);
     }
 
     #[test]

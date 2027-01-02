@@ -746,7 +746,7 @@
   .queue-header { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 14px; padding: 15px 17px 12px; border-bottom: 1px solid var(--line); }
   .eyebrow { margin: 0 0 4px; color: var(--muted); font-size: 9px; font-weight: 650; letter-spacing: .13em; }
   .queue-header h2,.chapter-list h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 16px; letter-spacing: -.02em; }
-  .queue-header h2 span { display: grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; background: var(--raised); color: var(--muted); font-size: 10px; }
+  .queue-header h2 span { display: grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: var(--preset-corner, 10px); background: var(--raised); color: var(--muted); font-size: 10px; }
   .clear-queue { min-height: 32px; padding: 0 10px; font-size: 12px; }
   /* Same secondary button as Identify; the destructive one only tints its label (not a second outlined style). */
   .clear-queue.danger { background: transparent; border-color: transparent; color: var(--danger); }
@@ -819,5 +819,5 @@
   .queue-drag-select { flex:0 0 24px; width:24px; min-width:24px; box-sizing:border-box; cursor:grab; padding:4px 2px; touch-action:none; }
 
 
-  article.party-added { border-inline-start:3px solid #e879f9; }
+  article.party-added { border-inline-start:3px solid var(--party); }
 </style>

@@ -49,7 +49,7 @@
   {#if missing.length}
     <SettingRow indent wide wrap={false} label="Add a dictionary" hint={progress === null ? "" : `Downloading… ${Math.round(progress * 100)}%`}>
       <span class="add-dictionary">
-        <select aria-label="Dictionary to download" bind:value={chosen} disabled={Boolean(busy)}>{#each missing as item (item.language)}<option value={item.language}>{item.name} ({megabytes(item.bytes)})</option>{/each}</select>
+        <SettingChoice label="Dictionary to download" value={chosen} disabled={Boolean(busy)} options={missing.map(item => ({ value: item.language, label: `${item.name} (${megabytes(item.bytes)})` }))} onchange={value => chosen = value} />
         <button type="button" disabled={!chosen || Boolean(busy)} onclick={() => void run(`+${chosen}`, () => { progress = 0; return downloadDictionary(chosen, part => { progress = part; }, ending.signal); })}>Download</button>
       </span>
     </SettingRow>
@@ -59,6 +59,5 @@
 
 <style>
   .add-dictionary { display: flex; align-items: center; gap: 8px; }
-  .add-dictionary select { flex: 0 1 auto; width: auto; min-width: 0; margin: 0; }
   .lookup-failure { margin: 4px 0; color: var(--danger, #e79a93); font-size: 13px; }
 </style>
