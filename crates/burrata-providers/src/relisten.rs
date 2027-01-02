@@ -1,10 +1,14 @@
 //! Read-only Relisten catalog metadata. No access to the library or player.
 mod cache;
+mod collections;
 pub mod download;
 pub mod playback;
 #[cfg(test)]
 mod tests;
 mod wire;
+pub use collections::{
+    valid_collection_id, Collection, CollectionFilter, CollectionPage, CollectionShow,
+};
 
 use cache::Cache;
 use chrono::{Datelike, NaiveDate};
@@ -13,7 +17,7 @@ use reqwest::{Client, StatusCode};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::json;
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, OnceLock},
     time::Duration,
 };
@@ -55,6 +59,9 @@ pub struct Artist {
     pub slug: String,
     pub musicbrainz_id: Option<String>,
     pub url: String,
+    /// For an artist or event found only inside a collection: how many recordings it has there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recordings: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -168,6 +175,9 @@ pub struct Relisten {
     year_shows: Cache<(String, u16), Vec<Show>>,
     shows: Cache<(String, String), ShowDetails>,
     songs: Cache<String, Vec<Song>>,
+    collections: Cache<(), Vec<Collection>>,
+    collection_artists: Cache<String, Vec<Artist>>,
+    collection_shows: Cache<String, Vec<CollectionShow>>,
     performances: Cache<(String, String), Performances>,
     #[cfg(any(test, feature = "test-support"))]
     test_hop: std::sync::Mutex<Option<playback::Hop>>,
@@ -212,6 +222,9 @@ impl Relisten {
             year_shows: Cache::new(16, 900),
             shows: Cache::new(12, 900),
             songs: Cache::new(12, 900),
+            collections: Cache::new(1, 86400),
+            collection_artists: Cache::new(8, 86400),
+            collection_shows: Cache::new(3, 86400),
             performances: Cache::new(24, 900),
             #[cfg(any(test, feature = "test-support"))]
             test_hop: Default::default(),
@@ -219,6 +232,14 @@ impl Relisten {
     }
 
     async fn fetch<T: DeserializeOwned>(&self, request: reqwest::RequestBuilder) -> Result<T> {
+        self.fetch_capped(request, MAX_BODY).await
+    }
+
+    async fn fetch_capped<T: DeserializeOwned>(
+        &self,
+        request: reqwest::RequestBuilder,
+        cap: usize,
+    ) -> Result<T> {
         let _permit = self.requests.try_acquire().map_err(|_| LiveError::Busy)?;
         let mut response = request
             .header(reqwest::header::ACCEPT, "application/json")
@@ -245,13 +266,13 @@ impl Relisten {
         }
         if response
             .content_length()
-            .is_some_and(|size| size > MAX_BODY as u64)
+            .is_some_and(|size| size > cap as u64)
         {
             return Err(LiveError::TooLarge);
         }
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
-            if chunk.len() > MAX_BODY - bytes.len() {
+            if chunk.len() > cap - bytes.len() {
                 return Err(LiveError::TooLarge);
             }
             bytes.extend_from_slice(&chunk);
@@ -292,6 +313,24 @@ impl Relisten {
                 Some((rank, name, artist))
             })
             .collect();
+        let listed: HashSet<&str> = directory.iter().map(|row| row.id.as_str()).collect();
+        // Two letters would match most of a collection.
+        let only = if query.chars().count() >= 3 {
+            self.collection_only_artists(&query, &listed).await
+        } else {
+            Vec::new()
+        };
+        matches.extend(only.iter().map(|artist| {
+            let name = match_key(&artist.name);
+            let rank = if name == query {
+                0
+            } else if name.starts_with(&query) {
+                1
+            } else {
+                2
+            };
+            (rank, name, artist)
+        }));
         matches.sort_unstable_by(|a, b| (&a.0, &a.1, &a.2.id).cmp(&(&b.0, &b.1, &b.2.id)));
         Ok(page(matches.iter().map(|(_, _, row)| *row), offset, limit))
     }
@@ -950,6 +989,7 @@ fn artist(row: wire::Artist) -> Option<Artist> {
         url: format!("https://relisten.net/{slug}"),
         slug,
         musicbrainz_id,
+        recordings: None,
     })
 }
 
@@ -1126,7 +1166,7 @@ fn tape_name(kind: Option<&str>, taper: Option<&str>) -> String {
 /// Number the tapes that have no kind of their own, and those that would read the same.
 fn number_tapes(mut sources: Vec<Source>) -> Vec<Source> {
     let many = sources.len() > 1;
-    let mut seen = std::collections::HashMap::<String, u32>::new();
+    let mut seen = HashMap::<String, u32>::new();
     for (index, source) in sources.iter_mut().enumerate() {
         if source.name.is_empty() || source.name.starts_with(" ·") {
             let number = if many {

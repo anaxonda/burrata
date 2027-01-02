@@ -23,7 +23,7 @@ export const GUEST_TOOL_LISTS = {
     "get_song_radio", "search_albums", "search_artists",
     "search_tracks", "youtube_upload_dates",
   ],
-  LIVE_CONCERT_TOOLS: ["search_live_artists", "list_live_shows", "list_live_venues", "get_live_show", "search_live_songs"],
+  LIVE_CONCERT_TOOLS: ["search_live_artists", "list_live_shows", "list_live_venues", "get_live_show", "search_live_songs", "list_live_collections", "list_live_collection_shows"],
   COMPOSED_WORK_TOOLS: ["list_composer_works", "get_catalog_work", "list_work_recordings"],
   REGIONAL_CHART_TOOLS: ["get_regional_song_chart", "get_period_popularity"],
   ARTIST_PLACE_TOOLS: ["search_artist_areas", "list_artists_by_area", "get_artist_popularity"],

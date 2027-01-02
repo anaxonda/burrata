@@ -3893,6 +3893,8 @@ const PURE_READ_TOOLS: &[&str] = &[
     "list_live_venues",
     "search_live_artists",
     "search_live_songs",
+    "list_live_collections",
+    "list_live_collection_shows",
     "get_jellyfin_status",
     "get_jellyfin_track_artwork",
     "get_library_track_membership",

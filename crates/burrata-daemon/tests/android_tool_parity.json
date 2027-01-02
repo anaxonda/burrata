@@ -1044,6 +1044,14 @@
       "reason": "",
       "status": "supported"
     },
+    "list_live_collection_shows": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_live_collections": {
+      "reason": "",
+      "status": "supported"
+    },
     "list_live_venues": {
       "reason": "",
       "status": "supported"

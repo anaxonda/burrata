@@ -8,7 +8,7 @@ const PAGE: u64 = 25;
 const MAX_PAGE: u64 = 50;
 const MAX_QUERY: usize = 120;
 const SONG_PAGE: u64 = 6;
-const USAGE: &str = "use concerts artists QUERY, concerts shows ARTIST_ID, concerts venues ARTIST_ID [QUERY], concerts show ARTIST_ID DATE SHOW_ID, or concerts songs ARTIST_ID QUERY";
+const USAGE: &str = "use concerts artists QUERY, concerts shows ARTIST_ID, concerts venues ARTIST_ID [QUERY], concerts show ARTIST_ID DATE SHOW_ID, concerts songs ARTIST_ID QUERY, concerts collections, or concerts collection COLLECTION_ID [NAME]";
 
 #[derive(Debug, PartialEq)]
 pub(super) struct Request {
@@ -23,11 +23,25 @@ enum View {
     Venues,
     Show,
     Songs,
+    Collections,
+    CollectionShows,
 }
 
 impl View {
     fn listing(self) -> (&'static str, &'static [&'static str]) {
         match self {
+            Self::Collections => ("collections", &["id", "name", "showCount", "artistCount"]),
+            Self::CollectionShows => (
+                "shows",
+                &[
+                    "artist.name",
+                    "artist.id",
+                    "date",
+                    "id",
+                    "venue.name",
+                    "venue.location",
+                ],
+            ),
             Self::Artists => ("artists", &["id", "name", "musicbrainzId", "url"]),
             Self::Shows => (
                 "shows",
@@ -60,8 +74,16 @@ impl View {
 pub(super) fn parse(args: &[String], g: &Globals) -> Result<Request, String> {
     let (mode, rest) = args.split_first().ok_or(USAGE)?;
     let offset = g.offset.filter(|offset| *offset > 0);
-    if offset.is_some() && !matches!(mode.as_str(), "artists" | "shows" | "venues" | "songs") {
-        return Err("--offset is available with concerts artists, shows, venues or songs".into());
+    if offset.is_some()
+        && !matches!(
+            mode.as_str(),
+            "artists" | "shows" | "venues" | "songs" | "collection"
+        )
+    {
+        return Err(
+            "--offset is available with concerts artists, shows, venues, songs or collection"
+                .into(),
+        );
     }
     let (view, tool, args) = match mode.as_str() {
         "artists" => {
@@ -155,6 +177,37 @@ pub(super) fn parse(args: &[String], g: &Globals) -> Result<Request, String> {
                 args["viewedShows"] = json!(references);
             }
             (View::Songs, "search_live_songs", args)
+        }
+        "collections" => {
+            if !rest.is_empty() {
+                return Err("concerts collections takes no arguments".into());
+            }
+            (View::Collections, "list_live_collections", json!({}))
+        }
+        "collection" => {
+            let o = parse_opts(rest, &["--venue", "--from", "--to"], &[])?;
+            let (collection, terms) = o
+                .pos
+                .split_first()
+                .ok_or("concerts collection needs a collection ID")?;
+            let mut args = Value::Object(page_args(g, PAGE, MAX_PAGE));
+            args["collectionId"] = json!(id(collection)?);
+            if !terms.is_empty() {
+                args["query"] = json!(query(terms)?);
+            }
+            if let Some(venue) = o.val("--venue") {
+                args["venues"] = json!([query(&[venue.to_string()])?]);
+            }
+            for (flag, key) in [("--from", "yearFrom"), ("--to", "yearTo")] {
+                if let Some(year) = o.val(flag) {
+                    args[key] = json!(year
+                        .parse::<u16>()
+                        .ok()
+                        .filter(|year| (1..=9999).contains(year))
+                        .ok_or_else(|| format!("{flag} needs a year from 1 through 9999"))?);
+                }
+            }
+            (View::CollectionShows, "list_live_collection_shows", args)
         }
         _ => return Err(USAGE.into()),
     };
@@ -466,10 +519,39 @@ mod tests {
             "list_live_venues",
             "get_live_show",
             "search_live_songs",
+            "list_live_collections",
+            "list_live_collection_shows",
         ] {
             let parsed = parse_args(&args(&["--read-only", "call", tool]), None).unwrap();
             assert!(!is_mutating(&parsed.action));
         }
+    }
+
+    #[test]
+    fn collection_commands_read_one_collection_with_its_filters() {
+        assert_eq!(
+            read_call(&["concerts", "collections"]),
+            tool_call("list_live_collections", json!({}))
+        );
+        assert_eq!(
+            read_call(&[
+                "concerts",
+                "collection",
+                "collection_c",
+                "Crew",
+                "--venue",
+                "Example Hall",
+                "--from",
+                "1991",
+                "--offset",
+                "25"
+            ]),
+            tool_call(
+                "list_live_collection_shows",
+                json!({"collectionId":"collection_c","query":"Crew","venues":["Example Hall"],"yearFrom":1991,"offset":25,"limit":25})
+            )
+        );
+        assert!(parse_args(&args(&["concerts", "collections", "extra"]), None).is_err());
     }
 
     #[test]

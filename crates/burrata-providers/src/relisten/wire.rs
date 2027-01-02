@@ -9,6 +9,22 @@ pub(super) struct Artist {
 }
 
 #[derive(Deserialize)]
+pub(super) struct Collection {
+    pub id: String,
+    pub name: Option<String>,
+    pub show_count: Option<u32>,
+    pub artist_count: Option<u32>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct CollectionArtist {
+    pub artist_id: String,
+    pub name: Option<String>,
+    pub slug: Option<String>,
+    pub show_count: Option<u32>,
+}
+
+#[derive(Deserialize)]
 pub(super) struct Venue {
     pub id: String,
     pub name: Option<String>,
