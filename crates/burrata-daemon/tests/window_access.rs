@@ -248,3 +248,60 @@ async fn each_start_has_new_values_and_no_window_routes_unless_asked() {
     assert!(matches!(route, 404 | 405), "{route}");
     headless.shutdown().await;
 }
+
+/// Every list of tools, and `get_capabilities`, leaves out what is the window's alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_listing_shows_the_windows_own_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let running = daemon(dir.path(), true).await;
+    let base = format!("http://{}", running.addr);
+    let token = running.tokens.full.clone();
+    let http = Client::new();
+    let mut listings = Vec::new();
+    for path in ["/v1/tools", "/v1/commands", "/automation/tools"] {
+        let response = http
+            .get(format!("{base}{path}"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 200, "{path}");
+        listings.push((path, response.json::<Value>().await.unwrap()));
+    }
+    let capabilities = http
+        .post(format!("{base}/call"))
+        .bearer_auth(&token)
+        .json(&json!({"name": "get_capabilities", "arguments": {}}))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    listings.push(("get_capabilities", capabilities));
+    for (path, listing) in listings {
+        let mut names = Vec::new();
+        tool_names(&listing, &mut names);
+        assert!(names.len() > 20, "{path}: {listing}");
+        for name in names {
+            assert!(
+                !burrata_service::handlers::window_only(&name),
+                "{path}: {name}"
+            );
+        }
+    }
+    running.shutdown().await;
+}
+
+fn tool_names(value: &Value, names: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            if let Some(name) = map.get("name").and_then(Value::as_str) {
+                names.push(name.to_owned());
+            }
+            map.values().for_each(|value| tool_names(value, names));
+        }
+        Value::Array(items) => items.iter().for_each(|value| tool_names(value, names)),
+        _ => {}
+    }
+}

@@ -255,7 +255,8 @@ pub fn holder(dir: &Path) -> Option<Owner> {
 }
 
 fn read_field(path: &Path, field: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    let bytes = burrata_core::safe_file::read_bounded(path, 4 * 1024).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     value.get(field)?.as_str().map(str::to_owned)
 }
 
@@ -333,15 +334,32 @@ pub fn examine_as(dir: &Path, own: &str, claimed: bool, duties: Duties) -> Resul
     let default = default_desktop_dir().and_then(|dir| fs::canonicalize(dir).ok());
     let default = default.as_ref() == Some(dir);
     let database = dir.join(LIBRARY_FILE);
-    let facts = inspect::inspect(&database)?;
-    let mut identity = facts.as_ref().and_then(|facts| facts.identity.clone());
+    let read = inspect::inspect(&database);
     // A restore or factory reset cut short may have moved the database that says whose
-    // this is.
+    // this is, and may have left only part of one in its place.
     let moved = interrupted_databases(dir)?;
-    for database in &moved {
-        if identity.is_none() {
-            identity = inspect::inspect(database)?.and_then(|facts| facts.identity);
-        }
+    let set_aside: Vec<_> = moved
+        .iter()
+        .filter_map(|database| inspect::inspect(database).ok().flatten())
+        .collect();
+    let facts = match read {
+        Ok(facts) => facts,
+        Err(_) if !set_aside.is_empty() => None,
+        Err(error) => return Err(error),
+    };
+    // Asked before anything pending is carried out, whoever's library it is: this version
+    // must know every database involved.
+    let latest = burrata_store::reader_versions::latest_library_schema();
+    if facts
+        .iter()
+        .chain(&set_aside)
+        .any(|facts| facts.schema > latest)
+    {
+        return Err("A newer Burrata has used this library. Update Burrata to open it.".into());
+    }
+    let mut identity = facts.as_ref().and_then(|facts| facts.identity.clone());
+    if identity.is_none() {
+        identity = set_aside.iter().find_map(|facts| facts.identity.clone());
     }
     let owner = identity
         .as_ref()
@@ -386,18 +404,10 @@ pub fn examine_as(dir: &Path, own: &str, claimed: bool, duties: Duties) -> Resul
     }
     // As the app itself: any version opens a library whose schema it knows.
     if duties.own_window {
-        let newer = facts.as_ref().is_some_and(|facts| {
-            facts.schema > burrata_store::reader_versions::latest_library_schema()
-        });
-        if newer {
-            return Err("A newer Burrata has used this library. Update Burrata to open it.".into());
-        }
         return Ok(Library::Desktop);
     }
     let app = app.and_then(release);
-    let current = facts.as_ref().is_some_and(|facts| {
-        facts.schema >= burrata_store::reader_versions::latest_library_schema()
-    });
+    let current = facts.as_ref().is_some_and(|facts| facts.schema >= latest);
     let version_fits = matches!((app, release(own)), (Some(app), Some(own)) if app >= own);
     // While something is unfinished the database in place may be missing or half there.
     let unfinished = resetting || restoring;
@@ -566,6 +576,35 @@ mod tests {
             .save_playback_checkpoint_and_engine(None, None, Some(&serde_json::json!("native")))
             .unwrap();
         store
+    }
+
+    /// A crash during a rollback leaves part of a database: the one set aside answers.
+    #[test]
+    fn a_half_restored_library_is_judged_by_the_recovery_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let recovery = dir.path().join(".backup-restore-recovery/one");
+        fs::create_dir_all(&recovery).unwrap();
+        let store = open(&recovery);
+        record_app(&store, "0.1.69").unwrap();
+        drop(store);
+        fs::write(dir.path().join(LIBRARY_FILE), [7u8; 4096]).unwrap();
+        assert!(examined(dir.path()).is_err(), "nothing is pending");
+        fs::write(dir.path().join(".burrata-pending-restore.json"), "{}").unwrap();
+        let duties = Duties {
+            finishes: true,
+            own_window: false,
+        };
+        assert_eq!(
+            examine_as(dir.path(), "0.1.69", false, duties),
+            Ok(Library::Desktop)
+        );
+        // A newer program's database stops everything, before anything is moved.
+        rusqlite::Connection::open(recovery.join(LIBRARY_FILE))
+            .unwrap()
+            .execute_batch("PRAGMA user_version=100000")
+            .unwrap();
+        let refused = examine_as(dir.path(), "0.1.69", false, duties).unwrap_err();
+        assert!(refused.contains("newer Burrata"), "{refused}");
     }
 
     fn examined(dir: &Path) -> Result<Library, String> {

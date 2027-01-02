@@ -66,7 +66,7 @@ fn answers(dir: &Path) -> bool {
 
 /// The app holds the library (it says so itself; nothing is sent to find out).
 fn app_holds(dir: &Path) -> bool {
-    fs::read(dir.join(".burrata-owner.json"))
+    safe_file::read_bounded(&dir.join(".burrata-owner.json"), 4 * 1024)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .is_some_and(|owner| owner["owner"] == "app")
@@ -156,7 +156,7 @@ pub(super) fn start(options: &Start, g: &Globals) -> Result<(), CliError> {
 
 fn last_line(log: &Path, from: u64) -> String {
     let mut text = String::new();
-    if let Ok(mut file) = fs::File::open(log) {
+    if let Ok(mut file) = safe_file::open_read(log) {
         if file.seek(SeekFrom::Start(from)).is_ok() {
             let _ = file.take(16 * 1024).read_to_string(&mut text);
         }

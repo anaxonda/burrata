@@ -583,3 +583,42 @@ async fn a_start_that_fails_late_leaves_the_library_free_for_the_next_one() {
         .expect("a second start in the same process");
     running.shutdown().await;
 }
+
+/// Import, reset, restart: nothing of a player's own sign-in is left to use.
+#[tokio::test]
+async fn a_factory_reset_removes_the_players_own_sign_ins() {
+    use burrata_providers::connections::{CredentialStore, MemoryCredentialStore};
+    const ENTRY: &str = "provider-session/spotify:31abc";
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("server");
+    let keyring = MemoryCredentialStore::new();
+    let config = || {
+        let mut config = burrata_daemon::DaemonConfig::new(data.clone());
+        config.listen = "127.0.0.1:0".parse().unwrap();
+        config.start_playback = false;
+        config.credentials = Some(keyring.clone());
+        config
+    };
+    let running = burrata_daemon::start(config()).await.unwrap();
+    keyring.set(ENTRY, "sp_dc=1").unwrap();
+    std::fs::write(
+        data.join("provider-session.json"),
+        br#"{"sessionId":"0123456789abcdef","accounts":{"spotify":{"accountId":"31abc","revision":1}}}"#,
+    )
+    .unwrap();
+    let ctx = &running.service.ctx;
+    let permit = ctx.store.try_restore_permit().unwrap();
+    ctx.backups
+        .as_ref()
+        .unwrap()
+        .manager
+        .stage_factory_reset(&[])
+        .unwrap();
+    std::mem::forget(permit);
+    assert!(running.shutdown().await);
+
+    let next = burrata_daemon::start(config()).await.unwrap();
+    assert_eq!(keyring.get(ENTRY).unwrap(), None);
+    assert!(!data.join("provider-session.json").exists());
+    assert!(next.shutdown().await);
+}

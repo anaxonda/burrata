@@ -3,7 +3,7 @@ use crate::backup_archive::sync_directory;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::{Read, Write},
+    io::Write,
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
@@ -23,6 +23,7 @@ const FILES: &[&str] = &[
     "automation.json",
     "browser-bridge.json",
     "playback-failures.json",
+    "provider-session.json",
 ];
 const DIRECTORIES: &[&str] = &[
     "managed-provider-session",
@@ -283,20 +284,11 @@ fn unlink_journal(profile: &Path) -> Result<(), String> {
 }
 
 fn read_journal(profile: &Path) -> Result<Option<Journal>, String> {
-    let path = profile.join(JOURNAL);
-    let Some(metadata) = metadata(&path)? else {
+    let raw = burrata_core::safe_file::read_own(&profile.join(JOURNAL), MAX_JOURNAL_BYTES)
+        .map_err(|error| format!("Cannot read factory reset marker: {error}"))?;
+    let Some(raw) = raw else {
         return Ok(None);
     };
-    if !metadata.is_file() || metadata.len() > MAX_JOURNAL_BYTES {
-        return Err("Factory reset marker has an unexpected file type or size.".into());
-    }
-    let mut raw = Vec::new();
-    fs::File::open(&path)
-        .and_then(|file| file.take(MAX_JOURNAL_BYTES + 1).read_to_end(&mut raw))
-        .map_err(|error| format!("Cannot read factory reset marker: {error}"))?;
-    if raw.len() as u64 > MAX_JOURNAL_BYTES {
-        return Err("Factory reset marker is too large.".into());
-    }
     let journal: Journal = serde_json::from_slice(&raw)
         .map_err(|_| "Factory reset marker is invalid; keep it and contact support.".to_owned())?;
     if journal.version != 1 || journal.id.is_nil() {

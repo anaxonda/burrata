@@ -44,11 +44,7 @@ enum Backend {
 fn backend(data_dir: &Path) -> Result<Backend, String> {
     std::fs::create_dir_all(data_dir)
         .map_err(|error| format!("cannot create {}: {error}", data_dir.display()))?;
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(data_dir.join(LOCK_FILE))
+    let lock = burrata_core::safe_file::open_lock(&data_dir.join(LOCK_FILE))
         .map_err(|error| format!("cannot open the daemon lock file: {error}"))?;
     // The lock can be held briefly without a daemon: a concurrent fork in this
     // process (a spawned child inherits the descriptor until it execs, which

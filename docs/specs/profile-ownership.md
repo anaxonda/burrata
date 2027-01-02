@@ -105,12 +105,30 @@ On the desktop library the daemon behaves as the app where they differ:
   the retention rule would in time delete every complete one;
 - nothing else: its discovery files come and go like any daemon's.
 
-**Not the same yet (step 2):** the app's Spotify and YouTube sign-ins use
-their own keyring format, which the daemon cannot read. The daemon shows them
-as not signed in, and neither changes nor removes the app's sign-ins.
+- Spotify and YouTube sign-ins: the app's keyring entries and state file. A factory
+  reset removes these and a player's own (`provider-session.json`); what a locked
+  keyring keeps is switched off with its state file, and the reset says so.
 
 While the app could not take the profile it refuses every command of its page.
 A daemon binds all its addresses before it starts any work.
+
+## Unfinished restore or factory reset
+
+Their journals move and delete databases. One is read only from a plain file with
+a single name, of this user, that nobody else can write (on Windows the owner is
+checked, not the access list). Before a live database is touched, the recovery
+files the journal points to must be there and sound. Rollback copies beside the
+target and renames, so a crash leaves a file whole; while a live database is
+unreadable, the one set aside says whose the library is. A schema newer than this
+program's, in place or set aside, stops everything before any of that.
+
+No trusted state is kept outside the profile: whoever can write there can delete
+the library anyway.
+
+The profile path is resolved once, at start.
+
+On Windows the MCP bridge takes the discovery record without checking its access
+list, which Node cannot read; the record lies in the user's own profile folder.
 
 ## Second program
 
