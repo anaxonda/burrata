@@ -280,7 +280,7 @@ it("searches a named artist at once, and not again when the page is returned to"
   expect(request).toHaveBeenCalledTimes(1);
   expect(document.querySelector("button.result")?.textContent).toContain(artist.name);
   await unmount(page);
-  page = open(states.at(-1));
+  page = open(states[states.length - 1]);
   await settle();
   expect(request).toHaveBeenCalledTimes(1);
   expect(document.querySelector("button.result")?.textContent).toContain(artist.name);
