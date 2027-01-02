@@ -16866,3 +16866,7 @@ mod tests {
 #[cfg(test)]
 #[path = "playlist_cross_local_tests.rs"]
 mod cross_local_tests;
+
+#[cfg(test)]
+#[path = "playlist_idle_cost_tests.rs"]
+mod idle_cost_tests;
