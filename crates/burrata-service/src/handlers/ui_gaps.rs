@@ -699,7 +699,8 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
             let id = str_arg(&a, "localAlbumId", 512)?;
             let query = optional_str_arg(&a, "query", 200)?.unwrap_or_default();
             let store = ctx.store.clone();
-            blocking(move || ui_gaps::local_album_matches(&store, &id, &query, false)).await
+            let paths = ctx.caller.shows_host_paths();
+            blocking(move || ui_gaps::local_album_matches(&store, &id, &query, paths)).await
         }
         "set_local_album_match" => {
             let local = str_arg(&a, "localAlbumId", 512)?;
@@ -735,7 +736,9 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
                 .map_err(failed)?;
             ctx.notify_library();
             let mut value = serde_json::to_value(saved).map_err(failed)?;
-            strip_native_playback_fields(&mut value);
+            if !ctx.caller.shows_host_paths() {
+                strip_native_playback_fields(&mut value);
+            }
             Ok(value)
         }
         "find_soulseek_album_candidates" => {

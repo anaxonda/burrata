@@ -73,7 +73,7 @@ pub(super) fn call<'a>(
                     &track,
                     &candidate,
                     usize_arg(&a, "limit", 50)?.unwrap_or(25),
-                    true,
+                    a.get("persist").and_then(Value::as_bool).unwrap_or(true),
                 )
                 .await
                 .map_err(CommandError::failed)?;

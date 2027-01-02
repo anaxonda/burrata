@@ -9906,6 +9906,29 @@ fn quit_without_profile(app: &tauri::AppHandle, error: &profile_lock::LockError)
         .show(move |_| handle.exit(1));
 }
 
+/// Keep the dropped paths on this side and give the page a token for them.
+fn announce_dropped_files(
+    window: &tauri::WebviewWindow,
+    registry: &import_drop::ImportDropRegistry,
+    paths: &[PathBuf],
+    position: &tauri::PhysicalPosition<f64>,
+) {
+    let token = registry.register(paths);
+    let payload = import_drop::ImportFileDropEvent {
+        token: token.clone(),
+        kind: import_drop::event_kind_hint(paths),
+        coordinate_space: import_drop::native_drop_coordinate_space(),
+        position: import_drop::DropPoint {
+            // The event declares whether native units are logical or physical.
+            x: position.x,
+            y: position.y,
+        },
+    };
+    if window.emit("import-file-drop", payload).is_err() {
+        registry.discard(&token);
+    }
+}
+
 /// What every main window needs, also one made again after it was closed.
 fn attach_main_window(window: &tauri::WebviewWindow) {
     let registry = window
@@ -9919,22 +9942,7 @@ fn attach_main_window(window: &tauri::WebviewWindow) {
         }
         tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop {
             paths, position, ..
-        }) => {
-            let token = registry.register(paths);
-            let payload = import_drop::ImportFileDropEvent {
-                token: token.clone(),
-                kind: import_drop::event_kind_hint(paths),
-                coordinate_space: import_drop::native_drop_coordinate_space(),
-                position: import_drop::DropPoint {
-                    // The event declares whether native units are logical or physical.
-                    x: position.x,
-                    y: position.y,
-                },
-            };
-            if event_window.emit("import-file-drop", payload).is_err() {
-                registry.discard(&token);
-            }
-        }
+        }) => announce_dropped_files(&event_window, &registry, paths, position),
         _ => {}
     });
 }

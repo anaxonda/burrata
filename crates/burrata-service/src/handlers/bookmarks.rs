@@ -2,7 +2,7 @@
 use crate::{
     args::{optional_str_arg, str_arg, usize_arg, MAX_PAGE},
     support::{dry_run_requested, planned_change},
-    tracks::{strip_file_fields, track_arg},
+    tracks::{strip_file_fields_for, track_arg},
     BoxFuture, CommandError, ErrorCode, ServiceCtx,
 };
 use burrata_store::storage::bookmarks::{
@@ -22,9 +22,10 @@ pub(super) const NAMES: &[&str] = &[
 
 /// A bookmark as the tools return it: the embedded track snapshot carries no
 /// local file paths.
-fn safe_bookmark(bookmark: &TrackBookmark) -> Value {
+/// File fields are kept only for a caller who sees this computer's paths.
+fn safe_bookmark(ctx: &ServiceCtx, bookmark: &TrackBookmark) -> Value {
     let mut value = serde_json::to_value(bookmark).unwrap_or_else(|_| json!({}));
-    strip_file_fields(&mut value);
+    strip_file_fields_for(ctx.caller, &mut value);
     value
 }
 
@@ -57,7 +58,7 @@ pub(super) fn call<'a>(
                     name.as_deref(),
                 )
                 .map_err(CommandError::failed)?;
-                Ok(safe_bookmark(&bookmark))
+                Ok(safe_bookmark(ctx, &bookmark))
             }
             "list_track_bookmarks" => {
                 let offset = usize_arg(&a, "offset", 1_000_000)?.unwrap_or(0);
@@ -88,7 +89,7 @@ pub(super) fn call<'a>(
                     (page.items, page.total)
                 };
                 Ok(json!({
-                    "items": items.iter().map(safe_bookmark).collect::<Vec<_>>(),
+                    "items": items.iter().map(|row| safe_bookmark(ctx, row)).collect::<Vec<_>>(),
                     "offset": offset,
                     "limit": limit,
                     "total": total,
@@ -139,7 +140,7 @@ pub(super) fn call<'a>(
                     Some(next_note),
                 )
                 .map_err(CommandError::failed)?;
-                Ok(safe_bookmark(&updated))
+                Ok(safe_bookmark(ctx, &updated))
             }
             "delete_track_bookmark" => {
                 let id = str_arg(&a, "id", 300)?;
