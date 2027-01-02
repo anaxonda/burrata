@@ -33,6 +33,7 @@ pub mod hosts;
 pub mod http;
 mod lan;
 mod local_files_host;
+pub mod local_http;
 pub mod net_policy;
 pub mod party;
 pub mod plain_http;
@@ -1567,16 +1568,27 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
         tokens.clone(),
         devices.clone(),
         remote_state.clone(),
+        config.window_access,
     )
-    .merge(web::router(
-        web.clone(),
-        remote_state.clone(),
-        Some(loopback_tokens),
-        false,
-    ))
+    // Behind a window this listener offers what the desktop app offers programs on this
+    // computer: no web interface, pairing, invitation or audio stream.
+    .merge(if config.window_access {
+        axum::Router::new()
+    } else {
+        web::router(
+            web.clone(),
+            remote_state.clone(),
+            Some(loopback_tokens),
+            false,
+        )
+    })
     .layer(axum::middleware::from_fn(version::negotiate))
     .merge(if config.quit_on_request {
-        quit::router(tokens.full.clone(), quit.clone())
+        // Behind a window only the window may end the player.
+        let may = window_credential
+            .as_ref()
+            .map_or_else(|| tokens.full.clone(), |value| value.expose().to_owned());
+        quit::router(may, quit.clone())
     } else {
         axum::Router::new()
     })
@@ -1969,7 +1981,15 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
     let plain_server = plain_server.map(tokio::spawn);
     let chain_task = chain_task.map(tokio::spawn);
     let mut serve_stop = stop.clone();
+    let behind_window = window_credential.is_some();
     let server = tokio::spawn(async move {
+        if behind_window {
+            let app = local_http::protect(app, addr);
+            return local_http::serve(listener, app, async move {
+                let _ = serve_stop.wait_for(|stopped| *stopped).await;
+            })
+            .await;
+        }
         let serve = axum::serve(listener, app).with_graceful_shutdown(async move {
             let _ = serve_stop.wait_for(|stopped| *stopped).await;
         });

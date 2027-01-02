@@ -173,14 +173,10 @@ async fn with_the_switch_off_no_assistant_reaches_the_page() {
 
     // A paired device stays out with the switch on.
     caller.allow_ui(true).await;
-    let paired = caller
-        .post(
-            "/v1/tokens",
-            &caller.tool,
-            json!({"name":"made-up phone","tier":"manage"}),
-        )
-        .await;
-    let paired = paired["token"].as_str().unwrap().to_owned();
+    let (_, paired) = daemon
+        .devices
+        .create("made-up phone", burrata_daemon::tokens::Tier::Manage)
+        .unwrap();
     for name in PAGE_TOOLS {
         let reply = caller
             .post("/v1/call", &paired, json!({"name":name,"arguments":{}}))

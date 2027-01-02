@@ -48,6 +48,8 @@ pub fn router(
     tokens: Tokens,
     devices: Arc<TokenStore>,
     remote: RemoteState,
+    // Behind a window: no device management and no audio stream.
+    behind_window: bool,
 ) -> Router {
     let tokens = Arc::new(tokens);
     let stream_tokens = tokens.clone();
@@ -88,7 +90,18 @@ pub fn router(
                     .is_some_and(|device| remote.may_view_linked_album_source(device, true))
         })
     };
-    Router::new()
+    // Device-token management: loopback listener, full token only (the network listener never
+    // mounts these).
+    let manage = Router::new()
+        .route("/v1/tokens", get(tokens_list).post(tokens_create))
+        .route("/v1/tokens/{id}", delete(tokens_revoke));
+    let state = HttpState {
+        service,
+        tokens,
+        devices,
+        remote,
+    };
+    let routes = Router::new()
         .route("/automation/tools", get(list_tools))
         .route("/automation/call", post(call_tool))
         .route("/v1/tools", get(list_tools))
@@ -113,7 +126,16 @@ pub fn router(
             Some(revocation),
             None,
             album_access,
-        ))
+        ));
+    if behind_window {
+        return routes;
+    }
+    routes
+        .merge(
+            manage
+                .with_state(state)
+                .layer(DefaultBodyLimit::max(REQUEST_BODY_LIMIT)),
+        )
         .merge(crate::stream::router(
             stream_service,
             crate::stream::loopback_authorizer(stream_tokens, stream_devices),
