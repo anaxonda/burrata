@@ -5,6 +5,7 @@
   import SettingsIcon from "./SettingsIcon.svelte";
   import { untrack, onMount } from "svelte";
   import PlaylistArtwork from "./PlaylistArtwork.svelte";
+  import VirtualResults from "./VirtualResults.svelte";
   import { searchFold } from "./lib/search-fold";
   import BrandMark from "./BrandMark.svelte";
   import {playlistTitle} from "./lib/playlist-title";
@@ -350,6 +351,7 @@
   const favoritesId = $derived(favoritesPlaylistId || "favorites");
   const favoritesCollection = $derived(collections.find((item) => item.id === favoritesPlaylistId));
   const personalCollections = $derived(grouped.personal);
+  const WINDOWED_PLAYLISTS = 60;
   const filteredPersonalCollections = $derived(personalCollections.filter(item => matchesPlaylist(item.name, item.ownerName, item.ownerId)));
   function matchesSourcePlaylist(row: (typeof sourceGroups)[number]["rows"][number], sourceLabel: string) {
     const { id, imported, collection } = row;
@@ -465,6 +467,19 @@
     </button>{/if}
   </nav>
 
+  {#snippet personalCard(collection: (typeof filteredPersonalCollections)[number])}
+          {#if phoneRows}
+          <ListRow title={collection.name} subtitle={playlistSecondary(collection.trackCount, collection.durationSeconds)} device={collection.device ?? ""} offline={collection.offline ? "Available offline" : ""} active={activeCollectionId === collection.id}
+            onclick={() => { onPlaylist(collection.id); closeDrawer(); }} oncontextmenu={(event) => { if (onPlaylistContext) { event.preventDefault(); onPlaylistContext(collection.id, event); closeDrawer(); } }}>
+            {#snippet art()}<PlaylistArtwork coverUrl={collection.artworkUrl} urls={playlistArtwork[collection.id] ?? []} fallback={collection.id===favoritesPlaylistId?"♥︎":"▤"} />{/snippet}
+          </ListRow>
+          {:else}
+          <button data-kind={collection.id===favoritesPlaylistId ? "liked" : "playlists"} draggable="true" ondragstart={(event)=>dragPlaylist(event,collection.id)} class="playlist-card collection-card" class:active={activeCollectionId === collection.id} onclick={() => { onPlaylist(collection.id); closeDrawer(); }} oncontextmenu={(event) => { if (onPlaylistContext) { event.preventDefault(); onPlaylistContext(collection.id, event); closeDrawer(); } }}>
+            <span class="playlist-glyph collection-glyph" aria-hidden="true"><PlaylistArtwork coverUrl={collection.artworkUrl} urls={playlistArtwork[collection.id] ?? []} fallback={collection.id===favoritesPlaylistId?"♥︎":"▤"} /></span>
+            <span class="playlist-copy"><strong>{collection.name}{#if notedPlaylists.has(collection.id)}<span class="playlist-note-badge" role="img" aria-label="Has a note" title="Has a note">✎</span>{/if}</strong><small>{collection.trackCount} {collection.trackCount === 1 ? "track" : "tracks"}</small></span>
+          </button>
+          {/if}
+  {/snippet}
   {#snippet ownCards()}
         {#if matchesPlaylist(playlistNames.history, "History", "Recently played")}<button class="playlist-card" data-kind="history" onclick={() => { onPlaylist("history"); closeDrawer(); }} oncontextmenu={(event)=>{ if (restrictedLibrary) return; event.preventDefault();onPlaylistContext?.("history",event);}}>
           <span class="playlist-glyph history" aria-hidden="true"><TileIcon glyph="◷" /></span>
@@ -523,19 +538,14 @@
       <div id="sidebar-personal-playlists" class="playlist-list built-in-playlists" hidden={!personalPlaylistsOpen}>
         {@render ownCards()}
         {#if matchesPlaylist(playlistNames[downloadsId], collections.find(item=>item.id===downloadsId)?.name, "Downloads")}<button class="playlist-card" data-kind="history" class:active={activeCollectionId===downloadsId || view === "downloads"} onclick={()=>{onPlaylist(downloadsId);closeDrawer();}} oncontextmenu={(event)=>{event.preventDefault();onPlaylistContext?.(downloadsId,event);}}><span class="playlist-glyph" aria-hidden="true">↓</span><span class="playlist-copy"><strong>{playlistNames[downloadsId]??collections.find(item=>item.id===downloadsId)?.name??"Downloads"}</strong><small>{collections.find(item=>item.id===downloadsId)?.trackCount??0} tracks</small></span>{#if activeJobs>0}<span class="jobs-count" aria-label={`${activeJobs} active download jobs`}>{activeJobs}</span>{/if}</button>{/if}
-        {#each filteredPersonalCollections as collection (collection.id)}
-          {#if phoneRows}
-          <ListRow title={collection.name} subtitle={playlistSecondary(collection.trackCount, collection.durationSeconds)} device={collection.device ?? ""} offline={collection.offline ? "Available offline" : ""} active={activeCollectionId === collection.id}
-            onclick={() => { onPlaylist(collection.id); closeDrawer(); }} oncontextmenu={(event) => { if (onPlaylistContext) { event.preventDefault(); onPlaylistContext(collection.id, event); closeDrawer(); } }}>
-            {#snippet art()}<PlaylistArtwork coverUrl={collection.artworkUrl} urls={playlistArtwork[collection.id] ?? []} fallback={collection.id===favoritesPlaylistId?"♥︎":"▤"} />{/snippet}
-          </ListRow>
-          {:else}
-          <button data-kind={collection.id===favoritesPlaylistId ? "liked" : "playlists"} draggable="true" ondragstart={(event)=>dragPlaylist(event,collection.id)} class="playlist-card collection-card" class:active={activeCollectionId === collection.id} onclick={() => { onPlaylist(collection.id); closeDrawer(); }} oncontextmenu={(event) => { if (onPlaylistContext) { event.preventDefault(); onPlaylistContext(collection.id, event); closeDrawer(); } }}>
-            <span class="playlist-glyph collection-glyph" aria-hidden="true"><PlaylistArtwork coverUrl={collection.artworkUrl} urls={playlistArtwork[collection.id] ?? []} fallback={collection.id===favoritesPlaylistId?"♥︎":"▤"} /></span>
-            <span class="playlist-copy"><strong>{collection.name}{#if notedPlaylists.has(collection.id)}<span class="playlist-note-badge" role="img" aria-label="Has a note" title="Has a note">✎</span>{/if}</strong><small>{collection.trackCount} {collection.trackCount === 1 ? "track" : "tracks"}</small></span>
-          </button>
-          {/if}
-        {/each}
+        <!-- A long list draws only the rows near the visible part; each row is a picture and several elements. -->
+        {#if filteredPersonalCollections.length > WINDOWED_PLAYLISTS}
+          <VirtualResults items={filteredPersonalCollections} itemKey={(item) => item.id} estimateHeight={() => phoneRows ? 60 : 49} scrollKey="library-sidebar" regionKey="playlists" scrollRootSelector=".library-scroll" ariaLabel="Your playlists">
+            {#snippet children(collection)}{@render personalCard(collection)}{/snippet}
+          </VirtualResults>
+        {:else}
+          {#each filteredPersonalCollections as collection (collection.id)}{@render personalCard(collection)}{/each}
+        {/if}
       </div>
       <PlaylistSections bind:this={playlistSections} showUnsorted={false} collapseByDefault={collapseDefaults} filterActive={Boolean(playlistFilter.trim())} {sections} {assignments} artworkById={playlistArtwork} collections={organized.ordered.filter(item=>!isTopPlaylist(item.id) && matchesPlaylist(item.name, item.ownerName, item.ownerId))} {activeCollectionId} onPlaylist={(id)=>{onPlaylist(id);closeDrawer();}} onPlaylistContext={(id,event)=>onPlaylistContext?.(id,event)} {onCreateSection} {onRenameSection} {onDeleteSection} {onMovePlaylist} {onCreatePlaylist}/>
       {#snippet playlistFolders(parentId: string | null)}
@@ -688,6 +698,8 @@
   .icon-button:hover { color: var(--accent); background: var(--raised); }
   .playlist-list { display: grid; gap: 3px; margin-top: 9px; }
   .playlist-list[hidden] { display:none; }
+  /* The gap between rows of a windowed list, inside the measured row. */
+  .playlist-list :global(.virtual-result-item) { display:grid; padding-bottom:3px; }
   .personal-playlists-toggle { display:flex; flex:1; align-items:center; gap:6px; border:0; background:none; padding:0; color:inherit; font:inherit; letter-spacing:inherit; text-transform:inherit; }
   .source-groups { display: grid; gap: 2px; margin-top: 14px; }
   .source-group { min-width: 0; }
