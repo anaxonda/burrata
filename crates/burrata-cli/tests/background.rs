@@ -127,13 +127,14 @@ fn start_runs_one_daemon_on_the_library_until_stop() {
     assert!(profile_lock::acquire_within(&dir, Owner::App, Duration::ZERO).is_err());
     let again = sandbox.cli(&["start", "--no-audio"]);
     assert!(text(&again).contains("already running"), "{}", text(&again));
+    assert!(dir.join("automation.json").exists());
     let tools = sandbox.cli(&["tools"]);
     assert!(tools.status.success(), "{}", text(&tools));
 
     let stopped = sandbox.cli(&["stop"]);
     assert!(stopped.status.success(), "{}", text(&stopped));
     profile_lock::acquire_within(&dir, Owner::App, Duration::from_secs(10)).unwrap();
-    // The app keeps its discovery file, and so its token.
-    assert!(dir.join("automation.json").exists());
+    // The token ended with the process, and a clean stop takes its file away.
+    assert!(!dir.join("automation.json").exists());
     assert!(text(&sandbox.cli(&["stop"])).contains("not running"));
 }
