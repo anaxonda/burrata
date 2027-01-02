@@ -1,9 +1,12 @@
 //! Public concert metadata and the ordinary tracks of a tape. Nothing is added to the library:
 //! an opened concert's songs are only cached, so they can be used by ID.
 use crate::{BoxFuture, CommandError, ErrorCode, ServiceCtx};
-use burrata_providers::relisten::{
-    self, calendar_date, playback, LiveError, Relisten, ShowDetails, ShowFilter, ShowRef,
-    MAX_CURSOR, MAX_OFFSET, MAX_PAGE, MAX_QUERY, MAX_SONGS, MAX_VIEWED_SHOWS, PROVIDER,
+use burrata_providers::{
+    relisten::{
+        self, calendar_date, playback, LiveError, Relisten, ShowDetails, ShowFilter, ShowRef,
+        Source, MAX_CURSOR, MAX_OFFSET, MAX_PAGE, MAX_QUERY, MAX_SONGS, MAX_VIEWED_SHOWS, PROVIDER,
+    },
+    setlistfm::{self, SetlistFm},
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -203,6 +206,8 @@ pub(super) fn call<'a>(
 
 /// A concert with each playable song as the ordinary track the page queues, likes and saves.
 async fn show(ctx: &ServiceCtx, detail: &ShowDetails) -> Result<Value, CommandError> {
+    let mut detail = detail.clone();
+    let setlist = add_setlist(ctx, &mut detail).await;
     let mut tracks = Vec::new();
     let mut sources = serde_json::to_value(&detail.sources)
         .map_err(|error| CommandError::failed(error.to_string()))?;
@@ -223,7 +228,82 @@ async fn show(ctx: &ServiceCtx, detail: &ShowDetails) -> Result<Value, CommandEr
         .await
         .map_err(|error| CommandError::failed(error.to_string()))?
         .map_err(|error| CommandError::failed(error.to_string()))?;
-    Ok(json!({"provider": PROVIDER, "show": detail.show, "sources": sources, "truncated": detail.truncated}))
+    let mut result = json!({"provider": PROVIDER, "show": detail.show, "sources": sources, "truncated": detail.truncated});
+    if let Some(setlist) = setlist {
+        result["setlist"] = setlist;
+    }
+    Ok(result)
+}
+
+/// Only for a tape that lacks names, and only with the caller's own key: a guest never spends
+/// the host's.
+async fn add_setlist(ctx: &ServiceCtx, detail: &mut ShowDetails) -> Option<Value> {
+    let lacking = |source: &Source| {
+        source
+            .tracks
+            .iter()
+            .any(|song| setlistfm::unclear(&song.title))
+    };
+    if burrata_store::storage::is_guest_call() || !detail.sources.iter().any(lacking) {
+        return None;
+    }
+    let connections = ctx.connections.clone();
+    let key = tokio::task::spawn_blocking(move || connections.credential("setlistfm"))
+        .await
+        .ok()?
+        .ok()??;
+    let concert = setlistfm::Concert {
+        artist: &detail.artist.name,
+        musicbrainz_id: detail.artist.musicbrainz_id.as_deref(),
+        date: detail.show.date,
+    };
+    match SetlistFm::shared().setlists(concert, &key).await {
+        Ok(setlists) => apply_setlists(detail, setlists),
+        Err(message) => Some(json!({"source": "setlist.fm", "error": message})),
+    }
+}
+
+/// Fill a tape's missing names where venue, count and order fit. Otherwise the setlist is only
+/// shown beside it. Names the tape has are never replaced.
+fn apply_setlists(detail: &mut ShowDetails, setlists: Vec<setlistfm::Setlist>) -> Option<Value> {
+    let venue = detail.show.venue.as_ref().map(|venue| venue.name.clone());
+    let venue_fits = |setlist: &setlistfm::Setlist| match (&venue, &setlist.venue) {
+        (Some(ours), Some(theirs)) => setlistfm::same_venue(ours, theirs),
+        _ => false,
+    };
+    // Two shows on one day are told apart by the venue.
+    let chosen = setlists
+        .iter()
+        .find(|setlist| venue_fits(setlist))
+        .or_else(|| setlists.first())?
+        .clone();
+    let mut applied = Vec::new();
+    if venue_fits(&chosen) {
+        for source in &mut detail.sources {
+            let titles: Vec<&str> = source
+                .tracks
+                .iter()
+                .map(|song| song.title.as_str())
+                .collect();
+            if !titles.iter().any(|title| setlistfm::unclear(title)) {
+                continue;
+            }
+            let Some(names) = setlistfm::names_for(&titles, &chosen) else {
+                continue;
+            };
+            for (song, name) in source.tracks.iter_mut().zip(names) {
+                if setlistfm::unclear(&song.title) && !setlistfm::unclear(&name) {
+                    song.title = name;
+                    song.title_source = Some(chosen.url.clone());
+                }
+            }
+            applied.push(source.id.clone());
+        }
+    }
+    Some(
+        json!({"source": "setlist.fm", "url": chosen.url, "venue": chosen.venue,
+        "songs": chosen.songs, "appliedSourceIds": applied}),
+    )
 }
 
 async fn execute(relisten: &Relisten, request: Request) -> Result<Value, LiveError> {

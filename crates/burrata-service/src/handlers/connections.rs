@@ -21,6 +21,7 @@ const CREDENTIAL_ARGS: &[(&str, &str)] = &[
     ("discogsToken", "discogs"),
     ("lastfmApiKey", "lastfm"),
     ("acoustidApiKey", "acoustid"),
+    ("setlistfmApiKey", "setlistfm"),
     ("lyricsTranslationApiKey", "lyricsTranslation"),
 ];
 
@@ -171,6 +172,7 @@ pub(crate) async fn save_connections_value(
             "discogsToken" => update.discogs_token = Some(text.to_owned()),
             "lastfmApiKey" => update.lastfm_api_key = Some(text.to_owned()),
             "acoustidApiKey" => update.acoustid_api_key = Some(text.to_owned()),
+            "setlistfmApiKey" => update.setlistfm_api_key = Some(text.to_owned()),
             _ => update.lyrics_translation_api_key = Some(text.to_owned()),
         }
     }

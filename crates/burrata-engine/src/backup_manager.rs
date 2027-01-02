@@ -3944,6 +3944,7 @@ fn preserve_current_machine_state(
             "lastfm",
             "acoustid",
             "lyrics_translation",
+            "setlistfm",
         ];
         let safe = raw
             .as_array()

@@ -369,6 +369,7 @@ impl Harness {
                 discogs_token: None,
                 lastfm_api_key: None,
                 acoustid_api_key: None,
+                setlistfm_api_key: None,
                 lyrics_translation_api_key: None,
                 session_only: false,
             })

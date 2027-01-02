@@ -325,6 +325,11 @@ fn display(
     if sources.is_empty() {
         notes.push("# No recording sources published".into());
     }
+    if let Some(error) = result["setlist"]["error"].as_str() {
+        notes.push(format!("# {error}"));
+    } else if let Some(url) = result["setlist"]["url"].as_str() {
+        notes.push(format!("# Setlist from setlist.fm: {url}"));
+    }
     for source in sources {
         lines.push(format!(
             "\n{}\t{}\t{}",
