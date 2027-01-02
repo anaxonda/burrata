@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { concertYoutubeArgs, concertYoutubeLinks } from "./concert-youtube";
 
-const context = { artist: "Example Artist", date: "1977-05-08", song: "First Song" };
+const context = { artist: "Example Artist", date: "1977-05-08", song: "First Song", venue: "Example Hall", city: "Example City, EX", setlist: ["Intro", "First Song", "Another Song", "Last Song"] };
 const id = "fixture1234";
 const url = `https://www.youtube.com/watch?v=${id}`;
 const page = (...results: unknown[]) => ({ sourceId: "youtube", results });
@@ -37,16 +37,18 @@ describe("concert YouTube links", () => {
   });
 
   it("accepts exact labels and show evidence, ignoring invalid, overlapping-label and duplicate starts", () => {
-    const [result] = concertYoutubeLinks(page(video({ chapters: [
+    const [result] = concertYoutubeLinks(page(video({ title: "Example Artist, Example Hall, 1977-05-08 Full Concert", chapters: [
+      chapter("Intro", 0, 20),
       chapter("First Song (rehearsal)", 30, 90),
       chapter("Example Artist - First Song", 417, 713),
       chapter("first   song", 417, 713),
       chapter("First Song", 950, 1120),
       chapter("First Song", -5, 10),
+      chapter("Another Song", 1200, 1500),
       chapter("First Song", 4199, 4201),
     ] })), context);
     expect(result).toEqual({
-      id, title: "Example Artist, 1977-05-08 Full Concert", url,
+      id, title: "Example Artist, Example Hall, 1977-05-08 Full Concert", url, certain: true,
       marks: [{ seconds: 417, kind: "chapter" }, { seconds: 950, kind: "chapter" }],
     });
   });
@@ -54,7 +56,7 @@ describe("concert YouTube links", () => {
   it("reads increasing, explicit song timestamps from a published description", () => {
     const description = "Complete concert tracklist\n0:00 Intro\n7:11 First Song\n1:02:13 Another Song";
     const [result] = concertYoutubeLinks(page(video(
-      { title: "Example Artist Live (May 8, 1977)" }, { youtubeDescription: description },
+      { title: "Example Artist Live in Example City (May 8, 1977)" }, { youtubeDescription: description },
     )), context, id);
     expect(result.marks).toEqual([{ seconds: 431, kind: "description" }]);
 
@@ -65,7 +67,7 @@ describe("concert YouTube links", () => {
       "0:00 Intro\n7:11 First Song\n1:11:09 Outside",
       "0:00 Intro\n7:11 First Song (rehearsal)\n8:13 Another Song",
     ]) {
-      expect(concertYoutubeLinks(page(video({}, { youtubeDescription })), context)[0].marks).toEqual([]);
+      expect(concertYoutubeLinks(page(video({ title: "Example Artist Example Hall 1977-05-08" }, { youtubeDescription })), context)[0].marks).toEqual([]);
     }
   });
 
@@ -80,6 +82,27 @@ describe("concert YouTube links", () => {
     ]) {
       expect(concertYoutubeLinks(page(video(metadata)), context)[0]).toMatchObject({ url, marks: [] });
     }
+  });
+
+  it("calls it the same concert only with artist, date and place, and never for two possible concerts", () => {
+    const certain = (title: string, extra: Partial<typeof context> & { sameDay?: number } = {}) =>
+      concertYoutubeLinks(page(video({ title })), { ...context, ...extra })[0]?.certain;
+    expect(certain("Example Artist Example Hall 1977-05-08")).toBe(true);
+    expect(certain("Example Artist 8 May 1977 Example City")).toBe(true);
+    expect(certain("Example Artist 1977-05-08 Full Concert")).toBe(false);
+    expect(certain("Example Artist Example Hall 1977-05-09 live")).toBe(false);
+    expect(certain("Example Artist Example Hall 1977-05-08 late show")).toBe(false);
+    expect(certain("Example Artist Example Hall 1977-05-08", { sameDay: 2 })).toBe(false);
+    expect(certain("Example Artist Example Hall Festival 1977-05-08")).toBe(false);
+  });
+
+  it("gives no song times unless three titles follow the setlist in order", () => {
+    const title = "Example Artist Example Hall 1977-05-08";
+    const marks = (youtubeDescription: string) => concertYoutubeLinks(page(video({ title }, { youtubeDescription })), context)[0].marks;
+    expect(marks("0:00 Intro\n7:11 First Song\n9:00 Another Song")).toHaveLength(1);
+    // Another order, and titles the setlist does not have.
+    expect(marks("0:00 Another Song\n7:11 First Song\n9:00 Intro")).toEqual([]);
+    expect(marks("0:00 Talk\n7:11 First Song\n9:00 Encore")).toEqual([]);
   });
 
   it("drops non-public or mismatched identities before rendering any link", () => {

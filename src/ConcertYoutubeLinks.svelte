@@ -3,11 +3,14 @@
   import { concertYoutubeArgs, concertYoutubeLinks, concertYoutubeReader, type ConcertYoutubeRead, type ConcertYoutubeState } from "./lib/concert-youtube";
   import { liveDuration, MAX_LIVE_QUERY_LENGTH } from "./lib/live-concerts";
 
-  let { artist, date, initialSong = "", trackTitles = [], initialState, onStateChange, request = concertYoutubeReader() }: {
+  let { artist, date, initialSong = "", trackTitles = [], venue, city, sameDay, initialState, onStateChange, request = concertYoutubeReader() }: {
     artist: string;
     date: string;
     initialSong?: string;
     trackTitles?: string[];
+    venue?: string;
+    city?: string;
+    sameDay?: number;
     initialState?: ConcertYoutubeState;
     onStateChange?: (state: ConcertYoutubeState) => void;
     request?: ConcertYoutubeRead;
@@ -41,7 +44,7 @@
   onDestroy(() => controller?.abort());
 
   async function search(id?: string) {
-    const context = { artist, date, song: song.trim() };
+    const context = { artist, date, song: song.trim(), venue, city, sameDay, setlist: trackTitles };
     if (!context.song || Array.from(context.song).length > MAX_LIVE_QUERY_LENGTH || busy) return;
     if (id && (checked.includes(id) || !results.some(link => link.id === id && !link.marks.length))) return;
     const args = concertYoutubeArgs(context, id);
@@ -61,13 +64,13 @@
         return;
       }
       if (id) {
-        const match = links.find(link => link.id === id && link.marks.length);
+        const match = links.find(link => link.id === id && (link.marks.length || link.certain));
         save({
           ...resultsState,
           checked: [...checked, id],
           results: match ? results.map(link => link.id === id ? match : link) : results,
         });
-        status = match ? "Published timestamp found." : "No matching timestamp in the available video metadata.";
+        status = match?.marks.length ? "Published timestamp found." : "No matching timestamp in the available video metadata.";
       } else {
         save({ ...resultsState, results: links, complete: !incomplete });
         status = incomplete ? "Some YouTube results are unavailable." :
@@ -111,7 +114,7 @@
               </a>
             {/each}
           {:else}
-            <a href={result.url} target="_blank" rel="noopener noreferrer">Possible concert video ↗</a>
+            <a href={result.url} target="_blank" rel="noopener noreferrer">{result.certain ? "Concert video" : "Possible concert video"} ↗</a>
             <span>No verified timestamp</span>
             {#if !checked.includes(result.id)}
               <button type="button" disabled={busy} onclick={() => void search(result.id)}>Check for a timestamp</button>

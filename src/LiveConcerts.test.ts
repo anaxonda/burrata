@@ -323,7 +323,7 @@ it("offers YouTube only on a granted show and requests video metadata after expl
   const id = "fixture1234";
   const url = `https://www.youtube.com/watch?v=${id}`;
   const candidate = {
-    id: `youtube:${id}`, url, provider: "youtube", title: "Example Artist May 8, 1977 Full Concert",
+    id: `youtube:${id}`, url, provider: "youtube", title: "Example Artist May 8, 1977 Example Hall Full Concert",
     durationSeconds: 4200,
   };
   const youtubeRequest = vi.fn<ConcertYoutubeRead>(async (args) => ({
@@ -336,7 +336,8 @@ it("offers YouTube only on a granted show and requests video metadata after expl
     }],
   }));
   const showState = {
-    current: { page: { kind: "show" as const, artist, show, song: "First Song", details: null, sourceId: null }, scroll: 0 },
+    current: { page: { kind: "show" as const, artist, show, song: "First Song", sourceId: "tape", details: { show, truncated: false, sources: [{ id: "tape", name: "Recording", url: show.url,
+      tracks: ["Intro", "First Song", "Second Song"].map(title => ({ id: title, title, durationSeconds: null })) }] } }, scroll: 0 },
     history: [{ page: { kind: "artists" as const, query: "", results: null }, scroll: 0 }], future: [], viewed: [],
   };
   const target = document.createElement("main");
@@ -357,7 +358,7 @@ it("offers YouTube only on a granted show and requests video metadata after expl
   expect(youtubeRequest).toHaveBeenCalledExactlyOnceWith({
     query: "full concert Example Artist 1977-05-08 First Song", sourceIds: ["youtube"], kinds: ["video"], limit: 6,
   }, expect.any(AbortSignal));
-  expect(target.querySelector(`a[href="${url}"]`)?.textContent).toContain("Possible concert video");
+  expect(target.querySelector(`a[href="${url}"]`)?.textContent).toContain("Concert video");
   expect(target.textContent).toContain("No verified timestamp");
 
   await press("Check for a timestamp");

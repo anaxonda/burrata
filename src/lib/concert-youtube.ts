@@ -3,11 +3,20 @@ import { validChapterRange } from "./chapters";
 import { ProviderReadCancellation } from "./provider-read-cancellation";
 import { boundedDescription, validYoutubeDescriptionId } from "./youtube-description";
 
-export type ConcertYoutubeContext = { artist: string; date: string; song: string };
+export type ConcertYoutubeContext = {
+  artist: string; date: string; song: string;
+  venue?: string; city?: string;
+  /** The concert's songs in order. */
+  setlist?: string[];
+  /** How many concerts the artist has listed on this date. */
+  sameDay?: number;
+};
 export type ConcertYoutubeLink = {
   id: string;
   title: string;
   url: string;
+  /** Artist, date and venue or city all match: the same concert. */
+  certain: boolean;
   marks: { seconds: number; kind: "chapter" | "description" }[];
 };
 /** Only bounded public links and user-entered text belong in navigation history. */
@@ -22,6 +31,8 @@ export type ConcertYoutubeRead = (args: SearchArgs, signal: AbortSignal) => Prom
 export const CONCERT_YOUTUBE_LIMIT = 6;
 const MAX_CHAPTERS = 200;
 const MAX_MARKS = 4;
+/** Song times are trusted only when this many of the video's titles follow the setlist. */
+const MIN_ORDERED = 3;
 const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 export function concertYoutubeReader(): ConcertYoutubeRead {
@@ -74,6 +85,36 @@ function showsDate(value: string, date: string): boolean {
   return showDates(date).some((form, index) => index === 0
     ? new RegExp(`(^|[^\\d])${form}($|[^\\d])`).test(numeric)
     : words(value).includes(words(form)));
+}
+
+/** Same date and place can still be another concert: an early and a late show, or a festival's days. */
+function twoPossible(context: ConcertYoutubeContext, title: string): boolean {
+  return (context.sameDay ?? 1) > 1 ||
+    /\b(early|late|matinee|evening|afternoon) (show|set|performance)\b|\bfest(ival)?\b/i.test(`${title} ${context.venue ?? ""}`);
+}
+
+function sameConcert(context: ConcertYoutubeContext, title: string, description: string): boolean {
+  const text = `${title}\n${description}`;
+  const said = words(text);
+  const places = [context.venue, context.city?.split(",")[0]].map(place => words(place ?? "")).filter(place => place.trim().length >= 3);
+  return showsDate(text, context.date) && places.some(place => said.includes(place)) && !twoPossible(context, title);
+}
+
+/** The longest run of the video's titles that appear in the setlist in the setlist's order. */
+function followsSetlist(timeline: NamedMark[], context: ConcertYoutubeContext): boolean {
+  const artist = label(context.artist);
+  const order = (context.setlist ?? []).map(label);
+  const best: number[] = [];
+  for (const entry of timeline) {
+    let title = label(entry.title);
+    if (title.startsWith(`${artist} - `)) title = title.slice(artist.length + 3);
+    else if (title.endsWith(` - ${artist}`)) title = title.slice(0, -artist.length - 3);
+    const at = order.indexOf(title);
+    if (at < 0) continue;
+    const slot = best.findIndex(last => last >= at);
+    if (slot < 0) best.push(at); else best[slot] = at;
+  }
+  return best.length >= MIN_ORDERED;
 }
 
 type Mark = ConcertYoutubeLink["marks"][number];
@@ -141,14 +182,13 @@ export function concertYoutubeLinks(response: unknown, context: ConcertYoutubeCo
         /\b(tribute|karaoke|reaction|remix)\b/i.test(title)) continue;
 
     const marks: Mark[] = [];
-    if (exactDate && typeof durationSeconds === "number" && Number.isFinite(durationSeconds) && durationSeconds > 0) {
+    const description = boundedDescription(provenance?.youtubeDescription);
+    const certain = sameConcert(context, title, description ?? "");
+    if (certain && typeof durationSeconds === "number" && Number.isFinite(durationSeconds) && durationSeconds > 0) {
       const chapters = chapterMarks(candidate.chapters, durationSeconds);
-      const description = boundedDescription(provenance?.youtubeDescription);
       const kind = chapters.length ? "chapter" : "description";
       const timeline = chapters.length ? chapters : description ? descriptionMarks(description, durationSeconds) : [];
-      const fullShowLabel = /\b(full|complete) (concert|show|performance|set)\b/i.test(title);
-      const multiSongTimeline = new Set(timeline.map(entry => label(entry.title))).size >= 3;
-      if (fullShowLabel || multiSongTimeline) {
+      if (followsSetlist(timeline, context)) {
         for (const entry of timeline) {
           const seconds = Math.floor(entry.start);
           if (!Number.isSafeInteger(seconds) || !markedSong(context, entry.title) ||
@@ -160,7 +200,7 @@ export function concertYoutubeLinks(response: unknown, context: ConcertYoutubeCo
       }
       marks.sort((a, b) => a.seconds - b.seconds);
     }
-    links.set(id, { id, title, url: youtubeUrl(id), marks });
+    links.set(id, { id, title, url: youtubeUrl(id), certain, marks });
   }
-  return [...links.values()].sort((a, b) => Number(!!b.marks.length) - Number(!!a.marks.length));
+  return [...links.values()].sort((a, b) => Number(!!b.marks.length) - Number(!!a.marks.length) || Number(b.certain) - Number(a.certain));
 }

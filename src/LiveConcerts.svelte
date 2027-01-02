@@ -590,7 +590,9 @@
   }
 
   function openShow(artist: LiveArtist, show: LiveShow, song?: string) {
-    const next = { kind: "show", artist, show, song, details: null, sourceId: null } as const;
+    const listedNow = page.kind === "shows" ? page.results?.shows : page.kind === "collection" ? page.results?.shows.filter(row => row.artist.id === artist.id) : undefined;
+    const sameDay = listedNow?.filter(row => row.date === show.date).length;
+    const next = { kind: "show", artist, show, song, details: null, sourceId: null, ...(sameDay && sameDay > 1 ? { sameDay } : {}) } as const;
     navigate(next);
     loadShow(next);
   }
@@ -1005,6 +1007,7 @@
         {#key `${current.artist.id}:${current.show.id}:${current.show.date}:${current.song ?? ""}:${current.sourceId ?? ""}`}
           <ConcertYoutubeLinks artist={current.artist.name} date={current.show.date} initialSong={current.song ?? entry.song}
             trackTitles={tape?.tracks.slice(0, 100).map(track => track.title)} request={youtubeRequest}
+            venue={current.show.venue?.name} city={current.show.venue?.location ?? undefined} sameDay={current.sameDay}
             initialState={current.youtube} onStateChange={(youtube) => updatePage({ ...current, youtube })} />
         {/key}
       {/if}

@@ -78,7 +78,7 @@ export type LivePage =
   | { kind: "shows"; artist: LiveArtist; venues: LiveVenue[]; from: string; to: string; song: string; find: string; years: LiveYear[]; results: ShowList | null }
   | { kind: "venues"; artist: LiveArtist; query: string; results: VenueResults | null }
   | { kind: "songs"; artist: LiveArtist; query: string; results: SongResults | null }
-  | { kind: "show"; artist: LiveArtist; show: LiveShow; song?: string; youtube?: ConcertYoutubeState; details: ShowDetails | null; sourceId: string | null };
+  | { kind: "show"; artist: LiveArtist; show: LiveShow; song?: string; youtube?: ConcertYoutubeState; sameDay?: number; details: ShowDetails | null; sourceId: string | null };
 
 type PositionedPage = { page: LivePage; scroll: number };
 type ViewedShow = LiveShowRef & { artistId: string };
