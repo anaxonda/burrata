@@ -18566,6 +18566,7 @@ describe("narrow phone navigation", () => {
     const show = { id: "show_route", date: "1977-05-08", venue, sourceCount: 2, url: `${artist.url}/1977/05/08` };
     const latest = { ...show, id: "show_recent", date: "1984-05-08", venue: { id: "venue_latest", name: "Garden Theater", showCount: 1 }, url: `${artist.url}/1984/05/08` };
     const first = "a".repeat(26), second = "b".repeat(26);
+    const song = (tape: string) => ({ id: tape, title: "Opening", durationSeconds: 60, track: { id: `relisten:${tape}`, provider: "relisten", providerId: tape, sourceUrl: show.url, title: "Opening", artist: artist.name, durationSeconds: 60, favorite: false, provenance: {} } });
     const original = mocks.call.getMockImplementation()!;
     mocks.call.mockImplementation(async (command, args) => {
       if (command === "search_live_artists") return { artists: [artist], truncated: false };
@@ -18575,15 +18576,21 @@ describe("narrow phone navigation", () => {
         nextCursor: null, nextOffset: null, truncated: false,
       };
       if (command === "get_live_show") return { show, sources: [
-        { id: `source_${first}`, url: `${show.url}?source=${first}`, name: "Soundboard", tracks: [] },
-        { id: `source_${second}`, url: `${show.url}?source=${second}`, name: "Audience", tracks: [] },
+        { id: `source_${first}`, url: `${show.url}?source=${first}`, name: "Soundboard", tracks: [song(first)] },
+        { id: `source_${second}`, url: `${show.url}?source=${second}`, name: "Audience", tracks: [song(second)] },
       ] };
       return original(command, args);
     });
     await mountPhone();
     const artistInput = () => document.querySelector<HTMLInputElement>(".concert-view input[type=search]");
-    const year = () => document.querySelector<HTMLSelectElement>(".concert-view .year-filter select");
-    const source = () => document.querySelector<HTMLSelectElement>(".concert-view .source-select select");
+    const year = () => document.querySelector<HTMLSelectElement>('select[aria-label="Years to"]');
+    // On a phone the recording is chosen in the concert's ⋯ menu.
+    const more = () => document.querySelector<HTMLButtonElement>('.concert-detail [aria-label="More concert actions"]');
+    const sources = async () => {
+      if (!document.querySelector('[aria-label="Recording"]')) more()!.click();
+      await waitFor(() => expect(document.querySelectorAll('[aria-label="Recording"] button')).toHaveLength(2));
+      return [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Recording"] button')];
+    };
     const liveReads = () => mocks.call.mock.calls.filter(([name]) => ["search_live_artists", "list_live_shows", "get_live_show"].includes(name));
     await waitFor(() => expect(artistInput()).not.toBeNull());
     artistInput()!.value = artist.name;
@@ -18609,23 +18616,22 @@ describe("narrow phone navigation", () => {
     const list = document.querySelector<HTMLElement>(".concert-view")!;
     list.scrollTop = 123;
     document.querySelector<HTMLButtonElement>(".concert-view .result")!.click();
-    await waitFor(() => expect(source()).not.toBeNull());
-    source()!.value = `source_${second}`;
-    source()!.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(() => expect(more()).not.toBeNull());
+    (await sources())[1]!.click();
     await settle();
     const page = document.querySelector("main#main-content")!;
     touch(page, "pointerdown", 4);
     touch(page, "pointermove", 241);
     touch(page, "pointerup", 241);
-    await waitFor(() => expect(source()).toBeNull());
+    await waitFor(() => expect(more()).toBeNull());
     expect(document.querySelector<HTMLElement>(".concert-view")?.scrollTop).toBe(123);
     await yearWindow();
     expect(year()?.value).toBe("1977");
     await closeWindow();
     expect([...document.querySelectorAll(".concert-view button")].map(button => button.textContent)).not.toContain("Forward");
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", altKey: true, bubbles: true }));
-    await waitFor(() => expect(source()?.value).toBe(`source_${second}`));
-    expect(document.querySelector(`.concert-view a[href="${show.url}?source=${second}"]`)).not.toBeNull();
+    await waitFor(() => expect(more()).not.toBeNull());
+    expect((await sources())[1]!.getAttribute("aria-pressed")).toBe("true");
     expect(liveReads().map(([name]) => name)).toEqual(["search_live_artists", "list_live_shows", "list_live_shows", "get_live_show"]);
   });
 

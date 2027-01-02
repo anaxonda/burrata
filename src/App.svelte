@@ -11,7 +11,7 @@
   import Tabs from "./Tabs.svelte";
   import { discoveryTypeItems, isDiscoveryDestination, MUSIC_DISCOVERY_TYPES, type DiscoveryDestination } from "./lib/search-results";
   import type { DiscoveryTarget } from "./lib/discovery-shortcuts";
-  import { liveArtistDraft, liveConcertSnapshotRows, MAX_LIVE_QUERY_LENGTH, stripLiveConcertResults, withoutConcertYoutube, type LiveConcertsEntry, type LiveConcertsState } from "./lib/live-concerts";
+  import { liveArtistDraft, liveConcertCall, liveConcertSnapshotRows, matchingCollections, MAX_LIVE_QUERY_LENGTH, type LiveCollection, stripLiveConcertResults, withoutConcertYoutube, type LiveConcertsEntry, type LiveConcertsState } from "./lib/live-concerts";
   import type { AlbumRows } from "./PopularAlbums.svelte";
   import { artistPlacesSnapshotRows, stripArtistPlaces, type ArtistPlace, type ArtistPlacesEntry, type ArtistPlacesState } from "./lib/artist-places";
   import type { RegionalChartEntry } from "./lib/regional-song-chart-types";
@@ -12208,6 +12208,20 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     void openLiveDiscovery({ collection: { id, name } });
   }
 
+  // Read once, and only after a search that could name one of them.
+  let concertCollections = $state.raw<LiveCollection[]>([]);
+  let concertCollectionsAsked = false;
+  function searchConcertCollections(query: string) {
+    if (!concertCollectionsAsked && query.trim().length >= 3) {
+      concertCollectionsAsked = true;
+      // The search panel asks while it works out what to show, so the read starts afterwards.
+      queueMicrotask(() => void liveConcertCall("list_live_collections", {}, new AbortController().signal)
+        .then(result => { concertCollections = (result as { collections?: LiveCollection[] }).collections ?? []; })
+        .catch(() => { concertCollectionsAsked = false; }));
+    }
+    return matchingCollections(query, concertCollections);
+  }
+
   function openArtistConcerts() {
     const name = liveDiscoveryText(activeArtistName);
     if (!name) return;
@@ -14088,6 +14102,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     searchSuggestionsEnabled: settings.searchSuggestionsEnabled !== false,
     startupReadStorage: backupStartupReadStorage,
     searchArtists: (value: string) => searchArtists(value, 1, 6).then(page => page.results),
+    ...(liveDiscoveryAllowed && supports("list_live_collections")
+      ? { matchingCollections: searchConcertCollections, onOpenConcertCollection: openConcertCollection } : {}),
     // The host's stored links and its evidence check are the owner's; a guest or party keeps the public grouping.
     artistLinks: desktop() && hostTools && !remoteParty && !webDevice.active?.guest && webDevice.hostTool("catalog_artist_corroborate") ? searchArtistLinks({
       overrides: artist => call<import("./lib/artist-corroboration").ArtistOverrides>("get_artist_overrides", { artist }),
