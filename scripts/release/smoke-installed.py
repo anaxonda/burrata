@@ -1744,6 +1744,59 @@ def record_headless_playback_checks(checks: dict, discovery: pathlib.Path, temp:
         discovery, temp, original, fixture_qualification=fixture_qualification)
 
 
+def idle_resources(root_pid: int, seconds: float, proc: pathlib.Path = pathlib.Path("/proc"),
+                   sleep=time.sleep) -> dict:
+    """What the app and its helper processes use while left alone. Linux only; reported, never judged."""
+    def sample() -> dict:
+        rows = {}
+        for entry in proc.iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                fields = (entry / "stat").read_text().rsplit(") ", 1)[1].split()
+                rows[int(entry.name)] = {"parent": int(fields[1]), "session": int(fields[3]),
+                                         "ticks": int(fields[11]) + int(fields[12])}
+            except (OSError, ValueError, IndexError):
+                continue
+        # Its own session, plus children that started one of their own (sandboxed web processes).
+        owned = {pid for pid, row in rows.items() if pid == root_pid or row["session"] == root_pid}
+        while more := {pid for pid, row in rows.items() if row["parent"] in owned} - owned:
+            owned |= more
+        result = {}
+        for pid in owned:
+            row = {"ticks": rows[pid]["ticks"]}
+            for name, keys in (("io", {"rchar": "read", "read_bytes": "disk"}), ("smaps_rollup", {"Pss": "pss"})):
+                try:
+                    for line in (proc / str(pid) / name).read_text().splitlines():
+                        key, _, value = line.partition(":")
+                        if key in keys:
+                            row[keys[key]] = int(value.split()[0]) * (1024 if key == "Pss" else 1)
+                except (OSError, ValueError, IndexError):
+                    pass
+            result[pid] = row
+        return result
+
+    before = sample()
+    sleep(seconds)
+    after = sample()
+
+    def used(key: str) -> int:
+        return sum(max(0, row.get(key, 0) - before.get(pid, {}).get(key, 0)) for pid, row in after.items())
+
+    return {"idleSeconds": seconds, "cpuSeconds": round(used("ticks") / os.sysconf("SC_CLK_TCK"), 2),
+            "bytesRead": used("read"), "diskBytesRead": used("disk"),
+            "pssBytes": sum(row.get("pss", 0) for row in after.values()), "processes": len(after)}
+
+
+def record_idle(checks: dict, discovery: pathlib.Path, root_pid: int, seconds: float) -> None:
+    try:
+        private_automation(discovery, "pause_playback", {}, 3)
+        time.sleep(10)
+        checks["idle"] = idle_resources(root_pid, seconds)
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException, SmokeFailure) as error:
+        print(f"Idle measurement skipped: {type(error).__name__}", file=sys.stderr)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--installer", type=pathlib.Path, required=True)
@@ -1753,6 +1806,8 @@ def main() -> int:
     parser.add_argument("--source-version")
     parser.add_argument("--harness-commit")
     parser.add_argument("--headless-weston", action="store_true", help="Use private headless Weston and time empty-profile startup")
+    parser.add_argument("--idle-seconds", type=float, default=0,
+                        help="Linux: after the checks, leave the app alone this long and record its CPU, reads and memory")
     parser.add_argument("--fixture-qualification", action="store_true",
                         help="Run Linux headless qualification with local fixtures and omit public music probes")
     parser.add_argument("--windows-diagnostic", action="store_true", help="Muted Windows diagnosis only; never package qualification")
@@ -1908,6 +1963,8 @@ def main() -> int:
                 evidence["checks"], discovery, temp, str(audio_fixture["trackId"]), str(queue_fixture["trackId"]),
                 fixture_qualification=args.fixture_qualification,
             )
+        if args.idle_seconds > 0 and sys.platform == "linux":
+            record_idle(evidence["checks"], discovery, app_process.pid, args.idle_seconds)
         if isinstance(package_name, RpmInstallation):
             evidence["checks"]["rpmRuntimeCleanup"] = verify_rpm_profile_stopped(temp, rpm_registry)
             app_process = None

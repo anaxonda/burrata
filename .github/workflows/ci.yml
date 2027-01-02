@@ -943,6 +943,7 @@ jobs:
           timeout --kill-after=15s 10m env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 TMPDIR="$RUNNER_TEMP" \
             python scripts/release/smoke-installed.py --headless-weston "${qualification_args[@]}" --installer "${installers[0]}" \
               --source-commit "$GITHUB_SHA" --source-run-id "$GITHUB_RUN_ID" --harness-commit "$GITHUB_SHA" \
+              --idle-seconds 60 \
               --evidence "$RUNNER_TEMP/ci-live-private.json" > "$RUNNER_TEMP/ci-live-private.log" 2>&1 || status=$?
           python scripts/release/ci-live-receipt.py "$RUNNER_TEMP/ci-live-private.json" \
             "$RUNNER_TEMP/burrata-live-receipts/installed-smoke.json" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$status" \
