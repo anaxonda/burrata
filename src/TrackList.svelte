@@ -877,6 +877,7 @@
           {#if albumName}<span class="album">{" · "}{#if onAlbum && !phoneRows}<button class="album-link" aria-label={`Open album ${albumName}`} aria-busy={albumLookupPending?.(track.id) ?? false} onclick={(event) => { if (albumLookupPending?.(track.id)) return; event.currentTarget.focus({ preventScroll: true }); onAlbum?.(track); }}>{#if albumLookupPending?.(track.id)}Finding album…{:else}<bdi>{albumName}</bdi>{/if}</button>{:else}<bdi>{albumName}</bdi>{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.album}<NoteMark kind="album" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}</span>{/if}
             {#if availabilityLabel}<span class="local-asset-status" class:streamable={availabilityLabel === "File missing · streams"} class:local-asset-missing={availabilityLabel === "File missing"}>{availabilityLabel}</span>{/if}
             {#if rowHead}<span class="row-meta">{" · "}{rowHead}</span>{/if}{#if rowTail}<span class="row-meta-tail" class:in-column={tailInColumn}>{" · "}{rowTail}</span>{/if}
+            {#if presentation === "playlist" && timestamp?.(track, index)}<span class="row-meta-time">{" · "}{timestamp(track, index)?.label}</span>{/if}
             {#if !queueOnly}<SetTracks {track} />{/if}
           </div>
         {:else}
@@ -891,6 +892,7 @@
           {#if albumName}<span class="album">{artistName || classical?.credits.length ? " · " : ""}{#if onAlbum && !phoneRows}<button class="album-link" aria-label={`Open album ${albumName}`} aria-busy={albumLookupPending?.(track.id) ?? false} onclick={(event) => { if (albumLookupPending?.(track.id)) return; event.currentTarget.focus({ preventScroll: true }); onAlbum?.(track); }}>{#if albumLookupPending?.(track.id)}Finding album…{:else}<bdi>{albumName}</bdi>{/if}</button>{:else}<bdi>{albumName}</bdi>{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.album}<NoteMark kind="album" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}</span>{/if}
           {#if availabilityLabel}<span class="local-asset-status" class:streamable={availabilityLabel === "File missing · streams"} class:local-asset-missing={availabilityLabel === "File missing"}>{availabilityLabel}</span>{/if}
           {#if rowHead}<span class="row-meta">{artistName || albumName ? " · " : ""}{rowHead}</span>{/if}{#if rowTail}<span class="row-meta-tail" class:in-column={tailInColumn}>{rowHead || artistName || albumName ? " · " : ""}{rowTail}</span>{/if}
+          {#if presentation === "playlist" && timestamp?.(track, index)}<span class="row-meta-time">{" · "}{timestamp(track, index)?.label}</span>{/if}
           {#if upcomingYoutube}<span>{artistName || albumName || rowMeta ? " · " : ""}Upcoming on YouTube</span>{/if}
           {#if phoneLayout && showPlayCounts}{@const phonePlays = trackPlayCount(track)}{#if phonePlays !== null}<span class="plays-inline" title={`${phonePlays.toLocaleString("en-US")} plays`}>{artistName || albumName || rowMeta ? " · " : ""}{formatPlayCount(phonePlays)}</span>{/if}{/if}
           {#if !queueOnly}<SetTracks {track} />{/if}
@@ -1010,7 +1012,9 @@
     .playlist .playlist-time{flex:0 1 190px;min-width:0;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:10px}.playlist .duration{font-size:11px}
   }
   .playlist li.buffering .position-play{display:grid}
-  .row-meta-tail.in-column{display:none}
+  .row-meta-tail.in-column,.row-meta-time{display:none}
+  /* Narrow lists drop the time column; the second line says it instead. */
+  @container (max-width: 560px){.row-meta-time{display:inline}}
   @media(max-width:640px){.shared-track-list li{gap:7px}.track-position{flex-basis:18px;font-size:10px}.artwork{flex-basis:36px;width:36px;height:36px}.duration{display:none}.row-meta-tail.in-column{display:inline}.track-title strong{font-size:12px}.track-subtitle{font-size:10px}.row-actions{gap:2px}.playlist .row-actions>.play{display:none}}
   @media(max-width:450px){.artwork{flex-basis:32px;width:32px;height:32px}.shared-track-list li{gap:5px}.icon-action,.more-trigger{font-size:12px}}
   @container (max-width: 560px){.shared-track-list li{gap:7px}.track-title strong{line-height:1.35}.track-subtitle{line-height:1.35}.duration{display:none}.row-meta-tail.in-column{display:inline}}
