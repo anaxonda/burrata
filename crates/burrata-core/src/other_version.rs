@@ -165,6 +165,26 @@ pub fn other_version(
         .then_some(OtherVersion { live })
 }
 
+/// What a guest's page needs to say that another version is playing: the
+/// public upload's title and what differs, nothing else about the matching.
+pub fn guest_notice(matching: &serde_json::Value) -> Option<serde_json::Value> {
+    let other = matching.get("otherVersion")?.as_object()?;
+    let title: String = matching["resolvedRecording"]["title"]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .take(300)
+        .collect();
+    Some(serde_json::json!({
+        "assessment": {"relationship": "alternative", "action": "accept", "alternativeKind": "performance"},
+        "resolvedRecording": {"title": title},
+        "otherVersion": {
+            "live": other.get("live").and_then(serde_json::Value::as_bool),
+            "releasedYear": other.get("releasedYear").and_then(serde_json::Value::as_str),
+        },
+    }))
+}
+
 #[cfg(test)]
 #[path = "other_version_tests.rs"]
 mod tests;

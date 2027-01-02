@@ -125,3 +125,22 @@ fn judged_song_cases_never_stand_in_with_other_content() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+#[test]
+fn a_guest_learns_only_that_another_version_plays_and_what_differs() {
+    let matching = json!({
+        "level":"exact",
+        "assessment":{"relationship":"alternative","action":"accept"},
+        "requestedRecording":{"title":"Host's own title"},
+        "resolvedRecording":{"title":"Upload title","sourceId":"youtube:abcdefghijk"},
+        "otherVersion":{"live":false,"releasedYear":"1978"},
+    });
+    let notice = guest_notice(&matching).unwrap();
+    assert_eq!(
+        notice["otherVersion"],
+        json!({"live":false,"releasedYear":"1978"})
+    );
+    assert_eq!(notice["resolvedRecording"], json!({"title":"Upload title"}));
+    assert!(notice.get("requestedRecording").is_none());
+    assert_eq!(guest_notice(&json!({"assessment":{}})), None);
+}
