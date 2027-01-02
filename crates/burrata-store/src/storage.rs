@@ -17838,12 +17838,36 @@ mod tests {
         );
     }
 
-    /// A background step stops on its budget and still gets everything done.
+    /// A background step stops on its budget and still gets everything done,
+    /// with the same result as unlimited batches.
     #[test]
     fn a_time_limited_backfill_step_always_moves_on_and_finishes() {
+        // The fixture comes back already filled by unlimited batches.
         let (_directory, store) = seed_realistic_library(120);
+        let filled = || -> Vec<String> {
+            let connection = store.connection.lock().unwrap();
+            let mut statement = connection
+                .prepare(
+                    "SELECT json_array(id,sort_availability_mask,sort_availability_revision,sort_metadata_projection,sort_projection_revision,search_text,dup_key,dup_pref)
+                     FROM catalog_listings ORDER BY id",
+                )
+                .unwrap();
+            let rows = statement.query_map([], |row| row.get(0)).unwrap();
+            rows.map(|row| row.unwrap()).collect()
+        };
+        let unlimited = filled();
+        assert_eq!(unlimited.len(), 120);
+        let stale = store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE catalog_listings SET sort_availability_mask=NULL,sort_availability_revision=NULL,sort_metadata_projection=NULL,sort_projection_revision=NULL,search_text=NULL,dup_key=NULL",
+                [],
+            )
+            .unwrap();
+        assert_eq!(stale, 120);
         let mut total = 0;
-        let mut steps = 0;
         loop {
             let done = store
                 .backfill_sort_availability_within(250, std::time::Duration::ZERO)
@@ -17854,11 +17878,10 @@ mod tests {
             // Nothing left of the budget means one row, not none.
             assert_eq!(done, 1);
             total += done;
-            steps += 1;
-            assert!(steps < 1_000, "the backfill does not finish");
+            assert!(total <= stale, "the backfill does not finish");
         }
-        assert!(total >= 120);
-        assert_eq!(store.backfill_sort_availability_batch(500).unwrap(), 0);
+        assert_eq!(total, stale);
+        assert_eq!(filled(), unlimited);
     }
 
     /// Measurement, not a check: what one background backfill costs per row in an optimised build.
