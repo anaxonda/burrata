@@ -3589,7 +3589,7 @@ mod tests {
     #[test]
     fn pairing_links_pin_the_certificate_their_own_address_serves() {
         let dir = tempfile::tempdir().unwrap();
-        let devices = Arc::new(TokenStore::open(dir.path()).unwrap());
+        let devices = TokenStore::open(dir.path()).unwrap();
         let web = Web::new(None, dir.path().to_owned(), devices, false);
         let identity = Arc::new(
             crate::tls::load_or_create(dir.path(), vec!["localhost".into(), "10.0.0.5".into()])
@@ -3630,7 +3630,7 @@ mod tests {
     #[test]
     fn pending_browser_setup_does_not_offer_a_native_ip_as_a_browser_url() {
         let dir = tempfile::tempdir().unwrap();
-        let devices = Arc::new(TokenStore::open(dir.path()).unwrap());
+        let devices = TokenStore::open(dir.path()).unwrap();
         let web = Web::new(None, dir.path().to_owned(), devices, false);
         web.set_urls(vec!["https://192.168.1.3:8787".into()]);
         assert_eq!(web.browser_endpoint(), (None, true));
@@ -3649,7 +3649,7 @@ mod tests {
     #[test]
     fn lan_party_uses_its_own_endpoint_alongside_a_tailnet_browser() {
         let dir = tempfile::tempdir().unwrap();
-        let devices = Arc::new(TokenStore::open(dir.path()).unwrap());
+        let devices = TokenStore::open(dir.path()).unwrap();
         let web = Web::new(None, dir.path().to_owned(), devices, false);
         let tailnet = "https://host.example.ts.net:8787";
         let lan = "http://192.168.1.3:8788";
@@ -3677,7 +3677,7 @@ mod tests {
     #[test]
     fn without_a_resolvable_name_the_browser_link_uses_the_lan_address() {
         let dir = tempfile::tempdir().unwrap();
-        let devices = Arc::new(TokenStore::open(dir.path()).unwrap());
+        let devices = TokenStore::open(dir.path()).unwrap();
         let web = Web::new(None, dir.path().to_owned(), devices, false);
         web.set_urls(vec![
             "https://127.0.0.1:8787".into(),
@@ -3713,7 +3713,7 @@ mod tests {
     #[test]
     fn a_guest_without_a_saved_policy_gets_what_the_settings_page_shows() {
         let dir = tempfile::tempdir().unwrap();
-        let devices = Arc::new(TokenStore::open(dir.path()).unwrap());
+        let devices = TokenStore::open(dir.path()).unwrap();
         let web = Web::new(None, dir.path().to_owned(), devices.clone(), false);
         let (guest, _, _) = web.mint_session(Role::Guest, "Ann").unwrap();
         assert_eq!(
@@ -3725,7 +3725,7 @@ mod tests {
     #[test]
     fn lan_guest_sessions_are_transport_bound_reusable_and_keep_permissions() {
         let dir = tempfile::tempdir().unwrap();
-        let devices = Arc::new(TokenStore::open(dir.path()).unwrap());
+        let devices = TokenStore::open(dir.path()).unwrap();
         let policy = crate::guest_access::GuestPermissions {
             duration: crate::guest_access::GuestDuration::OneHour,
             require_code: true,

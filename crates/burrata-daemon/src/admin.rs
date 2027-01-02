@@ -36,7 +36,10 @@ revoke    remove a token by id or name; effective immediately on a running daemo
 
 enum Backend {
     /// No daemon running: this process holds the lock and edits the file.
-    Direct { store: TokenStore, _lock: File },
+    Direct {
+        store: std::sync::Arc<TokenStore>,
+        _lock: File,
+    },
     /// A daemon holds the lock: ask it over loopback.
     Daemon { base: String, token: String },
 }

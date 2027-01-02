@@ -370,9 +370,49 @@ pub struct TokenStore {
     revoked: tokio::sync::watch::Sender<u64>,
 }
 
+fn pause_unresumed_guests(file: &mut File_) {
+    let resume = file
+        .guest_restart
+        .as_ref()
+        .and_then(|r| r.entry.as_ref())
+        .is_some_and(|e| {
+            e.expires_at
+                .is_none_or(|at| at > Utc::now().timestamp() as u64)
+        });
+    for r in &mut file.tokens {
+        r.paused = !resume && guest_name(&r.name) && !r.name.starts_with(PARTY_GUEST_PREFIX);
+    }
+}
+
+/// The stores open in this process. Two on one file would each overwrite the other's
+/// saves, and a removed device would keep its access in one of them.
+static OPEN: Mutex<Vec<(PathBuf, std::sync::Weak<TokenStore>)>> = Mutex::new(Vec::new());
+
 impl TokenStore {
-    /// Load `data_dir/device-tokens.json` (absent means no tokens).
-    pub fn open(data_dir: &Path) -> Result<Self, String> {
+    /// The store of `data_dir`: the one this process already has open, else loaded from
+    /// `data_dir/device-tokens.json` (absent means no tokens).
+    pub fn open(data_dir: &Path) -> Result<Arc<Self>, String> {
+        let key = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
+        let mut stores = OPEN.lock().map_err(|_| "token store is unavailable")?;
+        stores.retain(|(_, store)| store.strong_count() > 0);
+        if let Some(store) = stores
+            .iter()
+            .find_map(|(dir, store)| (*dir == key).then(|| store.upgrade()).flatten())
+        {
+            return Ok(store);
+        }
+        let store = Arc::new(Self::load(data_dir)?);
+        stores.push((key, Arc::downgrade(&store)));
+        Ok(store)
+    }
+
+    /// What starting to share does to guests: those whose sessions are not resumed wait.
+    pub(crate) fn pause_unresumed_guests(&self) -> Result<(), String> {
+        pause_unresumed_guests(&mut self.lock()?.file);
+        Ok(())
+    }
+
+    fn load(data_dir: &Path) -> Result<Self, String> {
         let path = data_dir.join(TOKENS_FILE);
         let mut file = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice::<File_>(&bytes)
@@ -386,17 +426,7 @@ impl TokenStore {
             },
             Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
         };
-        let resume = file
-            .guest_restart
-            .as_ref()
-            .and_then(|r| r.entry.as_ref())
-            .is_some_and(|e| {
-                e.expires_at
-                    .is_none_or(|at| at > Utc::now().timestamp() as u64)
-            });
-        for r in &mut file.tokens {
-            r.paused = !resume && guest_name(&r.name) && !r.name.starts_with(PARTY_GUEST_PREFIX);
-        }
+        pause_unresumed_guests(&mut file);
         Ok(Self {
             path,
             state: Mutex::new(State {
@@ -1336,6 +1366,7 @@ mod tests {
         assert!(!other.sync_allowed);
 
         // It survives a restart, and revoking removes it.
+        drop(store);
         let reopened = TokenStore::open(dir.path()).unwrap();
         assert!(reopened.authenticate(&phone_token).unwrap().sync_allowed);
         reopened.set_sync(&phone.id, false).unwrap();
@@ -1434,7 +1465,7 @@ mod tests {
     #[tokio::test]
     async fn wait_revoked_resolves_at_once_on_revoke() {
         let dir = tempfile::tempdir().unwrap();
-        let store = std::sync::Arc::new(TokenStore::open(dir.path()).unwrap());
+        let store = TokenStore::open(dir.path()).unwrap();
         let (info, _) = store.create("phone", Tier::Read).unwrap();
         let waiter = {
             let store = store.clone();
@@ -1466,6 +1497,28 @@ mod tests {
             TokenStore::open(other.path()).unwrap().host_id(),
             Some(first)
         );
+    }
+
+    #[test]
+    fn one_store_per_profile_so_a_removal_holds_everywhere() {
+        let dir = tempfile::tempdir().unwrap();
+        // The listener's and device sync's, opened apart.
+        let listener = TokenStore::open(dir.path()).unwrap();
+        let (phone, token) = listener.create("phone", Tier::Admin).unwrap();
+        let (guest, guest_token) = listener.create("Guest abc", Tier::Read).unwrap();
+        let sync = TokenStore::open(dir.path()).unwrap();
+        sync.revoke_id(&phone.id).unwrap();
+        sync.revoke_id(&guest.id).unwrap();
+        assert!(listener.authenticate(&token).is_none());
+        assert!(listener.authenticate(&guest_token).is_none());
+        // A later save by either side must not bring them back.
+        listener.create("tv", Tier::Read).unwrap();
+        listener.flush();
+        sync.flush();
+        drop((listener, sync));
+        let restarted = TokenStore::open(dir.path()).unwrap();
+        assert!(restarted.authenticate(&token).is_none());
+        assert!(restarted.lookup(&guest.id).is_none());
     }
 
     #[test]

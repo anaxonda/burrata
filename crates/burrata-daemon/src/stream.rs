@@ -4748,7 +4748,7 @@ mod tests {
     #[test]
     fn signed_links_expire_and_are_bounded() {
         let dir = tempfile::tempdir().unwrap();
-        let devices = Arc::new(crate::tokens::TokenStore::open(dir.path()).unwrap());
+        let devices = crate::tokens::TokenStore::open(dir.path()).unwrap();
         let signer = StreamSigner::new(vec![7; 32], devices);
         let now = 1_000_000;
         let link = signer.sign("local:a", LOOPBACK_DEVICE, false, now);
@@ -4783,7 +4783,7 @@ mod tests {
             Err(SignedRefusal::Invalid)
         ));
         // Another signing key never verifies.
-        let devices = Arc::new(crate::tokens::TokenStore::open(dir.path()).unwrap());
+        let devices = crate::tokens::TokenStore::open(dir.path()).unwrap();
         let other = StreamSigner::new(vec![8; 32], devices);
         assert!(other.verify("local:a", &q, false, now).is_err());
     }

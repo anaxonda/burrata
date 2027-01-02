@@ -435,7 +435,7 @@ mod tests {
         let mode = |mode| {
             std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).unwrap()
         };
-        let store = Arc::new(TokenStore::open(dir.path()).unwrap());
+        let store = TokenStore::open(dir.path()).unwrap();
         let (info, token) = store.create("phone", Tier::Manage).unwrap();
         let (_, namesake) = store.create(&info.id, Tier::Read).unwrap();
         let minter = OwnerMinter(store);
@@ -450,7 +450,7 @@ mod tests {
         }
         drop(minter);
         // Stopped before any write worked: the old file still knows the token.
-        let store = Arc::new(TokenStore::open(dir.path()).unwrap());
+        let store = TokenStore::open(dir.path()).unwrap();
         assert!(store.authenticate(&token).is_some());
         mode(0o700);
         let minter = OwnerMinter(store);

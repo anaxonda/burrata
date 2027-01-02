@@ -4769,7 +4769,7 @@ async fn library_withdrawal_discards_a_beat_reply_in_flight() {
         join_service(&sync, &hub, json!(["library"])).await;
         // Give the initiator its own switch, independent of the dialing token.
         let dir = tempfile::tempdir().unwrap();
-        let tokens = Arc::new(burrata_daemon::tokens::TokenStore::open(dir.path()).unwrap());
+        let tokens = burrata_daemon::tokens::TokenStore::open(dir.path()).unwrap();
         let (local, _) = tokens.create("Hub", Tier::Manage).unwrap();
         sync.set_token_minter(Arc::new(OwnerMinter(tokens.clone())));
         let id = hub.sync().device_id().unwrap();
@@ -5668,7 +5668,7 @@ async fn a_removal_with_sharing_off_survives_a_replace_restore() {
     // As after a Replace restore: another library, the same device files.
     for restart in 0..2 {
         let (_store, sync) = service("restored.db");
-        let tokens = Arc::new(TokenStore::open(dir.path()).unwrap());
+        let tokens = TokenStore::open(dir.path()).unwrap();
         let listener: Arc<dyn TokenMinter> = Arc::new(OwnerMinter(tokens.clone()));
         sync.set_embedded_permissions(&listener);
         assert!(

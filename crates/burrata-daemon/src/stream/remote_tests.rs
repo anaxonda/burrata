@@ -3120,7 +3120,7 @@ async fn guest_transfer_stops_before_first_byte_or_during_body() {
         tokens::{Tier, TokenStore},
     };
     let dir = tempfile::tempdir().unwrap();
-    let devices = Arc::new(TokenStore::open(dir.path()).unwrap());
+    let devices = TokenStore::open(dir.path()).unwrap();
     for (i, first) in [false, true, true].into_iter().enumerate() {
         let grant = GuestPermissions {
             search_online: true,

@@ -1477,7 +1477,7 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
     }
     slice_host.bind(&service);
     let tokens = discovery::new_tokens();
-    let devices = Arc::new(tokens::TokenStore::open(&data_dir)?);
+    let devices = tokens::TokenStore::open(&data_dir)?;
     device_sync.set_token_minter(Arc::new(sync_peers::OwnerMinter(devices.clone())));
     let ui_dir = config
         .web_ui

@@ -2643,7 +2643,7 @@ mod tests {
     #[tokio::test]
     async fn a_device_that_vanished_during_event_setup_ends_the_subscription() {
         let dir = tempfile::tempdir().unwrap();
-        let devices = Arc::new(crate::tokens::TokenStore::open(dir.path()).unwrap());
+        let devices = crate::tokens::TokenStore::open(dir.path()).unwrap();
         // Authenticated by the middleware, revoked before the handler looked
         // the device up again: there is no device any more.
         let gone = watch_device(&devices, None);

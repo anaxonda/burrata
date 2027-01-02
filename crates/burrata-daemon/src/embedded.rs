@@ -1596,7 +1596,9 @@ pub async fn start_embedded(
             ordinary_lan_guests: false,
         });
     }
-    let devices = Arc::new(tokens::TokenStore::open(&data_dir)?);
+    // In a player this is the store its other listeners and device sync already use.
+    let devices = tokens::TokenStore::open(&data_dir)?;
+    devices.pause_unresumed_guests()?;
     let ui_dir = config
         .ui_dir
         .clone()

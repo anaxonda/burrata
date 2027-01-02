@@ -3216,7 +3216,7 @@ mod tests {
     }
 
     pub(super) fn fixture(dir: &std::path::Path) -> Arc<Party> {
-        let devices = Arc::new(TokenStore::open(dir).unwrap());
+        let devices = TokenStore::open(dir).unwrap();
         let party = Party::new();
         party.bind(
             Web::new(None, dir.to_owned(), devices.clone(), false),
