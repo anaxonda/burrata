@@ -1478,7 +1478,11 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
     slice_host.bind(&service);
     let tokens = discovery::new_tokens();
     let devices = tokens::TokenStore::open(&data_dir)?;
-    device_sync.set_token_minter(Arc::new(sync_peers::OwnerMinter(devices.clone())));
+    // Behind a window this is the desktop app's library, which admits no new device on behalf
+    // of one it syncs with; its shared listener only tells sync what a device may do.
+    if !config.window_access {
+        device_sync.set_token_minter(Arc::new(sync_peers::OwnerMinter(devices.clone())));
+    }
     let ui_dir = config
         .web_ui
         .clone()

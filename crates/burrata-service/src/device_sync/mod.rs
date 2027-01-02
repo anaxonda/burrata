@@ -1056,6 +1056,11 @@ impl DeviceSyncService {
     }
 
     /// Let this device vouch new members into the group (headless servers).
+    /// Whether a member can be admitted here on behalf of a device this one syncs with.
+    pub fn admits_members(&self) -> bool {
+        self.minter.get().is_some()
+    }
+
     pub fn set_token_minter(&self, minter: Arc<dyn TokenMinter>) {
         let _ = self.minter.set(minter);
         self.flush_revocations();
