@@ -267,7 +267,7 @@ impl Player {
         if state.is_ok_and(|state| wants_sound(&state)) {
             self.health().resume = true;
         }
-        self.ask_to_quit(&link.base).await;
+        self.ask_to_quit(&link).await;
         let asked = Instant::now();
         while asked.elapsed() < START_TIMEOUT {
             if self.answering().await.is_none() {
@@ -278,15 +278,26 @@ impl Player {
         Err(OLDER.into())
     }
 
-    async fn ask_to_quit(&self, base: &str) {
-        if let Some(token) = discovery::read_token(&self.profile, DISCOVERY_FILE) {
-            let _ = self
-                .http
-                .post(format!("{base}/automation/quit"))
-                .bearer_auth(token)
+    /// With the window's value; a player of an older build knows only the tools' token there.
+    /// Only for a player that has proved itself.
+    async fn ask_to_quit(&self, link: &Link) {
+        if !link.alive.load(Ordering::Acquire) {
+            return;
+        }
+        let ask = |value: String| {
+            self.http
+                .post(format!("{}/automation/quit", link.base))
+                .bearer_auth(value)
                 .timeout(Duration::from_secs(2))
                 .send()
-                .await;
+        };
+        let accepted = ask(link.window.expose().to_owned())
+            .await
+            .is_ok_and(|reply| reply.status().is_success());
+        if !accepted {
+            if let Some(token) = discovery::read_token(&self.profile, DISCOVERY_FILE) {
+                let _ = ask(token).await;
+            }
         }
     }
 
@@ -381,7 +392,7 @@ impl Player {
     pub(super) async fn quit(&self) {
         let link = self.link.lock().await.clone();
         if let Some(link) = link {
-            self.ask_to_quit(&link.base).await;
+            self.ask_to_quit(&link).await;
         }
     }
 }
