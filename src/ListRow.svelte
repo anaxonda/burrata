@@ -6,7 +6,7 @@
   import { touchGestures } from "./lib/touch-gestures";
 
   export interface RowMenuPoint { x: number; y: number; rect: DOMRect | null }
-  let { title, subtitle = "", subtitleEnd, meta = "", round = false, active = false, selected = false, offline = "", device = "", art, icon = "", leading, below, trailing, onclick, oncontextmenu, onmenu, menuLabel = "", label, as = "div", kind, class: className = "" }: {
+  let { title, subtitle = "", subtitleEnd, meta = "", round = false, active = false, selected = false, offline = "", device = "", art, icon = "", leading, below, trailing, onclick, oncontextmenu, onmenu, menuLabel = "", label, as = "div", kind, class: className = "", onPlay, playLabel = "Play" }: {
     title: string;
     /** One secondary line, ellipsised. */
     subtitle?: string;
@@ -43,6 +43,9 @@
     /** What the row stands for (lib/print-theme.ts PageKind): colours its tile. */
     kind?: string;
     class?: string;
+    /** A play button on the cover, shown on hover and keyboard focus. Touch screens play from the row menu. */
+    onPlay?: () => void;
+    playLabel?: string;
   } = $props();
 
   function contextMenu(event: MouseEvent) {
@@ -55,8 +58,12 @@
   const gestures = $derived(onmenu ? { onLongPress: (point: { x: number; y: number; rect: DOMRect }) => onmenu({ x: point.x, y: point.y, rect: point.rect }) } : {});
 </script>
 
-{#snippet inner()}
+{#snippet cover()}
   <span class="phone-row-art" class:round aria-hidden="true">{#if art}{@render art()}{:else if icon}<span class="phone-row-glyph">{icon}</span>{/if}</span>
+{/snippet}
+
+{#snippet inner()}
+  {#if !onPlay}{@render cover()}{/if}
   <span class="phone-row-copy">
     <strong class="phone-row-title bidi bidi-line" dir="auto">{title}</strong>
     <span class="phone-row-sub">
@@ -72,6 +79,13 @@
 
 <svelte:element this={as} data-kind={kind} class={`phone-row list-row ${className}`} class:active class:selected oncontextmenu={contextMenu} use:touchGestures={gestures}>
   {@render leading?.()}
+  {#if onPlay}
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -- The row's button is the keyboard way to open. -->
+    <span class="phone-row-cover" onclick={onclick}>
+      {@render cover()}
+      <button type="button" class="phone-row-play" aria-label={playLabel} title={playLabel} onclick={event => { event.stopPropagation(); onPlay?.(); }}><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor" /></svg></button>
+    </span>
+  {/if}
   {#if onclick}
     <button type="button" class="phone-row-main" aria-label={label} aria-current={active ? "true" : undefined} {onclick}>{@render inner()}</button>
   {:else}
@@ -100,6 +114,14 @@
   .phone-row-art:empty { background: none; }
   .phone-row-art.round { border-radius: var(--cover-round, 50%); }
   .phone-row-art :global(img) { width: 100%; height: 100%; object-fit: cover; }
+  .phone-row-cover { position: relative; display: flex; flex: none; margin-inline-end: 8px; cursor: pointer; }
+  .phone-row-play { position: absolute; inset: 0; display: grid; place-items: center; width: 100%; height: 100%; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: var(--preset-corner, 6px); background: color-mix(in srgb, var(--accent) 88%, transparent); color: var(--accent-ink); opacity: 0; }
+  .phone-row:hover .phone-row-play, .phone-row-play:focus-visible { opacity: 1; }
+  @media (hover: none) { .phone-row-play { display: none; } }
+  /* A catalog list that should show many rows at once. */
+  .phone-row.dense { min-height: 52px; padding-block: 3px; }
+  .phone-row.dense .phone-row-art { width: 40px; height: 40px; }
+  .phone-row.dense .phone-row-main { min-height: 44px; }
   .phone-row-glyph { font-size: 20px; color: var(--muted); }
   .phone-row-copy { display: grid; gap: 1px; flex: 1 1 0; min-width: 0; }
   .phone-row-title, .phone-row-subtext { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
