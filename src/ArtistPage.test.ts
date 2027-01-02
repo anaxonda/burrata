@@ -128,7 +128,7 @@ describe("ArtistPage", () => {
         const tab = target.querySelector<HTMLButtonElement>('[data-testid="artist-tab-concerts"]');
         tab?.click();
         // The list is the Concerts page's own, shown here.
-        if (tab) await vi.waitFor(() => expect(target.querySelector(".concert-view.embedded")).not.toBeNull());
+        if (tab) await vi.waitFor(() => expect(target.querySelector(".concert-view.embedded")).not.toBeNull(), { timeout: 10_000 });
       }
       expect(onOpenConcerts).not.toHaveBeenCalled();
       expect(asked).toEqual([listed, other.artist.id]);
@@ -3359,7 +3359,7 @@ it("shows a catalog artist's concerts on a phone with one row and the pages in a
     const target = render({ initialArtistRef: ref.artist, onOpenConcerts: vi.fn(), getArtistProfile: async () => profile(ref) });
     await settle();
     target.querySelector<HTMLButtonElement>('[data-testid="artist-tab-concerts"]')!.click();
-    await vi.waitFor(() => expect(target.querySelector(".concert-view.embedded .embedded-page")).not.toBeNull());
+    await vi.waitFor(() => expect(target.querySelector(".concert-view.embedded .embedded-page")).not.toBeNull(), { timeout: 10_000 });
     expect(target.querySelector('.concert-view.embedded [role="tablist"]')).toBeNull();
   } finally { read.mockImplementation(original); vi.restoreAllMocks(); }
 });

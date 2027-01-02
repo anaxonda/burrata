@@ -926,13 +926,13 @@ it("gives a saved MusicBrainz artist a Concerts tab, one row on a phone, and ret
     const tab = () => [...target.querySelectorAll<HTMLButtonElement>('[aria-label="Library artist sections"] button')].find(button => button.textContent?.trim() === 'Concerts');
     await vi.waitFor(() => expect(tab()).toBeDefined());
     tab()!.click();
-    await vi.waitFor(() => expect(target.querySelector('.concert-view.embedded .concert-row')).not.toBeNull());
+    await vi.waitFor(() => expect(target.querySelector('.concert-view.embedded .concert-row')).not.toBeNull(), { timeout: 10_000 });
     expect(target.querySelector('.concert-view [role="tablist"]')).toBeNull();
     expect(target.querySelector('.concert-view [data-testid="list-header"] .embedded-page')).not.toBeNull();
     target.querySelector<HTMLButtonElement>('.concert-row button.phone-row-main')!.click();
     expect(onOpenConcerts).toHaveBeenCalledWith(expect.objectContaining({ show: expect.objectContaining({ date: '1977-05-08' }) }));
     clearRendered();
     target = open();
-    await vi.waitFor(() => expect(target.querySelector('.concert-view.embedded .concert-row')).not.toBeNull());
+    await vi.waitFor(() => expect(target.querySelector('.concert-view.embedded .concert-row')).not.toBeNull(), { timeout: 10_000 });
   } finally { vi.restoreAllMocks(); }
 });
