@@ -322,12 +322,18 @@ async fn no_longer_wanted(daemon: &crate::RunningDaemon, quiet: Option<Duration>
     };
     // One time of last activity: the quiet period runs from it, once.
     crate::quit::note_activity();
-    let every = (quiet / 4).min(Duration::from_secs(60));
+    let every = (quiet / 4).min(crate::window_life::CHECK);
     let mut check = tokio::time::interval(every);
+    let mut departure = Default::default();
     loop {
         tokio::select! {
             _ = daemon.quit.notified() => return,
             _ = check.tick() => {
+                match daemon.window_ends_it(&mut departure).await {
+                    Some(true) => return,
+                    Some(false) => continue,
+                    None => {}
+                }
                 if daemon.busy() {
                     crate::quit::note_activity();
                 } else if !crate::quit::active_within(quiet) {

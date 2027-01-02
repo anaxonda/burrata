@@ -54,6 +54,7 @@ pub mod visibility;
 pub mod web;
 pub mod window_access;
 mod window_host;
+mod window_life;
 mod window_monochrome;
 
 use burrata_core::event_sink::EventSink;
@@ -442,6 +443,8 @@ pub struct RunningDaemon {
     share_manager: Option<Arc<embedded::ShareManager>>,
     app_share: Option<Arc<app_share::AppShare>>,
     app_share_task: Option<JoinHandle<()>>,
+    /// The window's side, on a player a window can use.
+    window: Option<Arc<window_host::DaemonWindow>>,
     /// Answers devices on the network that search for a typed owner code.
     _announce: Option<burrata_remote::discover::Responder>,
     /// Set by `POST /automation/quit` (see [`DaemonConfig::quit_on_request`]).
@@ -573,15 +576,56 @@ impl RunningDaemon {
         drained
     }
 
-    /// Sound or running work: what keeps an idle player from quitting besides requests.
-    pub(crate) fn busy(&self) -> bool {
-        let ctx = &self.service.ctx;
-        let playing = ctx.playback.as_ref().is_some_and(|playback| {
+    /// Whether this computer plays.
+    fn sounding(&self) -> bool {
+        self.service.ctx.playback.as_ref().is_some_and(|playback| {
             matches!(
                 playback.snapshot()["status"].as_str(),
                 Some("playing" | "buffering" | "resolving")
             )
-        });
+        })
+    }
+
+    /// One look at the window: `true` when the player is to end now.
+    pub(crate) async fn window_ends_it(
+        &self,
+        departure: &mut window_life::Departure,
+    ) -> Option<bool> {
+        let window = self.window.as_ref()?;
+        if window.has_window() {
+            quit::note_activity();
+        }
+        let verdict = departure.verdict(
+            window.gone_for(),
+            window.keeps_playing(),
+            self.sounding(),
+            self.busy(),
+            quit::active_within(window_life::Departure::ends_after()),
+        );
+        match verdict {
+            window_life::Verdict::Usual => None,
+            window_life::Verdict::Stay => Some(false),
+            window_life::Verdict::End => Some(true),
+            window_life::Verdict::Pause => {
+                let pause = serde_json::json!({"command": {"action": "pause"}});
+                if let Err(error) =
+                    burrata_service::handlers::call(&self.service.ctx, "playback_command", pause)
+                        .await
+                {
+                    eprintln!(
+                        "burrata-daemon: could not stop the sound: {}",
+                        error.message
+                    );
+                }
+                Some(false)
+            }
+        }
+    }
+
+    /// Sound or running work: what keeps an idle player from quitting besides requests.
+    pub(crate) fn busy(&self) -> bool {
+        let ctx = &self.service.ctx;
+        let playing = self.sounding();
         let work = || burrata_service::app_status::Work {
             backup: ctx
                 .backups
@@ -1937,6 +1981,7 @@ pub async fn start(mut config: DaemonConfig) -> Result<RunningDaemon, String> {
         share_manager,
         app_share,
         app_share_task,
+        window,
         _announce: announce,
         quit,
         workers,

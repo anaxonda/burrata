@@ -8,6 +8,7 @@
 mod adapted;
 mod companion;
 mod forwarded;
+mod lifecycle;
 mod monochrome;
 mod native;
 mod player;
@@ -302,6 +303,9 @@ pub(crate) fn run(context: tauri::Context) {
             if let Some(window) = app.get_webview_window("main") {
                 let shown = window.clone();
                 window.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        lifecycle::close_requested(&shown, api);
+                    }
                     if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop {
                         paths,
                         position,
@@ -332,6 +336,7 @@ pub(crate) fn run(context: tauri::Context) {
                 })
             };
             app.manage(companion);
+            app.manage(lifecycle::Lifecycle::default());
             // The person's check in its own window; the player does not play from it yet.
             let check =
                 Arc::new(burrata_providers::monochrome_verification::MonochromeVerification::new());
@@ -375,9 +380,7 @@ pub(crate) fn run(context: tauri::Context) {
         .expect("Burrata could not open its window")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
-                if let Some(player) = app.try_state::<Arc<Player>>() {
-                    tauri::async_runtime::block_on(player.quit());
-                }
+                lifecycle::exit(app);
             }
         });
 }
