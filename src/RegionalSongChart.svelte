@@ -79,6 +79,7 @@
 </script>
 
 <div class="song-chart">
+  {#if !result}
   <form onsubmit={event => { event.preventDefault(); void compare(); }}>
     {#if selectedCountries.length}
       {#if !chart.countryCode}<p>Shazam has no chart for this country.</p>{/if}
@@ -91,8 +92,9 @@
       </label>
     {:else if !chart.countryCode}<p>Choose a country in Filters.</p>
     {/if}
-    {#if !externalFilters || chart.countryCode && !result}<button type="submit" class="primary" disabled={!chart.countryCode || busy}>Compare with world</button>{/if}
+    {#if !externalFilters || chart.countryCode}<button type="submit" class="primary" disabled={!chart.countryCode || busy}>Compare with world</button>{/if}
   </form>
+  {/if}
   {#if busy}<p role="status">Comparing Shazam charts for {country}…</p>{/if}
   {#if chart.failed}
     <PageError message="Could not compare complete Shazam charts from the same week." onRetry={() => void compare()} />
@@ -101,18 +103,19 @@
   {/if}
   {#if result && coverage}
     <div class="chart-header">
-      <div>
-        <h2>{country} and worldwide · Shazam Top 200</h2>
-        <p>Seven days through <time datetime={result.asOf}>{result.asOf}</time> · {coverage.matched} exact matches</p>
-      </div>
+      <h2 class="sr-only">{country} and worldwide · Shazam Top 200</h2>
+      <p>Shazam · to <time datetime={result.asOf}>{result.asOf}</time></p>
+      {#if !selectedCountries.length && !externalFilters}
+        <select aria-label="Chart country" value={chart.countryCode} onchange={event => choose({ country: event.currentTarget.value })}>
+          {#each regionalChartCountries as option (option.code)}<option value={option.code}>{option.label}</option>{/each}
+        </select>
+      {/if}
       {#if !externalFilters}
-        <label>Chart order
-          <select value={chart.sort} onchange={event => choose({ sort: event.currentTarget.value as RegionalChartSort })}>
+          <select aria-label="Chart order" value={chart.sort} onchange={event => choose({ sort: event.currentTarget.value as RegionalChartSort })}>
             <option value="country">Country rank</option>
             <option value="higher">Higher locally</option>
             <option value="unmatched">No exact match</option>
           </select>
-        </label>
       {/if}
       <InfoPopover label="How ranks compare">
         <p>{result.entries.length} rank positions in each chart. {coverage.matched} exact matches · {coverage.unmatched} without an exact match · {coverage.ambiguous} ambiguous.</p>
@@ -148,9 +151,9 @@
 <style>
   .song-chart { min-width: 0; }
   form, .chart-header, .sources { display: flex; flex-wrap: wrap; align-items: end; gap: .6rem; margin: .5rem 0; }
-  .chart-header { border-top: 1px solid var(--line); padding-top: .6rem; gap: .45rem .9rem; }
-  .chart-header > div { flex: 1 1 14rem; }
-  h2 { font-size: 1rem; margin: 0; }
+  .chart-header { align-items: center; flex-wrap: nowrap; gap: .45rem; }
+  .chart-header > p { flex: 1 1 auto; min-width: 0; margin: 0; }
+  .chart-header select { width: auto; max-width: 45%; min-width: 0; }
   p { font-size: .8rem; color: var(--muted); margin: .3rem 0; }
   label { display: grid; width: fit-content; max-width: 100%; min-width: 0; gap: .2rem; margin: 0; }
   :is(select, button) { min-width: 0; max-width: 100%; min-height: 34px; }

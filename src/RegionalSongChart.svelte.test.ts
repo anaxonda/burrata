@@ -67,7 +67,7 @@ it("takes the country from the page when it has one, without a chooser of its ow
   const props = $state({ call: vi.fn(), selectedCountries: ["AR"] as string[], state: { ...initialRegionalChart(), countryCode: "CL", result: chart } });
   app = mount(RegionalSongChart, { target: document.body, props: props as never });
   await settle();
-  expect(document.body.textContent).not.toContain("Chart country");
+  expect(document.querySelector('[aria-label="Chart country"], select option[value="AR"]')).toBeNull();
   expect(document.body.textContent).not.toContain("Fixture 3");
   props.selectedCountries = ["CL"];
   await settle();
