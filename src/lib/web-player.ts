@@ -1,3 +1,4 @@
+import { isTemporaryStation } from "./radio-song-identity";
 import { OFFER_TTL_MS, offerRemaining } from "./handoff";
 import { GuestStore } from "./guest-store";
 import { GuestPersonal } from "./guest-personal";
@@ -242,6 +243,7 @@ export async function installWebPlayer(
     ...(options.fetch ? { fetch: options.fetch } : {}),
     onPlayed: (track) => {
       if (options.guest) { guestStore?.recordPlay(track); return; }
+      if (isTemporaryStation(track)) return;
       // The server's History and Recently played also show what a browser played.
       void http.callTool("record_playback", { sessionId: `web-${deviceId}-${Date.now()}`, provider: track.provider, track }).catch(() => {});
     },

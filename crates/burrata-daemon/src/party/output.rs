@@ -469,7 +469,7 @@ impl Party {
         if entries.get(index).map(String::as_str) != Some(entry) || status != "playing" {
             return Err(unavailable());
         }
-        playback.execute(json!({"action":"pause","expectedStatus":status,"unchangedSince":generation,"expectedEntryId":entry})).await.map_err(CommandError::failed)?;
+        playback.execute(json!({"action":"pause","skipTemporary":true,"expectedStatus":status,"unchangedSince":generation,"expectedEntryId":entry})).await.map_err(CommandError::failed)?;
         {
             let mut state = self.lock();
             if let Some(a) = state.as_mut() {
@@ -500,7 +500,7 @@ impl Party {
                 }
             }
         }
-        let _=playback.execute(json!({"action":"resume","expectedEntryId":entry,"expectedStatus":"paused","unchangedSince":generation})).await;
+        let _=playback.execute(json!({"action":"resume","skipTemporary":true,"expectedEntryId":entry,"expectedStatus":"paused","unchangedSince":generation})).await;
         Err(unavailable())
     }
 }

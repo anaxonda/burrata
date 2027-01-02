@@ -47,6 +47,73 @@ export function autoPage(node: HTMLElement, initial: AutoPageParams) {
   };
 }
 
+/** Page only after forward scrolling. Render, resize and history restoration do not start a read. */
+export function scrollPage(node: HTMLElement, initial: AutoPageParams) {
+  const document = node.ownerDocument;
+  const window = document.defaultView;
+  if (!window) return;
+  let params = initial;
+  let attempted: unknown = Symbol("none");
+  let intentUntil = 0;
+  const positions = new WeakMap<HTMLElement, number>();
+  const forwardKeys = new Set(["ArrowDown", "End", "PageDown", " "]);
+
+  function rememberPositions() {
+    for (let element = node.parentElement; element; element = element.parentElement) {
+      positions.set(element, element.scrollTop);
+    }
+  }
+
+  function noteIntent(event: Event) {
+    if (event instanceof KeyboardEvent && (!forwardKeys.has(event.key) || event.shiftKey ||
+        (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable=true]")))) return;
+    if (performance.now() > intentUntil) rememberPositions();
+    intentUntil = performance.now() + 800;
+  }
+
+  function onScroll(event: Event) {
+    const target = event.target === document || event.target === window ? document.scrollingElement : event.target;
+    if (!(target instanceof HTMLElement) || !target.contains(node)) return;
+    const top = target.scrollTop;
+    const previous = positions.get(target) ?? top;
+    positions.set(target, top);
+    if (top <= previous || performance.now() > intentUntil || params.enabled === false ||
+        Object.is(attempted, params.key) || !node.getClientRects().length) return;
+
+    const viewport = window!.visualViewport;
+    let clipTop = viewport?.offsetTop ?? 0;
+    let clipBottom = clipTop + (viewport?.height ?? window!.innerHeight);
+    for (let element = node.parentElement; element && element !== document.documentElement; element = element.parentElement) {
+      const overflow = getComputedStyle(element).overflowY;
+      if (element === document.scrollingElement || !overflow || overflow === "visible") continue;
+      const bounds = element.getBoundingClientRect();
+      const contentTop = bounds.top + element.clientTop;
+      clipTop = Math.max(clipTop, contentTop);
+      clipBottom = Math.min(clipBottom, contentTop + element.clientHeight);
+    }
+    const height = clipBottom - clipTop;
+    const end = node.getBoundingClientRect();
+    if (height <= 0 || end.bottom < clipTop || end.top > clipBottom + height * (params.screens ?? 1)) return;
+
+    attempted = params.key;
+    // Let a new scroll gesture continue. Appending or moving the sentinel alone cannot do so.
+    intentUntil = 0;
+    void params.onMore();
+  }
+
+  rememberPositions();
+  const events = ["wheel", "touchmove", "pointerdown", "keydown"];
+  for (const type of events) window.addEventListener(type, noteIntent, { capture: true, passive: true });
+  window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+  return {
+    update(next: AutoPageParams) { params = next; },
+    destroy() {
+      for (const type of events) window.removeEventListener(type, noteIntent, true);
+      window.removeEventListener("scroll", onScroll, true);
+    },
+  };
+}
+
 export interface PageSource {
   id: string;
   progress: string;

@@ -18,11 +18,12 @@
 //! ffmpeg never receives a URL: the daemon fetches through this policy and
 //! supplies an anonymous seekable file or a live pipe (see `stream.rs`).
 
-use crate::own_networks;
 use async_trait::async_trait;
+use burrata_engine::own_networks;
+pub use burrata_engine::own_networks::is_public_address;
 use std::{
     io,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, SocketAddr},
     sync::Arc,
     time::Duration,
 };
@@ -59,49 +60,6 @@ impl Resolve for SystemResolver {
     }
 }
 
-/// True for globally routable unicast addresses only.
-pub fn is_public_address(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(ip) => public_v4(ip),
-        IpAddr::V6(ip) => public_v6(ip),
-    }
-}
-
-fn public_v4(ip: Ipv4Addr) -> bool {
-    let o = ip.octets();
-    !(ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_multicast()
-        || ip.is_broadcast()
-        || ip.is_unspecified()
-        || ip.is_documentation()
-        || o[0] == 0
-        || o[0] >= 240
-        || (o[0] == 100 && (64..=127).contains(&o[1]))
-        || (o[0] == 198 && matches!(o[1], 18 | 19))
-        || (o[0] == 192 && o[1] == 0 && o[2] == 0))
-}
-
-fn public_v6(ip: Ipv6Addr) -> bool {
-    if let Some(mapped) = ip.to_ipv4_mapped() {
-        return public_v4(mapped);
-    }
-    let s = ip.segments();
-    // Only global unicast 2000::/3.
-    if (s[0] & 0xe000) != 0x2000 || (s[0] == 0x2001 && s[1] == 0x0db8) {
-        return false;
-    }
-    let embedded =
-        |hi: u16, lo: u16| Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8);
-    // 6to4 (2002::/16) and NAT64 (64:ff9b::/96 is outside 2000::/3 already)
-    // carry an IPv4 address that must itself be public.
-    if s[0] == 0x2002 {
-        return public_v4(embedded(s[1], s[2]));
-    }
-    true
-}
-
 #[derive(Clone)]
 pub struct NetPolicy {
     resolver: Arc<dyn Resolve>,
@@ -114,6 +72,7 @@ pub struct NetPolicy {
     /// Also refuse this machine's own networks, whose devices can have public addresses.
     public_only: bool,
     shared_station: bool,
+    directory_station: bool,
     networks: fn() -> Option<Vec<own_networks::Network>>,
 }
 
@@ -144,6 +103,7 @@ impl NetPolicy {
             catalog: None,
             public_only: false,
             shared_station: false,
+            directory_station: false,
             networks: own_networks::read,
         }
     }
@@ -173,6 +133,13 @@ impl NetPolicy {
         self.public_only()
     }
 
+    /// A station of the public directory: public only, and refused when this machine's
+    /// networks are unknown.
+    pub(crate) fn directory_station(mut self) -> Self {
+        self.directory_station = true;
+        self.public_only()
+    }
+
     pub(crate) fn public_only(mut self) -> Self {
         self.trusted_hosts.clear();
         self.station = None;
@@ -181,30 +148,18 @@ impl NetPolicy {
         self
     }
 
-    /// Whether a public-only fetch must not reach one of `addresses`.
-    fn near(&self, addresses: &[SocketAddr]) -> bool {
-        let own = (self.networks)();
-        addresses.iter().any(|address| match (address.ip(), &own) {
-            // Teredo carries the address of a device behind a home router.
-            (IpAddr::V6(ip), _) if ip.segments()[..2] == [0x2001, 0] => true,
-            // Without the list a neighbour cannot be told from the internet.
-            (IpAddr::V6(_), None) => true,
-            (IpAddr::V4(_), None) => false,
-            (ip, Some(own)) => {
-                own_networks::contains(own, ip)
-                    || matches!(ip, IpAddr::V6(v6) if own_networks::embedded_v4(v6)
-                        .is_some_and(|v4| own_networks::contains(own, v4)))
-            }
-        })
-    }
-
     /// Vet one URL and return the addresses a connection may use.
     pub async fn vet(&self, url: &url::Url) -> Result<Vec<SocketAddr>, Refusal> {
         if self.shared_station && !burrata_providers::radio::guest_url(url.as_str()) {
             return Err(Refusal::Credentials);
         }
         let addresses = self.vet_destination(url).await?;
-        if self.public_only && self.near(&addresses) {
+        let near = if self.directory_station {
+            own_networks::near_station
+        } else {
+            own_networks::near
+        };
+        if self.public_only && near((self.networks)(), &addresses) {
             return Err(Refusal::Destination);
         }
         Ok(addresses)
@@ -542,6 +497,10 @@ mod tests {
         assert!(vet(home, true, far).await);
         assert!(!vet(|| None, true, far).await, "the networks are unknown");
         assert!(vet(|| None, true, "http://8.8.8.8/").await);
+        let mut station = policy(near, &[]);
+        station.networks = || None;
+        let url = url::Url::parse("http://8.8.8.8/").unwrap();
+        assert!(station.directory_station().vet(&url).await.is_err());
     }
 
     #[tokio::test]

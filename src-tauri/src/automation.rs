@@ -148,6 +148,7 @@ const UI_SETTINGS_SEARCH_TARGETS: &[(&str, &str)] = &[
     ("crossfade-settings", "playback"),
     ("soft-next-setting", "playback"),
     ("soft-track-selection-setting", "playback"),
+    ("fade-on-pause-setting", "playback"),
     ("loudness-title", "playback"),
     ("loudness-online-setting", "playback"),
     ("output-delay", "playback"),
@@ -11053,7 +11054,24 @@ mod tests {
             search["inputSchema"]["properties"]["query"]["maxLength"],
             100
         );
-        assert_eq!(search["inputSchema"]["anyOf"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            search["inputSchema"]["oneOf"],
+            json!([
+                {
+                    "anyOf": [{"required":["query"]}, {"required":["country"]}, {"required":["tag"]}],
+                    "not": {"required":["browse"]}
+                },
+                {
+                    "maxProperties": 2,
+                    "properties": {"query":{"const":""}},
+                    "required": ["query", "browse"]
+                }
+            ])
+        );
+        assert_eq!(
+            search["inputSchema"]["properties"]["browse"],
+            json!({"const":true,"type":"boolean"})
+        );
         let definitions = tool_definitions();
         let custom = definitions
             .iter()

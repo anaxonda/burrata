@@ -51,6 +51,8 @@ pub mod output_buffer;
 pub mod output_delay;
 pub mod output_progress;
 mod output_stream;
+pub mod own_networks;
+mod pause_fade;
 pub mod pcm_tap;
 pub mod playback;
 pub mod playback_history;

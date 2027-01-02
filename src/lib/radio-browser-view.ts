@@ -1,4 +1,48 @@
+import { isPublicRadioStation } from "./guest-radio";
+import { globePosition, stationPoint, worldView, type StationLocation } from "./radio-map";
+
 export type StationBrowseView = "list" | "map" | "globe";
+
+export const worldwideStationLimit = 150;
+export const worldwideStationMaxAge = 120_000;
+
+export function freshWorldwideStations(loadedAt: number, now = Date.now()): boolean {
+  const age = now - loadedAt;
+  return age >= 0 && age < worldwideStationMaxAge;
+}
+
+export function locatedWorldwideStations<T extends { id: string; name: string; location?: StationLocation | null }>(rows: T[]): T[] {
+  const stations = new Map<string, T>();
+  for (const station of rows) {
+    if (!station || typeof station.id !== "string" || !isPublicRadioStation(station.id) || stations.has(station.id) ||
+        typeof station.name !== "string" || !station.name.trim() || !stationPoint(station.location)) continue;
+    stations.set(station.id, station);
+    if (stations.size === worldwideStationLimit) break;
+  }
+  return [...stations.values()];
+}
+
+/** Start with a full hemisphere and prefer locations comfortably away from its edge. */
+export function worldwideGlobeView(rows: readonly { location?: StationLocation | null }[]) {
+  const points = rows.flatMap(row => {
+    const point = stationPoint(row.location);
+    return point ? [point] : [];
+  });
+  let best = worldView;
+  let bestScore = 0;
+  for (const y of [0.38, 0.62]) {
+    for (const x of [0.5, 0.67, 0.83, 0, 0.17, 0.33]) {
+      const view = { x, y, zoom: 1 };
+      let score = 0;
+      for (const point of points) {
+        const pin = globePosition(point, view, 1);
+        if (pin) score += 1.25 - Math.hypot(pin.x - 0.5, pin.y - 0.5);
+      }
+      if (score > bestScore) { best = view; bestScore = score; }
+    }
+  }
+  return best;
+}
 
 const viewKey = "burrata.radio.directory-view.v1";
 

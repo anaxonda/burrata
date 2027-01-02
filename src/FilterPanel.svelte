@@ -3,14 +3,17 @@
   // them. The release range applies as a pair so partial edits never request a broader page.
   import type { Snippet } from "svelte";
   import { parseReleaseWindow, releaseWindowProblems } from "./lib/release-window";
+  import MenuIcon from "./MenuIcon.svelte";
   import { gridCardPrefs, type GridCardSize } from "./lib/grid-card-prefs.svelte";
   import {
-    LENGTH_PRESETS, SHOW_LABELS, lengthProblems, lengthState, lengthValues, SORT_LABELS, TYPE_LABELS, VIEW_LABELS, GROUP_LABELS, chooseSort, countLabel, defaultState, isDefault, saveAsDefaultForAll, toggleIn, toggleShow,
+    LENGTH_PRESETS, SHOW_LABELS, chosenValues, lengthProblems, lengthState, lengthValues, SORT_LABELS, TYPE_LABELS, VIEW_LABELS, GROUP_LABELS, chooseSort, countLabel, defaultState, isDefault, saveAsDefaultForAll, toggleIn, toggleShow,
     type ExtraFilter, type ListFilterSpec, type ListFilterState,
   } from "./lib/list-filters";
-  let { spec, filter = $bindable(), count, noun = "track", onchange, sourceControls, externalActive = false, onExternalReset, hideSort = false, noDefaults = false }: {
+  let { spec, filter = $bindable(), count, noun = "track", onchange, sourceControls, externalActive = false, onExternalReset, hideSort = false, noDefaults = false, onApply }: {
     /** A dialog's own list: no "use for all lists". */
     noDefaults?: boolean;
+    /** With `spec.apply`: the host commits its copy and closes. */
+    onApply?: () => void;
     /** The page draws sort in its toolbar (SortMenu), so the panel leaves the Sort section out. */
     hideSort?: boolean;
     /** Filters the page keeps outside the spec (a server, a date range): they keep Reset enabled and Reset clears them through `onExternalReset`. */
@@ -55,6 +58,21 @@
     event.preventDefault();
     if (releaseEdited) applyRelease();
   }
+  const applyProblem = $derived(spec.apply?.problem?.(filter) ?? "");
+  let typedValues = $state<Record<string, string>>({});
+  function choose(extra: ExtraFilter, value: string) {
+    // A comma separates the values, so a typed one cannot hold it.
+    const next = value.replaceAll(",", " ").trim();
+    if (!next) return;
+    const chosen = chosenValues(filter, extra.id);
+    const held = chosen.find(item => item.toLowerCase() === next.toLowerCase());
+    set({ ...filter, extras: { ...filter.extras, [extra.id]: (held ? chosen.filter(item => item !== held) : [...chosen, next]).join(",") } });
+  }
+  function addTyped(extra: ExtraFilter) {
+    const typed = typedValues[extra.id]?.trim() ?? "";
+    if (!chosenValues(filter, extra.id).some(item => item.toLowerCase() === typed.toLowerCase())) choose(extra, typed);
+    typedValues = { ...typedValues, [extra.id]: "" };
+  }
   // A fixed-length number (a year) takes digits only; the field shows exactly what is filtered by.
   function typeExtra(extra: ExtraFilter, input: HTMLInputElement) {
     if (extra.input === "number" && extra.maxLength) input.value = input.value.replace(/\D/g, "").slice(0, extra.maxLength);
@@ -72,12 +90,38 @@
 
 {#snippet extras(section: ExtraFilter["section"])}
   {#each extrasIn(section) as extra (extra.id)}
-    <div class="fp-extra" role="group" aria-label={extra.ariaLabel ?? extra.label}>
-      <span class="fp-sub">{extra.label}</span>
-      {#if extra.input}
+    <div class="fp-extra" class:fp-inline={extra.inline} role="group" aria-label={extra.ariaLabel ?? extra.label}>
+      <span class="fp-sub" class:sr-only={extra.unlabelled}>{extra.label}</span>
+      {#if extra.multi}
+        {@const chosen = chosenValues(filter, extra.id)}
+        {@const short = extra.chips || extra.choices.length <= 24}
+        {@const listed = short ? extra.choices : []}
+        <div class="fp-chips">
+          {#each chosen.filter(value => !listed.some(choice => choice.id.toLowerCase() === value.toLowerCase())) as value (value)}
+            <button type="button" class="fp-chip" aria-pressed="true" onclick={() => choose(extra, value)}>{extra.choices.find(choice => choice.id === value)?.label ?? value} <MenuIcon name="close" size="1em" /></button>
+          {/each}
+          {#each listed as choice (choice.id)}
+            <button type="button" class="fp-chip" aria-pressed={chosen.some(value => value.toLowerCase() === choice.id.toLowerCase())} onclick={() => choose(extra, choice.id)}>{choice.label}</button>
+          {/each}
+        </div>
+        {#if !short}
+          <select class="fp-input" aria-label={extra.ariaLabel ?? extra.label} value="" onchange={event => { const value = event.currentTarget.value; event.currentTarget.value = ""; if (!chosen.includes(value)) choose(extra, value); }}>
+            <option value="">{extra.placeholder ?? "Add…"}</option>
+            {#each extra.choices as choice (choice.id)}<option value={choice.id} disabled={chosen.includes(choice.id)}>{choice.label}</option>{/each}
+          </select>
+        {/if}
+        {#if extra.multi.custom}
+          <div class="fp-add">
+            <input type="text" class="fp-input" autocomplete="off" maxlength={extra.maxLength} placeholder={extra.placeholder} aria-label={extra.ariaLabel ?? extra.label} value={typedValues[extra.id] ?? ""}
+              oninput={event => { typedValues = { ...typedValues, [extra.id]: event.currentTarget.value }; }}
+              onkeydown={event => { if (event.key === "Enter") { event.preventDefault(); addTyped(extra); } }} />
+            <button type="button" class="fp-chip" disabled={!typedValues[extra.id]?.trim()} onclick={() => addTyped(extra)}>Add</button>
+          </div>
+        {/if}
+      {:else if extra.input}
         <input type="text" class="fp-input" class:fp-short={extra.maxLength} inputmode={extra.input === "number" ? "numeric" : undefined} autocomplete="off" maxlength={extra.maxLength} placeholder={extra.placeholder} aria-label={extra.ariaLabel ?? extra.label} value={filter.extras[extra.id] ?? extra.none ?? ""} oninput={event => typeExtra(extra, event.currentTarget)} />
-      {:else if extra.choices.length > 8 && !extra.chips}
-        <select aria-label={extra.label} value={filter.extras[extra.id] ?? extra.none ?? ""} onchange={event => set({ ...filter, extras: { ...filter.extras, [extra.id]: event.currentTarget.value } })}>
+      {:else if extra.select || extra.choices.length > 8 && !extra.chips}
+        <select aria-label={extra.select ? extra.ariaLabel ?? extra.label : extra.label} value={filter.extras[extra.id] ?? extra.none ?? ""} onchange={event => set({ ...filter, extras: { ...filter.extras, [extra.id]: event.currentTarget.value } })}>
           {#each extra.choices as choice (choice.id)}<option value={choice.id}>{choice.label}</option>{/each}
         </select>
       {:else}
@@ -111,7 +155,7 @@
 
   {#if spec.show?.length || extrasIn("show").length}
     <section aria-labelledby={`${uid}-show`}>
-      <h3 id={`${uid}-show`}>Show</h3>
+      <h3 id={`${uid}-show`} class:sr-only={!spec.show?.length}>Show</h3>
       <div class="fp-chips">
         {#each spec.show ?? [] as flag (flag)}
           <button type="button" class="fp-chip" aria-pressed={filter.show.includes(flag)} onclick={() => set(toggleShow(filter, flag))}>{SHOW_LABELS[flag]}</button>
@@ -123,7 +167,7 @@
 
   {#if sources.length || extrasIn("source").length || sourceControls}
     <section aria-labelledby={`${uid}-source`}>
-      <h3 id={`${uid}-source`}>Source</h3>
+      <h3 id={`${uid}-source`} class:sr-only={!sources.length && !sourceControls}>Source</h3>
       <div class="fp-chips">
         {#each sources as source (source.id)}
           <button type="button" class="fp-chip" aria-pressed={filter.sources.includes(source.id)} onclick={() => set({ ...filter, sources: toggleIn(filter.sources, source.id) })}>{source.label}</button>
@@ -136,7 +180,7 @@
 
   {#if spec.types?.length || extrasIn("type").length}
     <section aria-labelledby={`${uid}-type`}>
-      <h3 id={`${uid}-type`}>Type</h3>
+      <h3 id={`${uid}-type`} class:sr-only={!spec.types?.length}>Type</h3>
       <div class="fp-chips">
         {#each spec.types ?? [] as type (type)}
           <button type="button" class="fp-chip" aria-pressed={filter.types.includes(type)} onclick={() => set({ ...filter, types: toggleIn(filter.types, type) })}>{TYPE_LABELS[type]}</button>
@@ -148,7 +192,7 @@
 
   {#if spec.length || extrasIn("length").length}
     <section aria-labelledby={`${uid}-length`}>
-      <h3 id={`${uid}-length`}>Length</h3>
+      <h3 id={`${uid}-length`} class:sr-only={!spec.length}>Length</h3>
       {#if spec.length}
         <div class="fp-chips">
           {#each LENGTH_PRESETS as preset (preset.id)}
@@ -217,8 +261,12 @@
     </section>
   {/if}
 
-  <footer class="fp-footer">
-    {#if count !== undefined}<span class="fp-count" aria-live="polite">{countLabel(count, noun)}</span>{/if}
+  <footer class="fp-footer" class:fp-pinned={Boolean(spec.apply && onApply)}>
+    {#if spec.apply && onApply}
+      {#if applyProblem}<p class="fp-problem" role="status">{applyProblem}</p>{/if}
+      <button type="button" class="primary fp-apply" disabled={Boolean(applyProblem)} onclick={onApply}>{spec.apply.label}</button>
+    {/if}
+    {#if count !== undefined && !spec.apply}<span class="fp-count" aria-live="polite">{countLabel(count, noun)}</span>{/if}
     {#if !noDefaults && presentable}<button type="button" class="fp-link" title="Saves the sort order, view and grouping. Filters, including length, are not saved." onclick={() => { saveAsDefaultForAll(filter); savedDefault = true; }}>{savedDefault ? "Saved as default" : "Use this sort and view for all lists"}</button>{/if}
     <button type="button" class="fp-reset" disabled={pristine && !externalActive && !filter.bounds && !releaseEdited} onclick={() => { releaseFromDraft = releaseToDraft = ""; set(defaultState(spec)); onExternalReset?.(); }}>Reset</button>
   </footer>
@@ -240,8 +288,12 @@
   .fp-chip[aria-pressed="true"], .fp-chip[aria-checked="true"] { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
   .fp-extra { display: grid; gap: 6px; }
   .fp-detailed { justify-self: start; }
+  .fp-inline { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; }
   .fp-extra select { max-width: 100%; }
   .fp-short { width: 7rem; }
+  .fp-add { display: flex; gap: 6px; }
+  .fp-add .fp-input { flex: 1; }
+  .fp-apply { min-height: 44px; margin: 0; }
   .fp-range { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
   .fp-range label { display: grid !important; gap: 4px; justify-items: stretch !important; margin: 0; color: var(--muted); font-size: 12px; }
   .fp-input { box-sizing: border-box; width: 100%; min-width: 0; min-height: 36px; margin: 0; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--preset-corner, 8px); background: var(--base, transparent); color: var(--text); font: inherit; }
@@ -249,6 +301,10 @@
   .fp-input:focus-visible { outline-offset: -2px; }
   .fp-input[aria-invalid="true"] { border-color: var(--danger, #e79a93); }
   .fp-release-help { margin: 0; color: var(--muted); font-size: 12px; }
+  /* "Show results" stays in reach while the choices scroll. */
+  .fp-pinned { position: sticky; bottom: 0; z-index: 1; flex-wrap: wrap; padding-block: 6px 0; background: var(--panel, var(--surface)); }
+  .fp-pinned .fp-apply { flex: 1 1 0; min-width: 0; }
+  .fp-pinned .fp-problem { flex: 1 1 100%; }
   .fp-release-apply { justify-self: start; min-height: 44px; }
   .fp-problem { margin: 0; color: var(--danger, #e79a93); font-size: 12px; }
   .fp-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding-top: 8px; }
@@ -258,6 +314,9 @@
   @media (max-width: PHONE_MAX_WIDTH), (pointer: coarse) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
     .fp-chip, .fp-dir, .fp-reset, .fp-link { min-height: 44px; }
     .fp-sort-row { min-height: 48px; }
+    .filter-panel { gap: 8px; }
+    section { gap: 4px; }
+    .fp-extra { gap: 4px; }
     .fp-extra select, .fp-input { min-height: 44px; font-size: 1rem; }
   }
 </style>

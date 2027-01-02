@@ -891,11 +891,13 @@ async fn search_radio_stations(
     country: Option<String>,
     tag: Option<String>,
     limit: Option<usize>,
+    browse: Option<bool>,
+    tag_match: Option<String>,
 ) -> Result<serde_json::Value> {
     shared_stations(
         &state,
         "search_radio_stations",
-        serde_json::json!({"query": query, "country": country, "tag": tag, "limit": limit}),
+        serde_json::json!({"query": query, "country": country, "tag": tag, "limit": limit, "browse": browse, "tagMatch": tag_match}),
     )
     .await
 }
@@ -4226,6 +4228,14 @@ async fn playback_command(
     state: State<'_, AppState>,
     mut command: serde_json::Value,
 ) -> Result<serde_json::Value> {
+    if command["action"] == "play_directory_radio" {
+        return service_tool(
+            &state,
+            "playback_command",
+            serde_json::json!({"command":command}),
+        )
+        .await;
+    }
     // The UI names the playlist and each row's position; entry occurrence ids
     // come from the store so entry notes survive later reorders.
     let _view_lease = burrata_service::play_view::expand_for_play(

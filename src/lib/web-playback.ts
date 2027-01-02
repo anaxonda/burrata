@@ -3,7 +3,7 @@ import { BrowserAudio, BrowserFormats, playFailure, streamUrl, type SignedStream
 export { playsOpus, wantsAac, type SignedStream, type UnverifiedUpload } from "./browser-audio";
 import { exactYouTubeMusicTrack } from "./album-navigation";
 import { audioSessionType } from "./audio-session";
-import { isStationPlaybackTrack } from "./radio-song-identity";
+import { isStationPlaybackTrack, isTemporaryStation } from "./radio-song-identity";
 import { isRetryableSpotifyPlaybackMessage, spotifyPlaybackMessage } from "./spotify-playback-errors";
 import type { RadioTrackMetadata } from "../RadioView.svelte";
 import type { NativeCommand } from "./native-playback";
@@ -258,6 +258,9 @@ export class WebPlaybackBackend implements PlaybackBackend {
   private sources = new Map<string, string>();
   private status: NativePlaybackSnapshot["status"] = "idle";
   private paused = true;
+  private fadingOut = false;
+  private fadeTimer: ReturnType<typeof setInterval> | undefined;
+  private volumeAdjustable: boolean | undefined;
   private message = "";
   private volume = 1;
   private shuffle = false;
@@ -386,6 +389,8 @@ export class WebPlaybackBackend implements PlaybackBackend {
       queueUndo: null,
       currentIndex: Math.max(0, this.index),
       paused: this.paused,
+      fading: this.fadingOut,
+      canFade: this.canFade(),
       position: this.position(),
       duration: this.duration(),
       volume: this.volume,
@@ -417,10 +422,14 @@ export class WebPlaybackBackend implements PlaybackBackend {
   }
 
   exportSession(): ClientSession {
+    // A station tuned without saving it is never saved, handed over or restored.
+    const queue = this.queue.filter(track => !isTemporaryStation(track));
+    const current = this.queue[this.index];
+    const playingTemporary = isTemporaryStation(current);
     return {
-      queue: [...this.queue],
-      index: this.index,
-      position: this.position(),
+      queue,
+      index: playingTemporary ? 0 : Math.max(0, current ? queue.indexOf(current) : this.index),
+      position: playingTemporary ? 0 : this.position(),
       repeat: this.repeat,
       shuffle: this.shuffle,
       volume: this.volume,
@@ -523,15 +532,22 @@ export class WebPlaybackBackend implements PlaybackBackend {
         this.setPauseAfter(command.entryId);
         return this.snapshot();
       case "pause":
-        this.pause();
+        if (command.fade && !this.paused && !this.fadingOut && this.canFade()) this.fadeOut(command.fadeSeconds ?? 3);
+        else this.pause();
         return;
       case "resume":
+        if (this.fadingOut) {
+          this.callOffFade();
+          this.publish(false);
+          return;
+        }
         await this.resume();
         return;
       case "stop":
         this.stop();
         return;
       case "seek":
+        this.endFade();
         await this.seek(command.position);
         return;
       case "volume":
@@ -623,7 +639,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     const station = this.queue[this.index];
     const details = this.deps.stationDetails;
     const active = details && station && isStationPlaybackTrack(station) &&
-      !(station.provenance as { temporaryRadioDirectory?: boolean } | null)?.temporaryRadioDirectory &&
+      !(station.provenance as { temporaryRadio?: boolean } | null)?.temporaryRadio &&
       !this.disposed && !this.paused && this.status === "playing";
     if (active && this.radioGeneration === this.generation) return;
     this.stopRadioPoll?.();
@@ -675,7 +691,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
   }
 
   private notifySession(force: boolean): void {
-    if (!this.deps.onSessionChange || !this.queue.length) return;
+    if (!this.deps.onSessionChange || this.queue.every(isTemporaryStation)) return;
     const now = this.now();
     if (!force && (this.paused || now - this.lastSessionEmit < SESSION_POSITION_INTERVAL_MS)) return;
     this.lastSessionEmit = now;
@@ -1080,6 +1096,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
 
   private async load(index: number, options: { position: number; autoplay: boolean; remember?: boolean; renew?: boolean }): Promise<void> {
     if (index < 0 || index >= this.queue.length) return;
+    this.endFade();
     if (index !== this.index) this.clearCurrentPauseAfter();
     if (options.remember && this.index >= 0 && this.index !== index) this.history.push(this.entryIds[this.index]);
     this.index = index;
@@ -1390,11 +1407,12 @@ export class WebPlaybackBackend implements PlaybackBackend {
     // has since dropped, sought away from or replaced.
     if (this.paused || slot.audio.ended === false || slot.entryId !== this.entryIds[this.index]) return;
     if (slot.endedEarly(slot.info)) {
-      await this.reloadAsAac(this.position(), true);
+      await this.reloadAsAac(this.position(), !this.fadingOut);
       return;
     }
-    if (this.pauseAfterCurrent()) {
-      this.pauseAfterEntryId = null;
+    // A pause still fading counts too: the next song waits at its start.
+    if (this.pauseAfterCurrent() || this.fadingOut) {
+      if (this.pauseAfterCurrent()) this.pauseAfterEntryId = null;
       // Skip repeat-one once. At the end of a non-looping queue, leave
       // this entry selected for replay without starting radio continuation.
       const next = this.chooseNext(true) ?? this.index;
@@ -1496,8 +1514,53 @@ export class WebPlaybackBackend implements PlaybackBackend {
     }, after);
   }
 
+  /** An iPhone ignores the volume of a page's audio. */
+  private canFade(): boolean {
+    if (this.volumeAdjustable === undefined) {
+      const audio = this.current.audio, before = audio.volume;
+      audio.volume = 0.5;
+      this.volumeAdjustable = audio.volume === 0.5;
+      audio.volume = before;
+    }
+    return this.volumeAdjustable;
+  }
+
+  /** Move the sound's volume to `to` times the user's, which stays as it is. */
+  private ramp(to: 0 | 1, milliseconds: number, done: () => void): void {
+    const audio = this.current.audio;
+    const from = this.volume ? Math.sqrt(Math.min(1, audio.volume / this.volume)) : 1;
+    const started = Date.now();
+    clearInterval(this.fadeTimer);
+    this.fadeTimer = setInterval(() => {
+      const through = Math.min(1, (Date.now() - started) / milliseconds);
+      const level = from + (to - from) * through;
+      audio.volume = this.volume * level * level;
+      if (through === 1) done();
+    }, 40);
+  }
+
+  private fadeOut(seconds: number): void {
+    this.fadingOut = true;
+    this.ramp(0, seconds * 1000, () => this.pause());
+    this.publish(false);
+  }
+
+  private callOffFade(): void {
+    this.ramp(1, 200, () => this.endFade());
+    this.fadingOut = false;
+  }
+
+  private endFade(): void {
+    this.fadingOut = false;
+    if (this.fadeTimer === undefined) return;
+    clearInterval(this.fadeTimer);
+    this.fadeTimer = undefined;
+    this.applyVolume();
+  }
+
   private pause(): void {
     this.current.audio.pause();
+    this.endFade();
     // Only music that was playing: after the end of the queue or a failure, a second Pause must not start anything.
     if (!this.paused && typeof document !== "undefined" && document.hidden && this.silence && !this.silence.paused) {
       clearTimeout(this.silenceRest);
@@ -1544,6 +1607,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
   }
 
   private stop(): void {
+    this.endFade();
     this.stopAudio();
     this.stopSilence();
     this.pauseAfterEntryId = null;

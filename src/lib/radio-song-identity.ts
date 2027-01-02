@@ -127,6 +127,11 @@ export function isStationPlaybackTrack(track: Track | null | undefined): boolean
     track.provider === "radio" && (track.provenance as { sourceKind?: string } | undefined)?.sourceKind === "radio"));
 }
 
+/** A directory station tuned without saving it. Nothing may write it to the library, Liked Songs, playlists or history. */
+export function isTemporaryStation(track: Track | null | undefined): boolean {
+  return (track?.provenance as { temporaryRadio?: boolean } | null | undefined)?.temporaryRadio === true;
+}
+
 /** Preserve the playing station identity for controls and Info. Only song
  * fields belong in a lyrics lookup, never the stream runtime or station album. */
 export function webRadioTrack(station: Track, radio: NativePlaybackSnapshot["radioNowPlaying"]): Track {
