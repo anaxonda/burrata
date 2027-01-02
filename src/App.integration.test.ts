@@ -6677,9 +6677,12 @@ describe("saved recording navigation", () => {
     [...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Tracks")!.click(); await settle();
     await searchDiscovery("Edited metadata credit", ["spotify"]);
     document.querySelector<HTMLButtonElement>(".compact-track .artist-link")!.click(); await settle();
+    // Nothing is searched by itself: the person stays on their results until they ask.
+    await waitFor(() => expect(document.body.textContent).toContain("Couldn’t confirm the artist for this song."));
+    expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("Edited metadata credit");
+    [...document.querySelectorAll<HTMLButtonElement>(".banner.notice button")].find(button => button.textContent?.trim() === "Search instead")!.click(); await settle();
     await waitFor(() => expect(selectedSearchSource()).toBe("all"));
     expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe(current.artist);
-    expect(document.body.textContent).toContain("Couldn’t confirm the artist for this song.");
     expect(mocks.call).toHaveBeenCalledWith("browse_spotify_track", {
       trackId: mismatched.providerId, listingId: mismatched.id, artistName: mismatched.artist,
     });
@@ -6690,9 +6693,12 @@ describe("saved recording navigation", () => {
     [...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Tracks")!.click(); await settle();
     await searchDiscovery("Stale catalog identity", ["spotify"]);
     document.querySelector<HTMLButtonElement>(".compact-track .artist-link")!.click(); await settle();
+    // Nothing is searched by itself: the person stays on their results until they ask.
+    await waitFor(() => expect(document.body.textContent).toContain("Couldn’t confirm the artist for this song."));
+    expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("Stale catalog identity");
+    [...document.querySelectorAll<HTMLButtonElement>(".banner.notice button")].find(button => button.textContent?.trim() === "Search instead")!.click(); await settle();
     await waitFor(() => expect(selectedSearchSource()).toBe("all"));
     expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe(current.artist);
-    expect(document.body.textContent).toContain("Couldn’t confirm the artist for this song.");
     expect(mocks.call).toHaveBeenCalledWith("browse_spotify_track", {
       trackId: staleCatalogIdentity.providerId, listingId: staleCatalogIdentity.id, artistName: staleCatalogIdentity.artist,
     });
@@ -11234,8 +11240,10 @@ describe("saved recording navigation", () => {
       await openMenu();
       [...document.querySelectorAll<HTMLButtonElement>("dialog.track-menu button")].find(button => button.textContent?.includes("Go to artist"))!.click();
       await settle(); await settle();
-      // An unconfirmed song now goes straight to artist results across enabled catalogs.
+      // An unconfirmed song offers artist results across enabled catalogs, and searches only when asked.
       await waitFor(() => expect(document.body.textContent).toContain("Couldn’t confirm the artist for this song."));
+      [...document.querySelectorAll<HTMLButtonElement>(".banner.notice button")].find(b => b.textContent?.trim() === "Search instead")!.click();
+      await settle(); await settle();
       const lookups = mocks.call.mock.calls.filter(([, args]) => args?.query === metadata.artist);
       const searches = lookups.filter(([command]) => command === "search_artists");
       expect(searches).toHaveLength(1);

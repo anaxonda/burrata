@@ -159,7 +159,7 @@
         availableSources = freshSources;
         const spotifyAlbumsAvailable = freshSources.some(source => source.id === "spotify" && source.enabled === true && source.kinds?.includes("album"));
         if (spotifyAlbumsAvailable) await resolveSpotifyAlbum(entry.name, entry.artist, sourceRoute);
-        else await openAlbumSearchByTitle(entry.name, entry.artist, "musicbrainz", sourceRoute);
+        else offerAlbumSearch(entry.name, entry.artist, "musicbrainz", sourceRoute);
       }
     } else if (entry.provider === "spotify" && entry.providerId) {
       await openSpotifyTrackArtist({ provider: "spotify", id: entry.providerId, name: entry.name });
@@ -1094,15 +1094,22 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     rowDownloadFeedback = $state<Record<string, string>>({}),
     downloadRequest = 0;
   type NoticeExpiry = "transient" | "persistent";
-  type NoticeOwner = "youtubeLink" | "playbackSkip" | "albumMissing" | "albumLookup" | "albumTimeout" | "queueUndo" | "playlistUndo" | "bookmarkAdded" | "beatCorrection" | "monochromeCheck" | "albumSources" | "albumSourceRefused" | null;
+  type NoticeOwner = "youtubeLink" | "playbackSkip" | "searchInstead" | "albumLookup" | "albumTimeout" | "queueUndo" | "playlistUndo" | "bookmarkAdded" | "beatCorrection" | "monochromeCheck" | "albumSources" | "albumSourceRefused" | null;
   let noticeState = $state<{message: string; expiry: NoticeExpiry; owner: NoticeOwner}>({message: "", expiry: "transient", owner: null});
   const notice = $derived(noticeState.message);
-  let albumMissingSearch = $state("");
-  async function searchInsteadOfAlbum() {
-    const text = albumMissingSearch;
-    albumMissingSearch = "";
+  // Search never opens by itself when something was not found: the notice offers it.
+  let searchOffer: (() => unknown) | null = null;
+  function offerSearch(message: string, search: () => unknown) {
+    searchOffer = search;
+    setNotice(message, "persistent", "searchInstead");
+  }
+  function searchInstead() {
+    const search = searchOffer;
+    searchOffer = null;
     setNotice("");
-    if (!text) return;
+    void search?.();
+  }
+  async function searchText(text: string) {
     rememberRoute();
     query = text; searchRelease = null; automationSearch = null; catalogSearchRequest++;
     await navigate("search", false);
@@ -3027,25 +3034,24 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     } catch {
       if (request !== trackAlbumLookupRequest || sourceNavigationRequest !== navigationRequest) return;
     }
-    if (fallbackToSearch) await openAlbumSearchByTitle(albumTitle, creditedArtist, "spotify", sourceNavigationRequest, request);
+    if (fallbackToSearch) offerAlbumSearch(albumTitle, creditedArtist, "spotify", sourceNavigationRequest);
     return false;
   }
-  async function openAlbumSearchByTitle(title: string, artistName: string, sourceId: "spotify" | "musicbrainz", sourceNavigationRequest: number, existingRequest?: number) {
+  function offerAlbumSearch(title: string, artistName: string, sourceId: "spotify" | "musicbrainz", sourceNavigationRequest: number) {
     const album = albumHint(title), artist = albumHint(artistName);
     if (!album || sourceNavigationRequest !== navigationRequest) return;
-    const searchText = [album, artist].filter(Boolean).join(" ");
-    const request = existingRequest ?? ++trackAlbumLookupRequest;
-    rememberRoute();
-    await navigate("search", false);
-    if (request !== trackAlbumLookupRequest || view !== "search" || navigationRequest !== sourceNavigationRequest + 1) return;
-    searchNavigationSnapshotKey = null;
-    query = searchText;
-    catalogSearchSource = sourceId;
-    catalogSearchKind = "albums";
-    catalogSearchRequest++;
-    searchRelease = null;
-    searchReleaseTracks = [];
-    searchReleaseRequest++;
+    offerSearch(`Couldn't find "${album}"${artist ? ` by ${artist}` : ""}`, async () => {
+      rememberRoute();
+      await navigate("search", false);
+      searchNavigationSnapshotKey = null;
+      query = [album, artist].filter(Boolean).join(" ");
+      catalogSearchSource = sourceId;
+      catalogSearchKind = "albums";
+      catalogSearchRequest++;
+      searchRelease = null;
+      searchReleaseTracks = [];
+      searchReleaseRequest++;
+    });
   }
   function localAlbumTrack(track: Track) {
     return track.provider === "local" || track.provider !== "catalog" && track.assetId && filePresence(track) === "present" && !track.playbackRange;
@@ -3205,8 +3211,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       }
       const albumName = (target.album || track.album || "").trim(), artistName = albumLookupArtist(track).trim();
       if (albumName && artistName) {
-        albumMissingSearch = `${artistName} ${albumName}`;
-        setNotice(`Couldn't find "${albumName}" by ${artistName}${spotifyLookupError || resolved.reason ? `. ${spotifyLookupError || resolved.reason}` : ""}`, "persistent", "albumMissing");
+        offerSearch(`Couldn't find "${albumName}" by ${artistName}${spotifyLookupError || resolved.reason ? `. ${spotifyLookupError || resolved.reason}` : ""}`, () => searchText(`${artistName} ${albumName}`));
       } else setNotice(`Couldn't find this album.${spotifyLookupError || resolved.reason ? ` ${spotifyLookupError || resolved.reason}` : ""}`);
     } catch (failure) {
       if (stillOnSourceRoute()) setNotice(`Couldn't find this album. ${safePreviewError(failure)}`);
@@ -9335,16 +9340,20 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       return discoverArtistRef(result.artist, "overview", [], track.artist);
     }
     if (result) { artistChoices = result.choices; return; }
+    // The page opened for the lookup has no confirmed artist to show: return to where the person was.
+    await stepRoute("back");
     searchForArtist(track.artist);
   }
   function searchForArtist(name: string) {
-    query = name.trim();
-    catalogSearchSource = "all";
-    catalogSearchKind = "artists";
-    catalogSearchRequest++;
-    automationSearch = null;
-    void navigate("search", false, true, { waitForSearchSources: false });
-    setNotice("Couldn’t confirm the artist for this song.");
+    offerSearch("Couldn’t confirm the artist for this song.", async () => {
+      rememberRoute();
+      query = name.trim();
+      catalogSearchSource = "all";
+      catalogSearchKind = "artists";
+      catalogSearchRequest++;
+      automationSearch = null;
+      await navigate("search", false, true, { waitForSearchSources: false });
+    });
   }
   function chooseArtist(choice: ArtistChoice) {
     artistChoices = [];
@@ -15219,7 +15228,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {#if noticeState.owner === "playbackSkip" && skippedFailureYouTubeQuery}<button type="button" onclick={() => void openRegularYouTubeSearch(skippedFailureYouTubeQuery)}>Choose a source</button>{/if}
           {#if noticeState.owner === "youtubeLink" && retryCopy}<button type="button" onclick={retryCopy}>Copy</button>{/if}
           {#if noticeState.owner === "albumTimeout" && albumLookupRetry}<button type="button" onclick={() => { const retry = albumLookupRetry; setNotice(""); retry?.(); }}>Retry</button>{/if}
-          {#if noticeState.owner === "albumMissing" && albumMissingSearch}<button type="button" onclick={() => void searchInsteadOfAlbum()}>Search instead</button>{/if}
+          {#if noticeState.owner === "searchInstead"}<button type="button" onclick={searchInstead}>Search instead</button>{/if}
           {#if noticeState.owner === "playlistUndo" && playlistUndo}<button type="button" onclick={() => void undoPlaylistRemoval()}>Undo</button>{/if}
           {#if noticeState.owner === "bookmarkAdded" && lastAddedBookmark}<button type="button" onclick={() => void undoAddedBookmark()}>Undo</button><button type="button" onclick={addNoteToAddedBookmark}>Add note</button>{/if}
           {#if noticeState.owner === "beatCorrection" && tapUndo}<button type="button" onclick={() => void undoBeatCorrection()}>Undo</button>{/if}
