@@ -976,6 +976,7 @@ enum Shape {
     Collabs,
     Entities,
     Discover,
+    Popular,
     Record,
 }
 
@@ -1005,6 +1006,7 @@ impl Shape {
             Shape::Collabs => &["date", "credits", "description"],
             Shape::Entities => &["id", "kind", "name", "artist", "trackCount"],
             Shape::Discover => &["sourceId", "kind", "id", "title", "subtitle"],
+            Shape::Popular => &["rank", "artist", "title", "firstReleased", "listeners"],
             Shape::Record => &[],
         }
     }
@@ -1118,6 +1120,7 @@ data and browsing commands:
   concerts shows ARTIST_ID [--year YYYY|--date YYYY-MM-DD] [--venue ID] [--cursor C]
   concerts show ARTIST_ID YYYY-MM-DD SHOW_ID [--setlist]
   concerts songs ARTIST_ID QUERY [--viewed-shows DATE=SHOW_ID,...]
+  popular --from YEAR --to YEAR [--country DE] [--genre G] [--type album|ep|single|all] [--compilations]
   servers [status|list [library|downloads|device]] | servers link <library|downloads|device> <link-or-number> | --tailnet <name> [--name N] [--fingerprint SHA256:..] | servers unlink <library|downloads> | servers unlink device <peer> | servers access <peer>   (device: sync with a server; this device only dials out)
   download --on-server [--source S] [--album|--playlist] ID...  use the desktop download link (S: best, slskd, youtube, bandcamp, soundcloud, monochrome)
   downloads [--on-server] [--status queued|downloading|completed|failed|cancelled|interrupted|missing] [--source P] [--artist A] [--album A] [--format EXT] [--since RFC3339] [--query TEXT] | downloads clean [--dry-run]   download jobs or linked operations; clean removes the records of failed, cancelled and missing downloads (files are kept)
@@ -3272,6 +3275,39 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
             }
             mutating("save_playlist_hierarchy", Value::Object(m))
         }
+        "popular" => {
+            let o = parse_opts(
+                rest,
+                &["--from", "--to", "--country", "--genre", "--type"],
+                &["--compilations"],
+            )?;
+            let year = |name: &str| -> Result<u64, String> {
+                parse_num(
+                    name,
+                    o.val(name).ok_or("popular needs --from YEAR --to YEAR")?,
+                    1,
+                )
+            };
+            if !o.pos.is_empty() {
+                return Err("popular takes only options: --from YEAR --to YEAR".into());
+            }
+            let mut m = page_args(g, 20, 50);
+            m.insert("fromYear".into(), json!(year("--from")?));
+            m.insert("toYear".into(), json!(year("--to")?));
+            for (option, argument) in [
+                ("--country", "countryCode"),
+                ("--genre", "genre"),
+                ("--type", "type"),
+            ] {
+                if let Some(value) = o.val(option) {
+                    m.insert(argument.into(), json!(value));
+                }
+            }
+            if o.has("--compilations") {
+                m.insert("includeCompilations".into(), json!(true));
+            }
+            query("get_period_popularity", m, Shape::Popular, true, None)
+        }
         "backup" | "backups" => parse_backup(rest)?,
         "roots" => parse_roots(rest)?,
         "files" => parse_files(rest)?,
@@ -3888,6 +3924,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "get_radio_playlist_option",
     "get_radio_song_track",
     "get_regional_song_chart",
+    "get_period_popularity",
     "get_release_editions",
     "get_release_setup",
     "get_subsonic_status",
@@ -5109,6 +5146,27 @@ mod tests {
         // `version` and `get_version` read the same summary as `status`.
         assert_eq!(call_of(&["version"]).tool, "get_app_status");
         assert_eq!(call_of(&["get_version"]).tool, "get_app_status");
+    }
+
+    #[test]
+    fn popular_in_a_period_reaches_the_shared_command() {
+        let call = call_of(&[
+            "popular",
+            "--from",
+            "1970",
+            "--to",
+            "1979",
+            "--country",
+            "DE",
+            "--compilations",
+        ]);
+        assert_eq!(call.tool, "get_period_popularity");
+        assert_eq!(
+            call.args,
+            json!({"limit":20,"fromYear":1970,"toYear":1979,"countryCode":"DE",
+                "includeCompilations":true})
+        );
+        assert!(parse_args(&s(&["popular", "--from", "1970"]), None).is_err());
     }
 
     #[test]
