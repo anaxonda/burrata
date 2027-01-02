@@ -190,10 +190,15 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
             0 => visibility::DEFAULT_PORT,
             port => port,
         };
+        // Only a Tailscale listener has to wait for the address; otherwise it is only shown,
+        // and start-up does not wait for it.
         let tailscale_ip = if file.disable_tailscale {
             None
+        } else if file.visible_on.is_some_and(|visible| visible.tailscale) {
+            burrata_daemon::tailscale::own_ipv4_to_bind_blocking()
         } else {
-            burrata_daemon::tailscale::own_ipv4()
+            burrata_daemon::tailscale::find_ipv4_later();
+            None
         };
         let lan_ip = visibility::local_network_ip();
         config.visibility = visibility::Running {
