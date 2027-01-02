@@ -28,8 +28,8 @@ Regenerate the raw list: `python3 scripts/dev/player_split_functions.py`. Fail o
 | Downloads, Soulseek and media servers | 42 | 32 | 6 | 0 | 2 | 2 |
 | Files, folders, analysis and lyrics | 77 | 35 | 30 | 5 | 4 | 3 |
 | Settings, backups, updates and reset | 40 | 14 | 6 | 3 | 17 | 0 |
-| Window, sharing, remote mode and automation | 39 | 3 | 7 | 18 | 10 | 1 |
-| **All** | 455 | **266** | **78** | **32** | **62** | **17** |
+| Window, sharing, remote mode and automation | 40 | 3 | 7 | 19 | 10 | 1 |
+| **All** | 456 | **266** | **78** | **33** | **62** | **17** |
 
 
 ### Corrections to the rough name match (391 covered, 64 not)
@@ -543,7 +543,7 @@ These stay for guests and paired devices and must never apply to the window: all
 | `youtube_support_rollback` | SAME (P) | `rollback_youtube_support` |  |  | Renamed tool (see daemon column). | T/lib.rs:865; S/handlers/youtube_support.rs:60 |
 | `youtube_support_diagnose` | SAME (P) | `diagnose_youtube_support` |  |  | Renamed tool (see daemon column). | T/lib.rs:869; S/handlers/youtube_support.rs:49 |
 
-### Window, sharing, remote mode and automation (39)
+### Window, sharing, remote mode and automation (40)
 
 | Command | Status | Daemon | Group/size | OS | Note | Evidence |
 |---|---|---|---|---|---|---|
@@ -584,6 +584,7 @@ These stay for guests and paired devices and must never apply to the window: all
 | `automation_search_controls_complete` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). | T/lib.rs:4461 |
 | `automation_player_panel_complete` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). | T/lib.rs:4403 |
 | `automation_ui_navigation_complete` | MISSING |  | D/S |  | Reply of the UI bridge (same channel as set_automation_frontend_ready). | T/lib.rs:4415 |
+| `closed_window_report` | UI ONLY |  |  |  | What the closed window's page says (playing, busy), for the window's close handling. It must keep working when the player is a separate process. | T/background_window.rs:222 |
 | `set_now_playing_fullscreen` | UI ONLY |  |  |  | The window itself / its artwork cache. | T/lib.rs:3046 |
 | `open_external_url` | UI ONLY |  |  | LWM | xdg-open / open / rundll32. | T/lib.rs:10018 |
 
