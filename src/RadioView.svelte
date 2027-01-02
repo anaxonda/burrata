@@ -898,7 +898,7 @@
       {#key searchRestoreRevision}
       <StationSearch initial={ownerDiscovery.search} onFound={ownerDiscovery.onSearch} onDraft={ownerDiscovery.onDraft}
         browseWorldwide={ownerDiscovery.browseAllowed === true}
-        map={{ onOpen: openOwnerResult, onPlay: ownerDiscovery.onPlay ? playOwnerResult : undefined }}>
+        map={{ onOpen: openOwnerResult, onPlay: ownerDiscovery.onPlay ? playOwnerResult : undefined, saved: stations }}>
         {#snippet results(found, selection)}{@render directoryRows(found, selection, true)}{/snippet}
       </StationSearch>
       {/key}

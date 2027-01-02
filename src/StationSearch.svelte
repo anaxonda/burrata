@@ -32,6 +32,14 @@
       failure => { loadingMap = undefined; throw failure; },
     ));
   }
+  let loadedWorld: typeof import("./WorldStationMap.svelte").default | undefined;
+  let loadingWorld: Promise<typeof import("./WorldStationMap.svelte").default> | undefined;
+  function loadWorldMap() {
+    return loadedWorld ?? (loadingWorld ??= import("./WorldStationMap.svelte").then(
+      module => (loadedWorld = module.default),
+      failure => { loadingWorld = undefined; throw failure; },
+    ));
+  }
 </script>
 
 <script lang="ts">
@@ -56,7 +64,9 @@
     browseSession?: object;
     /** Countries times "any" genres one search may combine; guests get fewer. */
     maxLookups?: number;
-    map?: { onOpen: (station: RadioStation) => void; onPlay?: (station: RadioStation) => void };
+    map?: { onOpen: (station: RadioStation) => void; onPlay?: (station: RadioStation) => void;
+      /** Marked on the world map. Left out where the caller has none of their own. */
+      saved?: readonly { id: string }[] };
   } = $props();
 
   const kept = untrack(() => initial);
@@ -77,6 +87,7 @@
   let mapProjection = $state<MapProjection>(initialView === "globe" ? "globe" : kept?.mapProjection ?? "map");
   let selectedResultId = $state(keptResults?.some(row => row.id === kept?.selectedResultId) ? kept?.selectedResultId ?? "" : "");
   let expanded = $state(false);
+  let savedOnly = $state(false);
   let expandedHeight = $state(0);
   let inlineMapPanel = $state<HTMLElement>();
   let expandButton = $state<HTMLButtonElement>();
@@ -137,6 +148,9 @@
       // Narrows the loaded results by the region each station reports.
       ...(canFilterRegion || regionFilter ? [{ id: "region", label: "Region", ariaLabel: "Region in station results", section: "length" as const, none: "", select: true, transient: true,
         choices: [{ id: "", label: "All regions" }, ...(regionFilter && !regions.includes(regionFilter) ? [regionFilter] : []).concat(regions).map(name => ({ id: name, label: name }))] }] : []),
+      // Narrows the world map alone; it sends nothing.
+      ...(map?.saved && worldMap ? [{ id: "saved", label: "Saved", ariaLabel: "Saved stations on the map", section: "show" as const, none: "",
+        choices: [{ id: "", label: "All stations" }, { id: "only", label: "Saved" }], transient: true }] : []),
     ],
     apply: { label: "Show results", problem: state =>
       values(state.extras.country ?? "").length > 5 || values(state.extras.genre ?? "").length > 5 ||
@@ -144,7 +158,9 @@
         ? "Choose fewer countries or genres." : "" },
   });
   const filterState: ListFilterState = $derived({ ...defaultState(filterSpec),
-    extras: { country: countryFilter, genre: tagFilter, match: allGenres ? "all" : "any", region: regionFilter } });
+    extras: { country: countryFilter, genre: tagFilter, match: allGenres ? "all" : "any", region: regionFilter, saved: savedOnly ? "only" : "" } });
+  // With nothing typed or chosen, the map and globe hold every located station.
+  const worldMap = $derived(Boolean(map) && mapOpen && browseWorldwide && worldDraft && !regionFilter);
   const mapName = $derived(mapProjection === "globe" ? "station globe" : "station map");
   const worldStatus = $derived(browseWorldwide && worldDraft && (loadingWorldwide || failedWorldwide || (searched && resultFromWorldwide && !currentResults.length)));
 
@@ -158,7 +174,7 @@
     const session = browseSession;
     // Route restoration can replace this instance during the first render.
     void tick().then(() => {
-      if (!disposed && browseWorldwide && session === browseSession && worldDraft && !searched) void showWorldwide();
+      if (!disposed && browseWorldwide && session === browseSession && worldDraft && !searched && !untrack(() => worldMap)) void showWorldwide();
     });
   });
 
@@ -186,6 +202,11 @@
   function applyFilters(next: ListFilterState) {
     const country = next.extras.country ?? "", tag = next.extras.genre ?? "", all = next.extras.match === "all";
     const region = next.extras.region ?? "";
+    const onlySaved = next.extras.saved === "only";
+    if (onlySaved !== savedOnly) {
+      savedOnly = onlySaved;
+      if (country === countryFilter && tag === tagFilter && all === allGenres && region === regionFilter) return;
+    }
     // The region only narrows what is loaded: it alone sends nothing.
     const sameSearch = country === countryFilter && tag === tagFilter && all === allGenres;
     if (region !== regionFilter) { changeRegion(region); if (sameSearch) return; }
@@ -382,7 +403,7 @@
   {#snippet worldButton()}
     {#if browseWorldwide && (!worldDraft || regionFilter)}
       <button type="button" class="worldwide-button" onclick={clearFilters}>Clear filters</button>
-    {:else if browseWorldwide && !searched && !searching && !failedWorldwide}
+    {:else if browseWorldwide && !searched && !searching && !failedWorldwide && !worldMap}
       <button type="button" class="worldwide-button" onclick={() => void showWorldwide()}>Browse worldwide</button>
     {/if}
   {/snippet}
@@ -402,6 +423,18 @@
   {/snippet}
 
   {#snippet mapContents()}
+    {#if worldMap}
+      {#await loadWorldMap()}
+        <div class="map-placeholder" role="status">Loading {mapName}…</div>
+      {:then WorldStationMap}
+        <WorldStationMap view={mapView} projection={mapProjection} {expanded} saved={map?.saved} {savedOnly}
+          onView={view => { manualMapView = true; mapView = view; announceDraft(); }}
+          onOpen={station => { expanded = false; map?.onOpen(station); }}
+          onPlay={map?.onPlay ? station => { expanded = false; map?.onPlay?.(station); } : undefined} />
+      {:catch}
+        <p role="status" class="radio-empty">The station map is unavailable.</p>
+      {/await}
+    {:else}
     {#await loadMap()}
       <div class="map-placeholder" role="status">Loading {mapName}…</div>
     {:then RadioStationMap}
@@ -413,11 +446,12 @@
     {:catch}
       <p role="status" class="radio-empty">The station map is unavailable.</p>
     {/await}
+    {/if}
   {/snippet}
   <div class="station-directory-content" class:with-map={Boolean(map && mapOpen)}>
     {#if map && mapOpen}
       <section class="station-map-panel" id={mapId} aria-label={mapProjection === "globe" ? "Station globe" : "Station map"} bind:this={inlineMapPanel}>
-        {#if worldStatus && !expanded}{@render worldwideStatus()}{/if}
+        {#if worldStatus && !expanded && !worldMap}{@render worldwideStatus()}{/if}
         <div class="station-map-holder">
         {#if expanded}
           <div aria-hidden="true" style:height={`${expandedHeight}px`}></div>
@@ -425,7 +459,7 @@
             <header><h2 id={mapHeadingId}>{mapProjection === "globe" ? "Station globe" : "Station map"}</h2>
               <button type="button" class="restore-station-map" aria-label={`Restore ${mapName} size`} onclick={closeExpanded}>Restore size</button>
             </header>
-            {#if worldStatus}{@render worldwideStatus()}{/if}
+            {#if worldStatus && !worldMap}{@render worldwideStatus()}{/if}
             {@render mapContents()}
           </dialog>
         {:else}
@@ -435,7 +469,7 @@
         </div>
       </section>
     {/if}
-    <div class="station-search-results" aria-busy={searching && !loadingWorldwide}>
+    <div class="station-search-results" aria-busy={searching && !loadingWorldwide} hidden={worldMap}>
       {#if !mapOpen && worldStatus}{@render worldwideStatus()}{/if}
       {#if map && (currentResults.length || regionFilter)}
         <div class="station-results-heading">

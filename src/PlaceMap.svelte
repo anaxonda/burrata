@@ -2,19 +2,22 @@
   import type { StationLocation } from "./lib/radio-map";
   /** Anything with a position: a radio station, a country, a venue. */
   export type MapPlace = { id: string; name: string; location?: StationLocation | null };
+  /** Many points drawn on one canvas instead of a pin element each. A new value redraws it. */
+  export type MapLayer = (context: CanvasRenderingContext2D, view: MapView, projection: MapProjection, width: number, height: number) => void;
 </script>
 
 <script lang="ts" generics="Place extends MapPlace">
   // The one map and globe: pins and groups, gestures, wheel, keys, zoom buttons and place names.
   // It knows nothing about what the places are; the page supplies the words and lists a group.
-  import type { Snippet } from "svelte";
+  import { onDestroy, type Snippet } from "svelte";
   import { clusterStations, limitMapView, mapLabels, mapPinSize, maxMapZoom, stationPoint, worldView, zoomMapAt, zoomToGroup,
     type MapProjection, type MapView } from "./lib/radio-map";
   import { drawRadioGlobe, drawRadioMap } from "./lib/radio-map-render";
   import { installMapGestures } from "./lib/radio-map-gestures";
   import labelData from "./lib/radio-map-labels.json";
 
-  let { places, view, projection, expanded = false, selectedId, listId, pinLabel, groupLabel, controlsLabel, onSelect, onView, below }: {
+  let { places, view, projection, expanded = false, selectedId, listId, pinLabel, groupLabel, controlsLabel, onSelect, onView, below,
+    layer, onPoint }: {
     places: Place[];
     view: MapView;
     projection: MapProjection;
@@ -30,6 +33,9 @@
     onSelect: (id: string, fromKeyboard: boolean) => void;
     onView: (view: MapView) => void;
     below?: Snippet<[Place[] | undefined]>;
+    layer?: MapLayer;
+    /** A click or tap beside every pin, in CSS pixels of a picture of this size. */
+    onPoint?: (x: number, y: number, width: number, height: number) => void;
   } = $props();
 
   let canvas = $state<HTMLCanvasElement>();
@@ -53,11 +59,31 @@
     const context = surface.getContext("2d");
     if (!context) return;
     const frame = requestAnimationFrame(() => {
-      if (mode === "map") drawRadioMap(context, current);
+      if (mode === "map") drawRadioMap(context, current, moving);
       else drawRadioGlobe(context, current, moving);
     });
     return () => cancelAnimationFrame(frame);
   });
+
+  let points = $state<HTMLCanvasElement>();
+  const ratio = Math.min(2, globalThis.devicePixelRatio || 1);
+  $effect(() => {
+    const surface = points, draw = layer, current = view, mode = projection, wide = size, tall = height;
+    const context = surface?.getContext("2d");
+    if (!context || !draw) return;
+    const frame = requestAnimationFrame(() => {
+      context.setTransform(ratio, 0, 0, ratio, 0, 0);
+      draw(context, current, mode, wide, tall);
+    });
+    return () => cancelAnimationFrame(frame);
+  });
+  // The wheel has no "released": the map counts as moving until it has rested a moment.
+  let rest: ReturnType<typeof setTimeout> | undefined;
+  onDestroy(() => clearTimeout(rest));
+  function point(at: { x: number; y: number }) {
+    onPoint?.(at.x * size, at.y * height, size, height);
+  }
+  let pressed: { x: number; y: number } | undefined;
 
   $effect(() => {
     const surface = canvas, element = viewport, mode = projection, modal = expanded;
@@ -69,6 +95,7 @@
       onView: next => onView(next),
       onMoving: moving => { dragging = moving; },
       onTapPin: id => tapPin(id, false),
+      onTap: point,
     });
   });
 
@@ -84,6 +111,9 @@
       const next = zoomMapAt(view, view.zoom * factor, at, at, projection, rect.width / rect.height);
       if (next.zoom === view.zoom) return;
       event.preventDefault();
+      clearTimeout(rest);
+      dragging = true;
+      rest = setTimeout(() => { dragging = false; }, 150);
       onView(next);
     };
     element.addEventListener("wheel", wheel, { passive: false });
@@ -128,6 +158,16 @@
     <div class="map-viewport" role="group" aria-label="Map. Arrow keys move, plus and minus zoom." tabindex="0" onkeydown={keys}
       bind:this={viewport} bind:clientWidth={width} style:--pin-size={`${mapPinSize}px`}>
       <canvas bind:this={canvas} width={globe ? 600 : 1200} height="600" class:can-drag={canPan} aria-hidden="true"></canvas>
+      {#if layer}
+        <canvas class="map-points" bind:this={points} width={Math.round(size * ratio)} height={Math.round(height * ratio)} aria-hidden="true"
+          onpointerdown={event => { pressed = { x: event.clientX, y: event.clientY }; }}
+          onclick={event => {
+            // A mouse click; touches arrive through the gestures.
+            if ((event as PointerEvent).pointerType === "touch" || !pressed || Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) > 5) return;
+            const rect = event.currentTarget.getBoundingClientRect();
+            if (rect.width && rect.height) point({ x: (event.clientX - rect.left) / rect.width, y: (event.clientY - rect.top) / rect.height });
+          }}></canvas>
+      {/if}
       {#if globe}
         <span class="globe-shade" aria-hidden="true" style:--radius={`${view.zoom * 50}%`}></span>
       {/if}
@@ -174,7 +214,8 @@
   :global(.app-shell[data-print-palette]) .map-viewport { --radio-map-water: var(--raised); }
   /* The colours lib/radio-map-render.ts draws with, resolved by the browser from the theme's map tokens. */
   canvas { display: block; width: 100%; height: 100%; color: var(--map-land); border-color: var(--map-coast); caret-color: var(--map-water); }
-  canvas.can-drag { cursor: grab; }
+  .map-points { position: absolute; inset: 0; color: var(--map-pin-ink); }
+  canvas.can-drag, .can-drag + .map-points { cursor: grab; }
   canvas.can-drag:active { cursor: grabbing; }
   .globe-shade { opacity: var(--globe-shade, 1);
     position: absolute;
