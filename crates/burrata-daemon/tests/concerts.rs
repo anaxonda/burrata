@@ -707,3 +707,47 @@ async fn a_guest_gets_the_same_answer_whatever_the_owner_has_opened() {
     shared.host.stop().await;
     shared.daemon.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_owner_spends_the_setlist_key() {
+    use burrata_service::device_sync::{Caller, CALLER};
+    let shared = shared().await;
+    let ctx = &shared.daemon.service.ctx;
+    SetlistFm::shared().set_test_answer(r#"{"setlist":[]}"#);
+    handlers::call(
+        ctx,
+        "save_connections",
+        json!({"settings": {}, "setlistfmApiKey": "synthetic-key"}),
+    )
+    .await
+    .unwrap();
+    let device = |owner| Caller {
+        device_id: "phone".into(),
+        name: "Phone".into(),
+        owner,
+        local: false,
+        connections_only: false,
+    };
+    // A paired device with Control rights dispatches as full, but is not the owner.
+    let opened = CALLER.scope(device(false), open_show(ctx)).await;
+    assert!(opened.get("setlistAvailable").is_none(), "{opened}");
+    let asked = CALLER.scope(device(false), open_with_setlist(ctx)).await;
+    assert!(asked.get("setlist").is_none(), "{asked}");
+    let owner = CALLER.scope(device(true), open_show(ctx)).await;
+    assert_eq!(owner["setlistAvailable"], true);
+
+    // A guest opening the concert leaves the owner's stored listing as it is.
+    let mut track: Track =
+        serde_json::from_value(owner["sources"][0]["tracks"][0]["track"].clone()).unwrap();
+    track.title = "My private name".into();
+    ctx.store.cache_track(&track).unwrap();
+    GUEST_CALLER
+        .scope(GuestSearchScope::default(), open_show(ctx))
+        .await;
+    assert_eq!(
+        ctx.store.get_track(&track.id).unwrap().unwrap().title,
+        "My private name"
+    );
+    shared.host.stop().await;
+    shared.daemon.shutdown().await;
+}
