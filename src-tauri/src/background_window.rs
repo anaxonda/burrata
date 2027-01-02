@@ -77,11 +77,11 @@ enum Step {
 }
 
 /// What to do with a hidden window after the page's answer.
-fn step(native_playing: bool, report: &ClosedReport, may_destroy: bool, first: bool) -> Step {
+fn step(listened: bool, report: &ClosedReport, first: bool) -> Step {
     // Only the close itself quits; a pause later waits out the quiet time.
-    if first && !native_playing && !report.playing {
+    if first && !listened && !report.playing {
         Step::Quit
-    } else if may_destroy && !report.needed {
+    } else if !report.needed {
         Step::Destroy
     } else {
         Step::Keep
@@ -96,12 +96,14 @@ fn quiet_too_long(quiet_since: &mut Option<Instant>, playing: bool, now: Instant
     now.duration_since(*quiet_since.get_or_insert(now)) >= QUIET_QUIT
 }
 
-fn native_playing(app: &AppHandle) -> bool {
-    app.try_state::<crate::AppState>().is_some_and(|state| {
-        state.playback.snapshot()["status"]
-            .as_str()
-            .is_some_and(sounding)
-    })
+/// This computer plays, or a guest is listening to it.
+fn someone_listens(app: &AppHandle) -> bool {
+    burrata_daemon::guest_activity::listening()
+        || app.try_state::<crate::AppState>().is_some_and(|state| {
+            state.playback.snapshot()["status"]
+                .as_str()
+                .is_some_and(sounding)
+        })
 }
 
 fn enabled(app: &AppHandle) -> bool {
@@ -140,13 +142,13 @@ async fn watch(app: AppHandle, epoch: u64) {
         state.closed && state.epoch == epoch
     };
     tokio::time::sleep(PAGE_ANSWER).await;
-    if current(epoch) && !state().answered && !native_playing(&app) {
+    if current(epoch) && !state().answered && !someone_listens(&app) {
         app.exit(0);
         return;
     }
     let mut quiet_since = None;
     while current(epoch) {
-        let playing = native_playing(&app) || state().page_playing;
+        let playing = someone_listens(&app) || state().page_playing;
         if quiet_too_long(&mut quiet_since, playing, Instant::now()) {
             app.exit(0);
             return;
@@ -158,10 +160,7 @@ async fn watch(app: AppHandle, epoch: u64) {
 /// The page's answer to a close, and again whenever it has something new to say.
 #[tauri::command]
 pub(crate) fn closed_window_report(app: AppHandle, report: ClosedReport) {
-    let native = native_playing(&app);
-    // The page and its window can only be dropped where nothing else hangs on them: macOS and
-    // Windows media controls hold the window, so there it stays hidden.
-    let may_destroy = cfg!(target_os = "linux");
+    let listened = someone_listens(&app);
     let next = {
         let mut state = state();
         if !state.closed {
@@ -171,7 +170,7 @@ pub(crate) fn closed_window_report(app: AppHandle, report: ClosedReport) {
         state.answered = true;
         state.page_playing = report.playing;
         state.checkpoint = report.checkpoint.clone();
-        step(native, &report, may_destroy, first)
+        step(listened, &report, first)
     };
     match next {
         Step::Quit => app.exit(0),
@@ -255,19 +254,15 @@ mod tests {
     #[test]
     fn a_close_quits_unless_something_plays_and_drops_the_page_only_when_it_may() {
         // Paused or nothing loaded: as before.
-        assert_eq!(step(false, &report(false, false), true, true), Step::Quit);
-        assert_eq!(step(false, &report(false, true), true, true), Step::Quit);
-        assert_eq!(step(true, &report(false, false), true, true), Step::Destroy);
-        assert_eq!(step(true, &report(false, true), true, true), Step::Keep);
+        assert_eq!(step(false, &report(false, false), true), Step::Quit);
+        assert_eq!(step(false, &report(false, true), true), Step::Quit);
+        assert_eq!(step(true, &report(false, false), true), Step::Destroy);
+        assert_eq!(step(true, &report(false, true), true), Step::Keep);
         // The page plays: it is needed, and says so.
-        assert_eq!(step(false, &report(true, true), true, true), Step::Keep);
-        assert_eq!(step(true, &report(false, false), false, true), Step::Keep);
+        assert_eq!(step(false, &report(true, true), true), Step::Keep);
         // Paused later on: no quit until the quiet time is over.
-        assert_eq!(step(false, &report(false, true), true, false), Step::Keep);
-        assert_eq!(
-            step(false, &report(false, false), true, false),
-            Step::Destroy
-        );
+        assert_eq!(step(false, &report(false, true), false), Step::Keep);
+        assert_eq!(step(false, &report(false, false), false), Step::Destroy);
     }
 
     #[test]

@@ -11014,6 +11014,11 @@ pub fn run() {
                     api.prevent_exit();
                 }
             }
+            // macOS: a click on the Dock icon of a running app.
+            #[cfg(target_os = "macos")]
+            if matches!(event, tauri::RunEvent::Reopen { .. }) && background_window::closed() {
+                background_window::reopen(app);
+            }
             if matches!(event, tauri::RunEvent::Exit) {
                 let state = app.state::<AppState>();
                 if let Some(share) = network_share::global() { share.shutdown_for_exit(); }
