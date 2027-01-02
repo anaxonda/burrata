@@ -26,6 +26,7 @@ mod biography_links;
 mod catalog_search;
 mod copy;
 mod discogs_history;
+mod period;
 mod places;
 mod works;
 pub use biography_links::BiographyArtistLink;
@@ -33,6 +34,10 @@ use catalog_search::{Kind, Mode};
 use copy::{temporary, BUSY};
 pub use discogs_history::{
     DiscogsHistoryError, DiscogsMasterVersion, DiscogsMasterVersions, DiscogsMasterVersionsRequest,
+};
+pub use period::{
+    PeriodError, PeriodKind, PeriodPage, PeriodQuery, PeriodRelease, MAX_PERIOD_OFFSET,
+    MAX_PERIOD_PAGE,
 };
 pub use places::{
     parse_artist_place, ArtistArea, ArtistPlace, PlaceError, PlaceGenre, PlaceRelationship,
@@ -42,6 +47,8 @@ pub use works::{WorksError, MAX_WORK_OFFSET, MAX_WORK_PAGE};
 
 const MUSICBRAINZ: &str = "https://musicbrainz.org/ws/2";
 const DISCOGS: &str = "https://api.discogs.com";
+const WIKIDATA: &str = "https://query.wikidata.org/sparql";
+const LISTENBRAINZ: &str = "https://api.listenbrainz.org/1";
 const LASTFM: &str = "https://ws.audioscrobbler.com/2.0/";
 const COVER_ART: &str = "https://coverartarchive.org";
 const MONOCHROME: &str = "https://tracks.monochrome.st";
@@ -374,6 +381,8 @@ struct Endpoints {
     lastfm: String,
     cover_art: String,
     monochrome: String,
+    wikidata: String,
+    listenbrainz: String,
 }
 
 #[derive(Clone)]
@@ -419,6 +428,8 @@ impl ArtistService {
                 lastfm: LASTFM.into(),
                 cover_art: COVER_ART.into(),
                 monochrome: MONOCHROME.into(),
+                wikidata: WIKIDATA.into(),
+                listenbrainz: LISTENBRAINZ.into(),
             },
         })
     }
@@ -429,6 +440,8 @@ impl ArtistService {
         self.endpoints.monochrome = origin.to_owned();
         self.endpoints.discogs = origin.to_owned();
         self.endpoints.lidarr = format!("{origin}/lidarr/");
+        self.endpoints.wikidata = format!("{origin}/sparql");
+        self.endpoints.listenbrainz = format!("{origin}/1");
     }
 
     async fn get_json(

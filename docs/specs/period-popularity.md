@@ -1,6 +1,7 @@
 # Popular in a given period (data and command)
 
-Status: proposal, 1 Jan 2027. Nothing is built. No page work here. No AI key anywhere.
+Status: "Loved today" approved and built as a command (`get_period_popularity`), 1 Jan 2027. No page yet.
+No AI key anywhere.
 
 ## What the person gets
 A period (1950s … 2020s, "Earlier" = before 1950, or own first and last year), optionally a country and a
@@ -18,9 +19,10 @@ Nobody offers "most popular of 1970–1979". Candidates come from two places and
    the genre, most widely written about first, up to 400 rows (about 150–300 distinct). One request.
 2. **ListenBrainz all-time top 1000 releases**, when no country or genre is chosen: fetched and dated once,
    reused for every period. It supplies recent hits that Wikidata's order misses.
-3. One ListenBrainz request gives listener counts for all candidates; one metadata request (50 releases)
-   gives names, type and the MusicBrainz first release date. A release outside the period is dropped.
-MusicBrainz is not queried directly: its search answered "busy" (503) twice, and it cannot order by popularity.
+3. One ListenBrainz request gives listener counts for all candidates. Details come from one MusicBrainz
+   search per 100 releases (title, artist, first release date, type, compilation and live marks), in rank
+   order and only as far as the page needs. A release dated outside the period is dropped.
+MusicBrainz cannot order by popularity, and answers "busy" at times; ListenBrainz's copy stands in then.
 
 ## Measured (live, 1 Jan 2027, no keys)
 | Case | Wikidata | With listeners | Top results |
@@ -49,12 +51,17 @@ Limits to say in the app (behind the info button):
 - Recent decades for one country or genre rest on Wikidata alone and will miss hits.
 
 ## Cost and caching
-- First 20 for a new choice: 3 requests, about **5–20 s** cold, at once from cache. Wikidata is the slow part
-  (allow 45 s, then say it is busy and offer Retry).
-- World top list: 1 request + 20 metadata requests, about 55 s, in the background; kept 30 days. Until
-  it is ready the list comes from Wikidata alone and the answer says it is incomplete.
-- Ranked candidates per choice: kept 30 days on disk; an older copy is used, marked with its date, when
-  a service fails. Next pages need 1 metadata request each. One request at a time per service, spaced.
+- Whole decades worldwide, albums, the first 100: from `period-popularity.json`, shipped with the app (made
+  by `scripts/build_period_popularity.py`, marked with its date). At once and without any request.
+- Anything else, first time: Wikidata, ListenBrainz listeners, then MusicBrainz for 100 releases at a time
+  (date, type, compilation and live marks); ListenBrainz's copy when MusicBrainz is busy, which lacks
+  those marks (Wikidata's still apply). About **5–20 s** cold.
+- Saved on disk and shown at once afterwards. One older than 30 days is still shown, with its date, and
+  renewed behind the answer when it is opened. Nothing runs while nobody uses the filter.
+- World lists also use the all-time top 1000: fetched and dated after the first use (about a minute, in
+  the background); the answer says `incomplete` until then.
+- Wikidata limits hard at times: on 1 Jan 2027 it allowed one request a minute during an outage. A refused
+  request gives the one failure sentence with Retry; saved and shipped lists keep working.
 
 ## "Released most then": not as asked
 Discogs refused both search and a master's versions without a key (401). So it needs the person's own
@@ -66,15 +73,20 @@ for 100 candidates that were already chosen by today's fame.
 Better: count once, ahead of time, from Discogs' monthly data dump (public domain): top 200 albums per
 year and country, shipped as a small data file. Real counts of issues, instant, no key, any own period.
 It is a separate job (a build script and a data file, sized when tried). Label: "Most issues on Discogs:
-releases, not sales or plays". Until then the ranking is not offered.
+releases, not sales or plays". Until then the ranking is not offered. The owner
+is asked about this; there is no option for it anywhere.
 
-## Command (after approval)
-`get_period_popularity` {fromYear, toYear, countryCode?, genre?, offset?, limit ≤ 50}: one command for app,
-guests (with online search), MCP and CLI (`popular --from 1970 --to 1979 --country DE`).
-Returns rows {rank, releaseGroupId, title, artist, firstReleased, type, listeners}, total, asOf,
-incomplete, nextOffset. Public data only; nothing about the library leaves the device.
-Core in `burrata-providers`, fixtures for each source, tests for merge, date filter, cache and failures.
+## Command
+`get_period_popularity` {fromYear, toYear, countryCode?, genre?, type? = album|ep|single|all,
+includeCompilations?, offset?, limit ≤ 50}: one command for app, guests (only with online search, charged
+like other searches), MCP and CLI (`popular --from 1970 --to 1979 --country DE`).
+Returns {provider, items: [{rank, releaseGroupMbid, title, artist, artistMbid?, firstReleased, type,
+listeners}], nextOffset, asOf, leftOut, incomplete}. Albums by default; compilations and live albums left
+out unless asked for, `leftOut` counting them up to the end of the page. Public data only.
+Errors: "Check the years, country, genre or page." or "The popular releases list could not be loaded."
 
-## Open questions
-1. Albums, EPs and singles together, or albums only by default?
-2. Is the dump-based "Released most then" wanted?
+## Decided
+Albums by default with `type`; MusicBrainz decides dates; no songs in this version.
+
+## Open
+Whether "Released most then" is built from the Discogs dump (the owner's call).

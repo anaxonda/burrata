@@ -684,6 +684,10 @@
       "reason": "",
       "status": "supported"
     },
+    "get_period_popularity": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_playback_diagnostics_report": {
       "reason": "",
       "status": "supported"

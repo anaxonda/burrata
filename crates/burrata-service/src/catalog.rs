@@ -227,6 +227,7 @@ mod tests {
                 ("export_lyrics", 120_000),
                 ("get_artist_popularity", 12_000),
                 ("get_discogs_master_versions", 12_000),
+                ("get_period_popularity", 90_000),
                 ("get_regional_song_chart", 12_000),
                 ("get_youtube_transcript", 60_000),
                 ("list_artists_by_area", 12_000),
