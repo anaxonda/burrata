@@ -3239,6 +3239,99 @@ mod tests {
         host.shutdown().await;
     }
 
+    const STATION: &str = "rb:960e57c5-0601-11e8-ae97-52543be04c81";
+
+    /// The owner tunes a directory station without saving it, then pauses. The `.invalid` name
+    /// resolves nowhere, so no station audio is fetched.
+    async fn tune_unsaved_station(host: &crate::RunningDaemon) {
+        let station: burrata_core::radio_types::RadioStation = serde_json::from_value(json!({
+            "id": STATION, "name": "Fixture", "provider": "radio_browser",
+            "streamUrl": "https://stream.example.invalid/live", "sourceUrl": "",
+        }))
+        .unwrap();
+        let playback = engine(&host.service.ctx).unwrap();
+        playback.remember_directory_radio("desktop", [&station].into_iter());
+        playback
+            .execute_directory_radio(
+                "desktop".into(),
+                json!({"action": "play_directory_radio", "stationId": STATION}),
+            )
+            .await
+            .unwrap();
+        playback.execute(json!({"action": "pause"})).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn only_the_owners_devices_resume_or_select_a_temporary_station() {
+        burrata_engine::native_output::use_null_output_for_tests();
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = crate::DaemonConfig::new(dir.path().to_owned());
+        config.secrets_file = Some(dir.path().join("test-secrets"));
+        let host = crate::start(config).await.unwrap();
+        tune_unsaved_station(&host).await;
+        let (_, tablet) = host
+            .devices
+            .create("tablet", crate::tokens::Tier::Control)
+            .unwrap();
+        let (_, owner) = host
+            .devices
+            .create("laptop", crate::tokens::Tier::Manage)
+            .unwrap();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://{}/v1/call", host.addr);
+        let call = |token: &str, arguments: Value| {
+            let request = http
+                .post(&url)
+                .bearer_auth(token)
+                .json(&json!({"name": "playback_command", "arguments": {"command": arguments}}));
+            async move { request.send().await.unwrap().text().await.unwrap() }
+        };
+        const REFUSAL: &str = "Only the owner can play this station.";
+        let done = |body: &str| body.contains("\"isError\":false");
+
+        for command in [
+            json!({"action": "resume"}),
+            json!({"action": "select", "index": 0}),
+        ] {
+            let body = call(&tablet, command.clone()).await;
+            assert!(body.contains(REFUSAL), "{command}: {body}");
+        }
+        let body = call(&tablet, json!({"action": "pause"})).await;
+        assert!(done(&body), "{body}");
+        for command in [
+            json!({"action": "resume"}),
+            json!({"action": "pause"}),
+            json!({"action": "select", "index": 0}),
+            json!({"action": "pause"}),
+        ] {
+            let body = call(&owner, command.clone()).await;
+            assert!(done(&body), "{command}: {body}");
+        }
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_party_guest_cannot_stream_a_directory_station() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        tune_unsaved_station(&host).await;
+        let party = &host.service.party;
+        let ((_, session, _), _) = party
+            .join(party.generation().as_deref(), None, None)
+            .unwrap();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let response = http
+            .get(format!("http://{}/v1/stream/radio:{STATION}", host.addr))
+            .header("Cookie", format!("{}={session}", crate::web::COOKIE))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 403);
+        let body = response.text().await.unwrap();
+        assert!(body.contains("party queue only"), "{body}");
+        host.shutdown().await;
+    }
+
     fn test_track() -> Track {
         Track {
             id: "local:fixture".into(),

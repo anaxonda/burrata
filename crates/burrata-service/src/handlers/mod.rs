@@ -447,6 +447,7 @@ pub async fn run_off_workers(
     let visible = VISIBLE_PLAYLIST_IDS.try_with(Clone::clone).ok();
     let guest_catalog = GUEST_CATALOG.try_with(|_| ()).is_ok();
     let guest_caller = burrata_store::storage::guest_search_scope();
+    let non_owner = burrata_store::storage::NOT_OWNER.try_with(|_| ()).is_ok();
     let shared = VISIBLE_SHARED_PLAYLIST_IDS.try_with(Clone::clone).ok();
     let guest_playlist_rows = GUEST_PLAYLIST_ROWS.try_with(Clone::clone).ok();
     let carried: Vec<(&'static TaskContext, Box<dyn std::any::Any + Send>)> = task_contexts()
@@ -463,6 +464,9 @@ pub async fn run_off_workers(
         }
         if let Some(guest) = guest_caller {
             work = Box::pin(burrata_store::storage::GUEST_CALLER.scope(guest, work));
+        }
+        if non_owner {
+            work = Box::pin(burrata_store::storage::NOT_OWNER.scope((), work));
         }
         if let Some(ids) = visible {
             work = Box::pin(VISIBLE_PLAYLIST_IDS.scope(ids, work));

@@ -1303,6 +1303,8 @@ async fn gated_call(
             catalog::registry().dispatch(handler, &state.service.idempotency, request(dry_run)),
         ),
     );
+    // Boxed: the two branches would otherwise each hold the whole dispatch future.
+    let dispatch = Box::pin(dispatch);
     let dispatch = async {
         if owner {
             dispatch.await

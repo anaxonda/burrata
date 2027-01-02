@@ -333,7 +333,12 @@ async fn a_party_neither_sees_nor_touches_it() {
     ] {
         let mut command = command;
         command["skipTemporary"] = true.into();
-        assert!(player.execute(command.clone()).await.is_err(), "{command}");
+        // The reason matters: any other refusal would leave the station untested.
+        assert_eq!(
+            player.execute(command.clone()).await.err().as_deref(),
+            Some("Only the owner can play this station."),
+            "{command}"
+        );
     }
     let state = player.inner.state.lock().unwrap();
     assert_eq!((state.status.as_str(), state.queue.len()), ("playing", 3));
