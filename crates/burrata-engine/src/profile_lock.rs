@@ -18,11 +18,6 @@ pub const SERVER_LOCK_FILE: &str = "daemon.lock";
 /// Who holds the locks: chooses a message and a wait, never exclusion. Lock
 /// files themselves cannot be read by another process on Windows.
 const OWNER_FILE: &str = ".burrata-owner.json";
-/// The newest-started desktop app's version: marks the desktop library.
-const APP_RECORD_FILE: &str = ".burrata-app.json";
-/// Marks a directory a daemon made its own. A library with the app's lock file
-/// and neither this nor the app record was used by an app that wrote no record.
-const SERVER_MARK_FILE: &str = ".burrata-server.json";
 const LIBRARY_FILE: &str = "burrata.sqlite";
 
 /// A restarting app starts its successor before it has exited.
@@ -173,8 +168,6 @@ pub fn acquire_within(
             .open(dir.join(name))
             .map_err(|error| LockError::Io(format!("cannot open the lock file {name}: {error}")))
     };
-    // Before the lock files exist: they are part of what it looks at.
-    let mark_server = owner == Owner::Server && !is_desktop_library(&dir);
     let (app, server) = (open(APP_LOCK_FILE)?, open(SERVER_LOCK_FILE)?);
     let started = Instant::now();
     loop {
@@ -192,10 +185,6 @@ pub fn acquire_within(
             return Err(LockError::Busy { dir, holder });
         }
         std::thread::sleep(Duration::from_millis(50));
-    }
-    if mark_server {
-        fs::write(dir.join(SERVER_MARK_FILE), b"{}")
-            .map_err(|error| LockError::Io(format!("cannot mark the data directory: {error}")))?;
     }
     let _ = fs::write(
         dir.join(OWNER_FILE),
@@ -266,14 +255,38 @@ fn read_field(path: &Path, field: &str) -> Option<String> {
     value.get(field)?.as_str().map(str::to_owned)
 }
 
-/// The app notes, once both databases are open, which version opened them.
-pub fn record_app_version(dir: &Path, version: &str) -> Result<(), String> {
-    let bytes = serde_json::to_vec(&serde_json::json!({ "version": version }))
-        .map_err(|error| error.to_string())?;
-    let pending = dir.join(format!("{APP_RECORD_FILE}.tmp"));
-    fs::write(&pending, bytes)
-        .and_then(|()| fs::rename(&pending, dir.join(APP_RECORD_FILE)))
-        .map_err(|error| format!("cannot record the app version: {error}"))
+/// Whose library a data directory holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Library {
+    /// A server's own (or not there yet).
+    Server,
+    /// The desktop app's, found fit for a server to open.
+    Desktop,
+}
+
+/// The app notes, once the database is open, that it is its own and which version opened it.
+pub fn record_app(store: &Store, version: &str) -> Result<(), String> {
+    record(
+        store,
+        serde_json::json!({"owner": "app", "version": version}),
+    )
+}
+
+/// A server notes that a database is its own.
+pub fn record_server(store: &Store) -> Result<(), String> {
+    record(store, serde_json::json!({"owner": "server"}))
+}
+
+fn record(store: &Store, identity: serde_json::Value) -> Result<(), String> {
+    if store.get_json_preference(IDENTITY_KEY)?.as_ref() == Some(&identity) {
+        return Ok(());
+    }
+    store.set_json_preference(IDENTITY_KEY, &identity)
+}
+
+/// Whether the app's lock file is there. Ask before taking the lock, which creates it.
+pub fn app_has_run(dir: &Path) -> bool {
+    dir.join(APP_LOCK_FILE).try_exists().unwrap_or(true)
 }
 
 /// Where the desktop app keeps its library unless told otherwise.
@@ -294,50 +307,64 @@ pub fn default_desktop_dir() -> Option<PathBuf> {
     Some(base.join("org.burrata.discovery"))
 }
 
-/// Whether `dir` is the desktop app's library. In doubt, it is.
-pub fn is_desktop_library(dir: &Path) -> bool {
+/// Whose library `dir` is, and whether a server of version `own` may open it. A server must
+/// never upgrade the desktop library's database under an older app. This only reads, so a
+/// refused start changes nothing. `claimed`: the caller says it is a server's library.
+pub fn examine(dir: &Path, own: &str, claimed: bool, app_ran: bool) -> Result<Library, String> {
     let default = default_desktop_dir().and_then(|dir| fs::canonicalize(dir).ok());
-    let present = |name: &str| dir.join(name).try_exists().unwrap_or(true);
-    present(APP_RECORD_FILE)
-        || (default.is_some() && fs::canonicalize(dir).ok() == default)
-        // Used by an app that wrote no record (0.1.68 and earlier).
-        || (present(APP_LOCK_FILE) && present(LIBRARY_FILE) && !present(SERVER_MARK_FILE))
-}
-
-/// A server may open the desktop library only after an app at least as new as
-/// itself has: it must never upgrade the database under an older app. This only
-/// reads, so a refused start changes nothing.
-pub fn check_desktop_library(dir: &Path, own: &str) -> Result<(), String> {
-    let refused = || {
+    let default = default.is_some() && fs::canonicalize(dir).ok() == default;
+    let database = dir.join(LIBRARY_FILE);
+    let facts = inspect::inspect(&database)?;
+    let owner = facts
+        .as_ref()
+        .and_then(|facts| facts.identity.as_ref())
+        .and_then(|identity| identity.get("owner"))
+        .and_then(serde_json::Value::as_str);
+    let server = !default
+        && match (&facts, owner) {
+            (None, _) | (_, Some("server")) => true,
+            (_, Some(_)) => false,
+            (Some(facts), None) => {
+                claimed
+                    || (!app_ran
+                        // Nothing to lose, or a server of before the identity was written:
+                        // every server start leaves this file, the app never does.
+                        && (!facts.has_content || dir.join("tls/status.json").is_file()))
+            }
+        };
+    if server {
+        return Ok(Library::Server);
+    }
+    let refused = |what: &str| {
         Err(format!(
-            "this is the Burrata app's library: open the Burrata app {own} or newer once, close it, then try again"
+            "{what}: open the Burrata app {own} or newer once, close it, then try again"
         ))
     };
-    let app = read_field(&dir.join(APP_RECORD_FILE), "version");
-    match app.as_deref().and_then(release) {
-        Some(app) if release(own).is_some_and(|own| app >= own) => {}
-        _ => return refused(),
+    if owner != Some("app") {
+        return refused(
+            "this is the Burrata app's library, or it cannot be told whose it is (start a server's own library once with --server-library)",
+        );
     }
-    // The record can be out of date: an older app may have run since, and put an
-    // older database back. The schema number is in the file's header.
-    match schema_version(&dir.join(LIBRARY_FILE)) {
-        Some(version) if version >= burrata_store::reader_versions::latest_library_schema() => {
-            Ok(())
-        }
-        _ => refused(),
+    let app = facts
+        .as_ref()
+        .and_then(|facts| facts.identity.as_ref())
+        .and_then(|identity| identity.get("version"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(release);
+    let current = facts.as_ref().is_some_and(|facts| {
+        facts.schema >= burrata_store::reader_versions::latest_library_schema()
+    });
+    if !current || !matches!((app, release(own)), (Some(app), Some(own)) if app >= own) {
+        return refused("this is the Burrata app's library");
     }
-}
-
-/// SQLite's `user_version`, read without opening the database.
-fn schema_version(path: &Path) -> Option<i64> {
-    let mut header = [0u8; 100];
-    File::open(path).ok()?.read_exact(&mut header).ok()?;
-    if !header.starts_with(b"SQLite format 3\0") {
-        return None;
+    // A staged or half-applied restore swaps in other databases: only the app does that here.
+    if crate::backup_manager::pending_restore_exists(dir)? {
+        return refused("a backup restore is waiting in the Burrata app's library");
     }
-    Some(i64::from(u32::from_be_bytes(
-        header[60..64].try_into().ok()?,
-    )))
+    if !crate::native_session_migration::has_native_session(&database)? {
+        return refused("the Burrata app has not finished moving its play queue");
+    }
+    Ok(Library::Desktop)
 }
 
 fn release(version: &str) -> Option<(u64, u64, u64)> {
@@ -455,45 +482,93 @@ mod tests {
         drop(copies);
     }
 
-    /// A library file whose header carries `schema`.
-    fn library(dir: &Path, schema: i64) {
-        let mut header = [0u8; 100];
-        header[..16].copy_from_slice(b"SQLite format 3\0");
-        header[60..64].copy_from_slice(&(schema as u32).to_be_bytes());
-        fs::write(dir.join(LIBRARY_FILE), header).unwrap();
+    fn open(dir: &Path) -> Store {
+        let store = Store::open(
+            &dir.join(LIBRARY_FILE),
+            Arc::new(burrata_store::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        store
+            .save_playback_checkpoint_and_engine(None, None, Some(&serde_json::json!("native")))
+            .unwrap();
+        store
+    }
+
+    fn examined(dir: &Path) -> Result<Library, String> {
+        examine(dir, "0.1.69", false, app_has_run(dir))
+    }
+
+    /// One song: something a wrong guess could harm.
+    fn add_download(store: &Store) {
+        store
+            .with_backup_connection(|connection| {
+                connection
+                    .execute(
+                        "INSERT INTO download_jobs(id,state,payload) VALUES('j','completed','{}')",
+                        [],
+                    )
+                    .map_err(|error| error.to_string())
+            })
+            .unwrap();
     }
 
     #[test]
-    fn a_missing_damaged_or_out_of_date_record_refuses() {
-        let latest = burrata_store::reader_versions::latest_library_schema();
+    fn a_library_that_cannot_tell_whose_it_is_stays_closed() {
         let dir = tempfile::tempdir().unwrap();
-        library(dir.path(), latest);
+        assert_eq!(examined(dir.path()), Ok(Library::Server), "nothing there");
+        let store = open(dir.path());
+        assert_eq!(examined(dir.path()), Ok(Library::Server), "nothing to lose");
+        add_download(&store);
+        // Copied without its hidden files.
+        assert!(examined(dir.path()).is_err());
+        assert_eq!(
+            examine(dir.path(), "0.1.69", true, false),
+            Ok(Library::Server)
+        );
+        // A server of before the identity was written.
+        fs::create_dir_all(dir.path().join("tls")).unwrap();
+        fs::write(dir.path().join("tls/status.json"), b"{}").unwrap();
+        assert_eq!(examined(dir.path()), Ok(Library::Server));
+        // An app has run there since.
         fs::write(dir.path().join(APP_LOCK_FILE), b"").unwrap();
-        // Missing: an older app's library.
-        assert!(is_desktop_library(dir.path()));
-        assert!(check_desktop_library(dir.path(), "0.1.69").is_err());
-        for damaged in [
-            &b""[..],
-            b"{",
-            b"{}",
-            b"{\"version\":7}",
-            b"{\"version\":\"x\"}",
-        ] {
-            fs::write(dir.path().join(APP_RECORD_FILE), damaged).unwrap();
-            assert!(is_desktop_library(dir.path()));
-            assert!(check_desktop_library(dir.path(), "0.1.69").is_err());
+        assert!(examined(dir.path()).is_err());
+        record_server(&store).unwrap();
+        assert_eq!(examined(dir.path()), Ok(Library::Server));
+    }
+
+    #[test]
+    fn the_apps_database_asks_for_an_app_as_new_wherever_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(dir.path());
+        for older in ["0.1.68", "x", ""] {
+            record_app(&store, older).unwrap();
+            assert!(examined(dir.path()).is_err(), "{older}");
         }
-        record_app_version(dir.path(), "0.1.68").unwrap();
-        assert!(check_desktop_library(dir.path(), "0.1.69").is_err());
         for newer in ["0.1.69", "0.1.100", "1.0.0"] {
-            record_app_version(dir.path(), newer).unwrap();
-            check_desktop_library(dir.path(), "0.1.69").unwrap();
+            record_app(&store, newer).unwrap();
+            assert_eq!(examined(dir.path()), Ok(Library::Desktop), "{newer}");
         }
-        // A newer record over an older or unreadable database.
-        library(dir.path(), latest - 1);
-        assert!(check_desktop_library(dir.path(), "0.1.69").is_err());
+        // The identity is the app's whatever the caller claims.
+        assert_eq!(
+            examine(dir.path(), "0.1.69", true, false),
+            Ok(Library::Desktop)
+        );
+        let journal = dir.path().join(".burrata-pending-restore.json");
+        fs::write(&journal, b"{}").unwrap();
+        assert!(
+            examined(dir.path()).is_err(),
+            "a restore is the app's to apply"
+        );
+        fs::remove_file(journal).unwrap();
+        // An older database under a newer note.
+        drop(store);
+        rusqlite::Connection::open(dir.path().join(LIBRARY_FILE))
+            .unwrap()
+            .execute_batch("PRAGMA user_version=1;")
+            .unwrap();
+        assert!(examined(dir.path()).is_err());
         fs::write(dir.path().join(LIBRARY_FILE), b"not a database").unwrap();
-        assert!(check_desktop_library(dir.path(), "0.1.69").is_err());
+        assert!(examined(dir.path()).is_err());
     }
 
     #[test]
@@ -514,15 +589,5 @@ mod tests {
             assert!(now(dir.path(), Owner::Server).is_err());
             drop(held);
         }
-    }
-
-    #[test]
-    fn a_daemons_own_directory_stays_its_own() {
-        let dir = tempfile::tempdir().unwrap();
-        drop(now(dir.path(), Owner::Server).unwrap());
-        library(dir.path(), 1);
-        assert!(!is_desktop_library(dir.path()));
-        drop(now(dir.path(), Owner::Server).unwrap());
-        assert!(!is_desktop_library(dir.path()));
     }
 }

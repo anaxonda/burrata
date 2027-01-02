@@ -37,11 +37,11 @@ impl Sandbox {
         store
             .save_playback_checkpoint_and_engine(None, None, Some(&serde_json::json!("native")))
             .unwrap();
+        if let Some(version) = recorded {
+            profile_lock::record_app(&store, version).unwrap();
+        }
         drop(store);
         fs::write(dir.join(".burrata-profile.lock"), b"").unwrap();
-        if let Some(version) = recorded {
-            profile_lock::record_app_version(&dir, version).unwrap();
-        }
         dir
     }
 

@@ -10306,7 +10306,7 @@ pub fn run() {
             store.set_play_stats_source(history.clone());
             history.spawn_stats_backfill();
             // Both databases are open and current: a daemon of this version may open them.
-            let recorded = profile_lock::record_app_version(&dir, env!("CARGO_PKG_VERSION"));
+            let recorded = profile_lock::record_app(&store, env!("CARGO_PKG_VERSION"));
             let mut diagnostics=Vec::new();
             if let Err(error) = recorded {
                 diagnostics.push(error);

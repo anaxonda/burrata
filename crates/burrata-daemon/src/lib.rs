@@ -131,6 +131,8 @@ pub struct DaemonConfig {
     /// Let the owner switch the LAN listener on and off at runtime (`set_network_share`),
     /// as the Android app does. Off by default; `listen`/`allow_network` stay the static route.
     pub share_toggle: bool,
+    /// `--server-library`: take a database that cannot tell whose it is as this server's.
+    pub server_library_claimed: bool,
     /// Connected Subsonic/Jellyfin sessions, when the host owns them (the desktop app does).
     pub server_library: Option<Arc<dyn burrata_service::ServerLibraryHost>>,
     /// Offer this machine's speakers to clients as an output target
@@ -208,6 +210,7 @@ impl DaemonConfig {
             source_slice_host: None,
             storage_exporter: None,
             share_toggle: false,
+            server_library_claimed: false,
             server_library: None,
             speakers: true,
             web_ui: None,
@@ -553,21 +556,20 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         .map_err(|error| format!("cannot create {}: {error}", data_dir.display()))?;
     // The desktop app's library is opened only when nothing is left for the app to do first.
     // Asked before the lock, so that a refused start leaves no file behind.
-    let desktop = profile_lock::is_desktop_library(&data_dir);
     let app_version = version::server_info().app_version;
-    if desktop {
-        profile_lock::check_desktop_library(&data_dir, &app_version)?;
+    // A host that is the library's app (Android) owns it.
+    let claimed = config.server_library_claimed || config.own_device_label.is_some();
+    let app_ran = profile_lock::app_has_run(&data_dir);
+    let examine = || profile_lock::examine(&data_dir, &app_version, claimed, app_ran);
+    examine()?;
+    if burrata_engine::factory_reset::pending(&data_dir)? {
+        return Err("a factory reset is waiting: open the Burrata app to finish it".into());
     }
     let lock = profile_lock::acquire(&data_dir, profile_lock::Owner::Server)
         .map_err(|error| error.to_string())?;
     // A failed start may leave workers behind: a later start in this process takes over.
     let failed_start = Retire(Some(lock.clone()));
-    if desktop {
-        profile_lock::check_desktop_library(&data_dir, &app_version)?;
-    }
-    if burrata_engine::factory_reset::pending(&data_dir)? {
-        return Err("a factory reset is waiting: open the Burrata app to finish it".into());
-    }
+    let desktop = examine()? == profile_lock::Library::Desktop;
     burrata_store::sqlite_tmp::init(&data_dir);
 
     // A restore staged by `restore_backup` is applied now, before anything
@@ -577,7 +579,12 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     backup_staging
         .cleanup_abandoned()
         .map_err(|error| format!("cannot clean up the backup staging area: {error}"))?;
-    burrata_engine::backup_manager::apply_pending_restore_with_staging(&data_dir, &backup_staging)?;
+    if !desktop {
+        burrata_engine::backup_manager::apply_pending_restore_with_staging(
+            &data_dir,
+            &backup_staging,
+        )?;
+    }
 
     let bus = EventBus::new(None);
     let events: Arc<dyn EventSink> = bus.clone();
@@ -587,21 +594,20 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     );
     // The lock outlives every worker that can still write.
     store.hold(lock.clone());
+    if !desktop {
+        profile_lock::record_server(&store)?;
+    }
     store.spawn_background_maintenance(std::time::Duration::from_secs(60));
     let history = Arc::new(PlaybackHistory::open_with_barrier(
         &data_dir.join("playback-history.sqlite"),
         store.library_write_barrier(),
     )?);
-    if desktop && burrata_engine::native_session_migration::needs_legacy_session(&store)? {
-        return Err(
-            "open the Burrata app once and let it finish starting, close it, then try again".into(),
-        );
-    }
-    history.hold(lock.clone());
     store.set_play_stats_source(history.clone());
     history.spawn_stats_backfill();
-    if let Err(error) = burrata_engine::backup_manager::finalize_pending_restore(&data_dir) {
-        eprintln!("burrata-daemon: restore cleanup needs review: {error}");
+    if !desktop {
+        if let Err(error) = burrata_engine::backup_manager::finalize_pending_restore(&data_dir) {
+            eprintln!("burrata-daemon: restore cleanup needs review: {error}");
+        }
     }
     burrata_engine::failure_log::initialize(&data_dir);
     // The recorder is off in a new process whatever the setting says.
@@ -1418,7 +1424,11 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
                 .map_err(|e| e.to_string())?;
         }
     }
-    if config.default_music_directory.is_none() && settings.music_directory.trim().is_empty() {
+    // Never on the desktop library, whose folders are the user's choice.
+    if !desktop
+        && config.default_music_directory.is_none()
+        && settings.music_directory.trim().is_empty()
+    {
         // A headless host has no folder picker: give it a working default under its data
         // directory instead of refusing every download, and say so.
         let default_dir = data_dir.join("music");

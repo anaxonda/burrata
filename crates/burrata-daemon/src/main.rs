@@ -26,6 +26,8 @@ OPTIONS:
                         listener still serves the local discovery files.
     --tls-san NAME      extra certificate name (host or IP), repeatable;
                         only used when the certificate is first created
+    --server-library    take a library that does not say whose it is as this
+                        server's own (never for the Burrata app's library)
     --remote-manage     let manage/admin device tokens call manage tools for this
                         run (like remoteManage in daemon.json) and turn the
                         manage permission switch on; `manage enable` persists it
@@ -94,6 +96,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     let mut secrets_file: Option<PathBuf> = None;
     let mut shutdown_on_stdin_eof = false;
     let mut quit_when_idle = None;
+    let mut server_library = false;
     let mut args = args;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -125,6 +128,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
             "--no-speakers" => speakers = false,
             "--shutdown-on-stdin-eof" => shutdown_on_stdin_eof = true,
             "--remote-manage" => remote_manage = true,
+            "--server-library" => server_library = true,
             "--quit-when-idle" => {
                 let seconds: u64 = args
                     .next()
@@ -259,6 +263,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     config.secrets_file = secrets_file.or_else(|| file.secrets_file.map(PathBuf::from));
     config.web_ui = web_ui.or_else(|| file.web_ui.map(PathBuf::from));
     config.quit_on_request = quit_when_idle.is_some();
+    config.server_library_claimed = server_library;
     Ok(Parsed::Run {
         config,
         shutdown_on_stdin_eof,

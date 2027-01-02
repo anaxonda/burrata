@@ -373,6 +373,12 @@ fn quitting_takes_the_full_token_and_no_web_page() {
     profile_lock::acquire_within(&dir, Owner::App, Duration::ZERO).unwrap();
 }
 
+/// What an app of `version` writes once it has opened the library.
+fn note_app(dir: &Path, version: &str) {
+    let store = burrata_engine::storage_open::open_store(&dir.join("burrata.sqlite")).unwrap();
+    profile_lock::record_app(&store, version).unwrap();
+}
+
 /// A 0.1.67 or 0.1.68 library, then the upgrade: the daemon waits for the new app.
 #[test]
 fn the_desktop_library_is_opened_only_after_an_app_as_new_has_opened_it() {
@@ -392,14 +398,16 @@ fn the_desktop_library_is_opened_only_after_an_app_as_new_has_opened_it() {
     assert_eq!(before.len(), 2, "the library and the old app's lock file");
 
     let version = burrata_daemon::version::server_info().app_version;
-    profile_lock::record_app_version(&dir, "0.1.67").unwrap();
+    note_app(&dir, "0.1.67").unwrap();
     assert!(sandbox
         .refused_daemon(&dir)
         .contains("open the Burrata app"));
 
     // The new app has opened it, but not yet moved the old browser queue.
-    profile_lock::record_app_version(&dir, &version).unwrap();
-    assert!(sandbox.refused_daemon(&dir).contains("finish starting"));
+    note_app(&dir, &version).unwrap();
+    assert!(sandbox
+        .refused_daemon(&dir)
+        .contains("has not finished moving"));
 
     let store = burrata_engine::storage_open::open_store(&dir.join("burrata.sqlite")).unwrap();
     store
@@ -412,7 +420,16 @@ fn the_desktop_library_is_opened_only_after_an_app_as_new_has_opened_it() {
     assert!(sandbox.refused_daemon(&dir).contains("factory reset"));
     fs::remove_file(journal).unwrap();
 
+    // Nor does it apply a restore that waits, or set a music folder.
+    let waiting = dir.join(".burrata-pending-restore.json");
+    fs::write(&waiting, b"{}").unwrap();
+    assert!(sandbox.refused_daemon(&dir).contains("restore is waiting"));
+    fs::remove_file(waiting).unwrap();
+
     let running = sandbox.running_daemon(&dir);
+    let store = burrata_engine::storage_open::open_store(&dir.join("burrata.sqlite")).unwrap();
+    assert_eq!(store.settings().unwrap().music_directory, "");
+    drop(store);
     let token = fs::read(dir.join("automation.json")).unwrap();
     drop(running);
     assert!(!token.is_empty());

@@ -1,0 +1,138 @@
+//! What a library database says about itself, read without migrating or changing it.
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use serde_json::Value;
+use std::path::Path;
+
+/// Preference naming whose library a database is: `{"owner":"app"|"server","version":…}`.
+pub const IDENTITY_KEY: &str = "library.identity.v1";
+
+pub struct LibraryFacts {
+    /// `user_version` as SQLite reads it, the write-ahead log included.
+    pub schema: i64,
+    pub identity: Option<Value>,
+    /// Songs, local files, playlist entries or downloads.
+    pub has_content: bool,
+}
+
+/// `None` when there is no database.
+pub fn inspect(path: &Path) -> Result<Option<LibraryFacts>, String> {
+    if !path.try_exists().map_err(|error| error.to_string())? {
+        return Ok(None);
+    }
+    let connection = open_read_only(path)?;
+    let text = |error: rusqlite::Error| format!("cannot read {}: {error}", path.display());
+    let schema = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(text)?;
+    let has_table = |name: &str| {
+        connection
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1",
+                [name],
+                |_| Ok(()),
+            )
+            .optional()
+            .map(|found| found.is_some())
+    };
+    let mut has_content = false;
+    for table in [
+        "catalog_listings",
+        "local_assets",
+        "collection_members",
+        "download_jobs",
+    ] {
+        if has_table(table).map_err(text)? {
+            has_content |= connection
+                .query_row(
+                    &format!("SELECT EXISTS(SELECT 1 FROM {table})"),
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(text)?;
+        }
+    }
+    Ok(Some(LibraryFacts {
+        schema,
+        identity: preference(&connection, IDENTITY_KEY).map_err(text)?,
+        has_content,
+    }))
+}
+
+/// One preference of the database, read the same way.
+pub fn read_preference(path: &Path, key: &str) -> Result<Option<Value>, String> {
+    preference(&open_read_only(path)?, key)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))
+}
+
+fn preference(connection: &Connection, key: &str) -> rusqlite::Result<Option<Value>> {
+    let table: Option<i64> = connection
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if table.is_none() {
+        return Ok(None);
+    }
+    Ok(connection
+        .query_row("SELECT value FROM settings WHERE key=?1", [key], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()?
+        .and_then(|text| serde_json::from_str(&text).ok()))
+}
+
+/// Without a write-ahead log the file alone is the database, and `immutable` reads it without
+/// creating anything beside it. With one, SQLite must read the log too.
+fn open_read_only(path: &Path) -> Result<Connection, String> {
+    let mut log = path.as_os_str().to_owned();
+    log.push("-wal");
+    let logged = std::fs::metadata(log).is_ok_and(|data| data.len() > 0);
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let opened = match path.to_str() {
+        Some(text) if !logged => {
+            Connection::open_with_flags(immutable_uri(text), flags | OpenFlags::SQLITE_OPEN_URI)
+        }
+        _ => Connection::open_with_flags(path, flags),
+    };
+    opened.map_err(|error| format!("cannot open {}: {error}", path.display()))
+}
+
+fn immutable_uri(path: &str) -> String {
+    let plain = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let mut text = plain
+        .replace('%', "%25")
+        .replace('?', "%3f")
+        .replace('#', "%23");
+    if cfg!(windows) {
+        text = text.replace('\\', "/");
+    }
+    // An empty authority, so that a path starting `//` stays a path.
+    let root = if text.starts_with('/') { "" } else { "/" };
+    format!("file://{root}{text}?immutable=1")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_log_is_read_and_nothing_is_migrated_or_created() {
+        let dir = tempfile::tempdir().unwrap();
+        // A name that a URI would cut short.
+        let path = dir.path().join("a #1?.sqlite");
+        let writer = Connection::open(&path).unwrap();
+        writer.execute_batch("PRAGMA user_version=3;").unwrap();
+        drop(writer);
+        let names = || std::fs::read_dir(dir.path()).unwrap().count();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(inspect(&path).unwrap().unwrap().schema, 3);
+        assert_eq!((names(), std::fs::read(&path).unwrap()), (1, bytes));
+        let writer = Connection::open(&path).unwrap();
+        writer
+            .execute_batch("PRAGMA journal_mode=WAL; PRAGMA user_version=5;")
+            .unwrap();
+        assert_eq!(inspect(&path).unwrap().unwrap().schema, 5);
+    }
+}
