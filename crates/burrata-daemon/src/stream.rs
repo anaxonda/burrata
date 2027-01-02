@@ -56,6 +56,8 @@
 //!   session also mints short-lived signed links with `POST /v1/stream/sign`
 //!   (see [`StreamSigner`]): HMAC over track, device, kind and expiry, valid
 //!   for one hour and only while the device token is still live.
+#[cfg(test)]
+mod concert_tests;
 mod converted;
 mod input;
 mod lookups;

@@ -134,6 +134,14 @@ impl Default for NetPolicy {
     }
 }
 
+/// A synthetic file server for tests: one made-up archive host, where it listens and its
+/// certificate. The source's address rule still applies to that host.
+#[cfg(test)]
+pub(crate) const TEST_HOST: &str = "synthetic.us.archive.org";
+#[cfg(test)]
+pub(crate) static TEST_SERVER: std::sync::Mutex<Option<(SocketAddr, Vec<u8>)>> =
+    std::sync::Mutex::new(None);
+
 fn host_key(host: &str) -> String {
     host.trim_end_matches('.').to_ascii_lowercase()
 }
@@ -243,6 +251,10 @@ impl NetPolicy {
             url::Host::Ipv6(ip) => self.literal(IpAddr::V6(ip), port, configured),
             url::Host::Domain(domain) => {
                 let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+                #[cfg(test)]
+                if domain == TEST_HOST && TEST_SERVER.lock().unwrap().is_some() {
+                    return Ok(vec![SocketAddr::from(([8, 8, 8, 8], port))]);
+                }
                 let addresses = self
                     .resolver
                     .resolve(&domain, port)
@@ -287,6 +299,15 @@ impl NetPolicy {
                 .no_proxy();
             if let Some(domain) = current.domain() {
                 builder = builder.resolve_to_addrs(domain, &addresses);
+            }
+            #[cfg(test)]
+            if current.domain() == Some(TEST_HOST) {
+                if let Some((address, certificate)) = TEST_SERVER.lock().unwrap().clone() {
+                    let root = reqwest::Certificate::from_pem(&certificate);
+                    builder = builder
+                        .resolve(TEST_HOST, address)
+                        .add_root_certificate(root.map_err(|_| Refusal::Upstream)?);
+                }
             }
             let client = builder.build().map_err(|_| Refusal::Upstream)?;
             let mut request = client.get(current.clone());

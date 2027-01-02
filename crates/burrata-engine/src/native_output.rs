@@ -3983,6 +3983,13 @@ pub fn decode_with_session(
     )
 }
 
+/// A synthetic archive file server for tests: where it listens and its certificate.
+#[cfg(test)]
+const ARCHIVE_TEST_HOST: &str = "synthetic.us.archive.org";
+#[cfg(test)]
+static ARCHIVE_TEST_SERVER: std::sync::Mutex<Option<(std::net::SocketAddr, Vec<u8>)>> =
+    std::sync::Mutex::new(None);
+
 pub fn decode_with_session_and_diagnostics(
     source: AudioSource,
     position: f64,
@@ -4176,6 +4183,17 @@ pub fn decode_with_session_and_diagnostics(
                         // reqwest's platform verifier needs JNI initialisation that this
                         // engine never has; verify against the system CA bundle instead.
                         builder = android_tls_roots(builder);
+                    }
+                    #[cfg(test)]
+                    if uri.host_str() == Some(ARCHIVE_TEST_HOST) {
+                        if let Some((address, ca)) = ARCHIVE_TEST_SERVER.lock().unwrap().clone() {
+                            builder = builder
+                                .resolve(ARCHIVE_TEST_HOST, address)
+                                .add_root_certificate(
+                                    stream_reqwest::Certificate::from_pem(&ca)
+                                        .map_err(|_| "Invalid synthetic test root")?,
+                                );
+                        }
                     }
                     #[cfg(any(test, feature = "test-support"))]
                     {
@@ -9361,6 +9379,125 @@ esac
             .expect("the decoder never gave up on a refused address");
         assert!(result.is_err());
         assert!(!asked.load(Ordering::SeqCst), "the address was contacted");
+    }
+
+    /// A real redirect through the decoder: one that stays on the archive is followed and
+    /// the recording plays; one that leaves it ends the song and the other server hears nothing.
+    #[test]
+    fn a_restricted_source_follows_only_redirects_that_stay_on_the_archive() {
+        use std::io::Read;
+        let away = TcpListener::bind("127.0.0.1:0").unwrap();
+        let away_address = away.local_addr().unwrap();
+        let reached = Arc::new(AtomicBool::new(false));
+        let contacted = reached.clone();
+        // Left waiting when nothing connects; it ends with the test process.
+        thread::spawn(move || {
+            for _socket in away.incoming().flatten() {
+                contacted.store(true, Ordering::SeqCst);
+            }
+        });
+        let certified =
+            rcgen::generate_simple_self_signed(vec![ARCHIVE_TEST_HOST.to_owned()]).unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![certified.cert.der().clone()],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(certified.key_pair.serialize_der()).into(),
+        )
+        .unwrap();
+        let config = Arc::new(config);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        *ARCHIVE_TEST_SERVER.lock().unwrap() = Some((
+            listener.local_addr().unwrap(),
+            certified.cert.pem().into_bytes(),
+        ));
+        let served = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = served.clone();
+        let audio = silent_wav(1);
+        thread::spawn(move || {
+            for socket in listener.incoming().flatten() {
+                let (config, log, audio) = (config.clone(), log.clone(), audio.clone());
+                thread::spawn(move || {
+                    let connection = rustls::ServerConnection::new(config).unwrap();
+                    let mut tls = rustls::StreamOwned::new(connection, socket);
+                    let mut request = [0u8; 4096];
+                    let read = tls.read(&mut request).unwrap_or(0);
+                    let request = String::from_utf8_lossy(&request[..read]).into_owned();
+                    let path = request.split_whitespace().nth(1).unwrap_or_default();
+                    log.lock().unwrap().push(path.to_owned());
+                    let moved = match path {
+                        "/start.wav" => Some(format!("https://{ARCHIVE_TEST_HOST}/moved.wav")),
+                        "/away.wav" => Some(format!("https://{away_address}/elsewhere.wav")),
+                        _ => None,
+                    };
+                    let head = match &moved {
+                        Some(to) => format!("302 Found\r\nLocation: {to}\r\nContent-Length: 0"),
+                        None => format!("200 OK\r\nContent-Length: {}", audio.len()),
+                    };
+                    let head = format!("HTTP/1.1 {head}\r\nConnection: close\r\n\r\n");
+                    let _ = tls.write_all(head.as_bytes());
+                    if moved.is_none() {
+                        let _ = tls.write_all(&audio);
+                    }
+                    tls.conn.send_close_notify();
+                    let _ = tls.flush();
+                });
+            }
+        });
+        let play = |file: &str| {
+            let source = AudioSource {
+                input: format!("https://{ARCHIVE_TEST_HOST}/{file}"),
+                ffmpeg: "/nonexistent/ffmpeg".into(),
+                headers: vec![],
+                decoder_hint: None,
+                cenc: None,
+                transport: burrata_core::audio_source::TransportPolicy::ArchiveOnly,
+            };
+            let (tx, rx) = std_mpsc::sync_channel::<Vec<f32>>(64);
+            let (done, finished) = std_mpsc::channel();
+            thread::spawn(move || {
+                let result = decode_with_session_and_diagnostics(
+                    source,
+                    0.0,
+                    None,
+                    48_000,
+                    2,
+                    tx,
+                    Arc::new(AtomicU64::new(0)),
+                    Arc::new(AtomicU32::new(0)),
+                    Arc::new(AtomicU32::new(0)),
+                    Arc::new(AtomicU64::new(f64::NAN.to_bits())),
+                    None,
+                    Arc::new(AtomicBool::new(false)),
+                    Arc::new(DecoderSession::default()),
+                );
+                let _ = done.send(result);
+            });
+            let decoded = thread::spawn(move || rx.iter().map(|block| block.len()).sum::<usize>());
+            let result = finished
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the decoder never finished");
+            (result, decoded.join().unwrap())
+        };
+        let (result, decoded) = play("start.wav");
+        assert!(result.is_ok(), "{result:?}");
+        assert!(decoded > 0);
+        assert!(served
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|path| path == "/moved.wav"));
+        let (result, decoded) = play("away.wav");
+        assert!(result.is_err());
+        assert_eq!(decoded, 0);
+        assert!(
+            !reached.load(Ordering::SeqCst),
+            "the other server was reached"
+        );
     }
 
     struct AacHttpFixture {
