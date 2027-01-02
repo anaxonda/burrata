@@ -177,6 +177,8 @@ fn track(identifier: &str, side: &RecordSide) -> Option<Track> {
             .year
             .filter(|_| side.label.is_some())
             .map(|year| year.to_string()),
+        // The archive's small picture of the item, usually the label.
+        artwork_url: Some(format!("https://archive.org/services/img/{identifier}")),
         local_availability: "none".into(),
         provenance: json!({
             // The transfer is the recording: nothing may search for another one.
