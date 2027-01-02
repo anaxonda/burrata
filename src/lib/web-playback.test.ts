@@ -88,6 +88,22 @@ describe("WebPlaybackBackend", () => {
       backend.dispose();
     });
 
+    it("leaves the next song, or the finished queue, paused when the song ends first", async () => {
+      for (const queue of [["a", "b"], ["a"]]) {
+        const { backend, audios } = setup();
+        await backend.command({ action: "play", tracks: queue.map(id => track(id)), index: 0 });
+        await settle();
+        await backend.command({ action: "pause", fade: true, fadeSeconds: 10 });
+        const audio = audios.find(element => element.src.includes("/a?"))!;
+        Object.assign(audio, { ended: true });
+        audio.fire("ended");
+        await settle();
+        expect(backend.snapshot()).toMatchObject({ paused: true, fading: false, currentIndex: queue.length - 1, position: 0 });
+        expect(audios.every(element => element.paused)).toBe(true);
+        backend.dispose();
+      }
+    });
+
     it("pauses normally where the volume cannot be changed", async () => {
       const made = setup();
       // An iPhone: the volume reads 1 whatever is written.

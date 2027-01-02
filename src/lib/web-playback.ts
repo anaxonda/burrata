@@ -1403,11 +1403,12 @@ export class WebPlaybackBackend implements PlaybackBackend {
     // has since dropped, sought away from or replaced.
     if (this.paused || slot.audio.ended === false || slot.entryId !== this.entryIds[this.index]) return;
     if (slot.endedEarly(slot.info)) {
-      await this.reloadAsAac(this.position(), true);
+      await this.reloadAsAac(this.position(), !this.fadingOut);
       return;
     }
-    if (this.pauseAfterCurrent()) {
-      this.pauseAfterEntryId = null;
+    // A pause still fading counts too: the next song waits at its start.
+    if (this.pauseAfterCurrent() || this.fadingOut) {
+      if (this.pauseAfterCurrent()) this.pauseAfterEntryId = null;
       // Skip repeat-one once. At the end of a non-looping queue, leave
       // this entry selected for replay without starting radio continuation.
       const next = this.chooseNext(true) ?? this.index;

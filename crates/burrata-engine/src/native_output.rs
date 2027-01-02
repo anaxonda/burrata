@@ -537,11 +537,10 @@ impl<T: std::io::Seek> std::io::Seek for TimedStreamReader<T> {
 #[derive(Debug, Clone)]
 pub enum OutputEvent {
     ProgressReady,
-    /// A fade is over: `paused` when it reached silence, otherwise the song
-    /// ended first and nothing was paused.
+    /// A fade reached silence and the output paused. A song that runs out
+    /// first reports `Ended` instead.
     FadeEnded {
         generation: u64,
-        paused: bool,
     },
     // Diagnostic evidence only; never advances the queue.
     GaplessCompleted {
@@ -1419,7 +1418,8 @@ fn reconnect_after_device_loss(current: &mut Playback, reason: String) -> Reconn
 
         let source = current.source.clone();
         let end = current.end;
-        let paused = current.paused;
+        // A pause that was still fading holds through the reconnect.
+        let paused = current.paused || current.fading.is_some();
         let position = playback_position(current);
         let normalization_gain_db = linear_gain_to_db(f32::from_bits(
             current.normalization_gain_target.load(Ordering::Acquire) & !GAIN_ACTIVE,
@@ -1936,31 +1936,22 @@ fn run_worker(
                 generation,
                 milliseconds,
             }) => match player.as_mut().filter(|current| !current.paused) {
-                Some(current) => {
-                    current.fading = Some(generation);
-                    current.fade.out(milliseconds);
-                }
+                Some(current) => start_fade(current, generation, milliseconds),
                 // Nothing is sounding, as while a lost device is reopened.
                 None => {
                     if let Some(reconnect) = reconnect.as_mut() {
                         reconnect.paused = true;
                     }
-                    let _ = events.send(OutputEvent::FadeEnded {
-                        generation,
-                        paused: true,
-                    });
+                    let _ = events.send(OutputEvent::FadeEnded { generation });
                 }
             },
             Ok(OutputCommand::CancelFade) => {
                 if let Some(current) = player.as_mut() {
-                    if current.fading.take().is_some() {
-                        current.fade.rise(crate::pause_fade::CANCEL_RAMP_MS);
-                    }
+                    call_off_fade(current);
                 }
             }
             Ok(OutputCommand::Pause) => {
                 if let Some(current) = player.as_mut() {
-                    current.fading = None;
                     pause_playback(current);
                 } else if let Some(reconnect) = reconnect.as_mut() {
                     reconnect.paused = true;
@@ -2271,22 +2262,7 @@ fn run_worker(
             }
         }
         if let Some(current) = player.as_mut() {
-            if let Some(generation) = current.fading {
-                // The next song may have started before this one was silent.
-                let ended = generation != current.generation;
-                if ended || current.fade.is_silent() {
-                    current.fading = None;
-                    if ended {
-                        current.fade.rise(crate::pause_fade::CANCEL_RAMP_MS);
-                    } else {
-                        pause_playback(current);
-                    }
-                    let _ = events.send(OutputEvent::FadeEnded {
-                        generation,
-                        paused: !ended,
-                    });
-                }
-            }
+            settle_fade(current, &events);
         }
         // Only a voice that has sounded and is not still filling: its start and
         // buffering reports come from the device pulling samples.
@@ -2423,7 +2399,33 @@ fn buffering_event(current: &Playback) -> OutputEvent {
     }
 }
 
+fn start_fade(current: &mut Playback, generation: u64, milliseconds: u32) {
+    current.fading = Some(generation);
+    current.fade.out(milliseconds);
+}
+
+fn call_off_fade(current: &mut Playback) {
+    if current.fading.take().is_some() {
+        current.fade.rise(crate::pause_fade::CANCEL_RAMP_MS);
+    }
+}
+
+/// Pause a faded song once it is silent. A next song that was already
+/// crossfading in fades with it.
+fn settle_fade(current: &mut Playback, events: &UnboundedSender<OutputEvent>) {
+    let Some(generation) = current.fading else {
+        return;
+    };
+    // A song that ran out reports its own end, and the next one stays paused.
+    if !current.fade.is_silent() || current.player.empty() {
+        return;
+    }
+    pause_playback(current);
+    let _ = events.send(OutputEvent::FadeEnded { generation });
+}
+
 fn pause_playback(current: &mut Playback) {
+    current.fading = None;
     current
         .decoder_session
         .stream_stats
@@ -8228,6 +8230,101 @@ esac
             crossfade_available: Arc::new(AtomicBool::new(false)),
             crossfade_in_progress: Arc::new(AtomicBool::new(false)),
             paused: false,
+        }
+    }
+
+    /// A playing song of `frames` milliseconds whose sound the test pulls.
+    fn fading_fixture(frames: usize) -> (Playback, impl Iterator<Item = f32>) {
+        let (activation_tx, activation_rx) = std_mpsc::channel();
+        let mut current = recovery_playback_fixture(
+            AudioSource {
+                input: "fixture.wav".into(),
+                ffmpeg: "unused".into(),
+                headers: vec![],
+                decoder_hint: None,
+                cenc: None,
+            },
+            activation_rx,
+            activation_tx,
+        );
+        let (channels, rate) = (NonZeroU16::MIN, NonZeroU32::new(1_000).unwrap());
+        let (mixer, output) = rodio::mixer::mixer(channels, rate);
+        let (player, fade) = crate::pause_fade::player(&mixer);
+        player.append(rodio::buffer::SamplesBuffer::new(
+            channels,
+            rate,
+            vec![1.0; frames],
+        ));
+        current.player = player;
+        current.fade = fade;
+        (current, output)
+    }
+
+    fn pull(output: &mut impl Iterator<Item = f32>, count: usize) -> f32 {
+        output.by_ref().take(count).last().unwrap()
+    }
+
+    #[test]
+    fn a_fade_pauses_once_silent_and_resume_brings_the_song_back() {
+        let (mut current, mut output) = fading_fixture(10_000);
+        let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+        start_fade(&mut current, 1, 100);
+        assert!(pull(&mut output, 50) < 1.0);
+        settle_fade(&mut current, &events);
+        assert!(!current.paused && received.try_recv().is_err());
+        assert_eq!(pull(&mut output, 200), 0.0);
+        settle_fade(&mut current, &events);
+        assert!(current.paused && current.fading.is_none());
+        assert!(matches!(
+            received.try_recv(),
+            Ok(OutputEvent::FadeEnded { generation: 1 })
+        ));
+        resume_playback(&mut current, &events);
+        assert_eq!(pull(&mut output, 100), 1.0);
+        assert!(!current.paused);
+    }
+
+    #[test]
+    fn a_second_press_pauses_at_once_and_a_seek_or_skip_calls_the_fade_off() {
+        let (mut current, mut output) = fading_fixture(10_000);
+        let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+        start_fade(&mut current, 1, 1_000);
+        pull(&mut output, 200);
+        pause_playback(&mut current);
+        settle_fade(&mut current, &events);
+        assert!(current.paused && current.fading.is_none());
+        resume_playback(&mut current, &events);
+        assert_eq!(pull(&mut output, 100), 1.0);
+
+        start_fade(&mut current, 1, 1_000);
+        assert!(pull(&mut output, 500) < 0.5);
+        call_off_fade(&mut current);
+        assert_eq!(pull(&mut output, 300), 1.0);
+        settle_fade(&mut current, &events);
+        assert!(!current.paused && received.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_song_that_runs_out_while_fading_is_left_to_report_its_end() {
+        let (mut current, mut output) = fading_fixture(50);
+        let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+        start_fade(&mut current, 1, 100);
+        pull(&mut output, 300);
+        assert!(current.player.empty() && current.fade.is_silent());
+        settle_fade(&mut current, &events);
+        assert_eq!(current.fading, Some(1));
+        assert!(received.try_recv().is_err());
+    }
+
+    #[test]
+    fn an_output_change_during_a_fade_reconnects_paused() {
+        for fading in [false, true] {
+            let (mut current, _output) = fading_fixture(10_000);
+            if fading {
+                start_fade(&mut current, 1, 3_000);
+            }
+            let pending = reconnect_after_device_loss(&mut current, "unplugged".into());
+            assert_eq!(pending.paused, fading);
         }
     }
 
