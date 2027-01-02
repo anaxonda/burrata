@@ -719,7 +719,11 @@ answers:
 | Dialogs, dropped files, file manager, mpv, browser host, remote switch | native.rs |
 | Sign-in windows, browser extension, YouTube handoff | companion.rs, sign_in.rs |
 | The app's own commands that need no library | mod.rs `SHARED` |
-| Not yet: `cache_artwork`, `cache_asset_artwork`, `set_network_share` | script `PENDING` |
+| Not yet: `set_network_share` | script `PENDING` |
+
+Pictures: the page gets the same cache file paths as from the app and reads them through the
+app's asset protocol, which the window opens for the library's `artwork` folder alone. No address
+carries the window value.
 
 It also answers the player's `window-app-request` (companion operations, picture, size) and reports
 with `window_companion` whether an extension is connected.

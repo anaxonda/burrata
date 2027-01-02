@@ -8,6 +8,7 @@ use tauri_plugin_dialog::DialogExt as _;
 
 /// The commands answered here.
 pub(super) const NATIVE: &[&str] = &[
+    "cache_asset_artwork",
     "choose_backup_restore_root",
     "choose_music_directory",
     "consume_import_drop",
@@ -80,6 +81,26 @@ pub(super) async fn run(
     a: Map<String, Value>,
 ) -> Result<Value, String> {
     match command {
+        // The picture is read from the audio file and kept where the app keeps pictures.
+        "cache_asset_artwork" => {
+            let asset = player
+                .call(
+                    "get_asset_by_id",
+                    json!({"assetId": string(&a, "assetId")?}),
+                )
+                .await?;
+            let asset: crate::models::LocalAsset =
+                serde_json::from_value(asset).map_err(|_| "Registered audio asset not found")?;
+            let Some(bytes) = crate::media::embedded_artwork_for_asset(&asset).await? else {
+                return Ok(Value::Null);
+            };
+            crate::cache_artwork_bytes(
+                &crate::app_context::TauriAppContext::new(app.clone()),
+                &format!("asset:{}:{}", asset.id, asset.hash),
+                &bytes,
+            )
+            .map(Value::from)
+        }
         "choose_music_directory" => {
             let Some(path) = pick(app, Pick::Folder("Choose your music folder")).await? else {
                 return Ok(Value::Null);

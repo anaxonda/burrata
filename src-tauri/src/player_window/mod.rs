@@ -299,6 +299,7 @@ fn answer(invoke: tauri::ipc::Invoke) -> bool {
 
 /// The app's own commands that need neither library nor player.
 const SHARED: &[&str] = &[
+    "cache_artwork",
     "choose_backup_schedule_destination",
     "choose_directory_browser_root",
     "discover_pairing_host",
@@ -330,6 +331,7 @@ const SHARED: &[&str] = &[
 pub(crate) fn run(context: tauri::Context) {
     let shared: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
+            crate::cache_artwork,
             crate::choose_backup_schedule_destination,
             crate::choose_directory_browser_root,
             crate::remote_mode::discover_pairing_host,
@@ -374,6 +376,11 @@ pub(crate) fn run(context: tauri::Context) {
                 link: Default::default(),
             });
             app.manage(player.clone());
+            // The player names pictures by their file; the page may read that folder alone.
+            let pictures = player.profile.join("artwork");
+            std::fs::create_dir_all(&pictures)?;
+            app.asset_protocol_scope()
+                .allow_directory(&pictures, true)?;
             app.manage(crate::remote_mode::RemoteMode::new(player.profile.clone()));
             let drops = Arc::new(crate::import_drop::ImportDropRegistry::default());
             app.manage(drops.clone());

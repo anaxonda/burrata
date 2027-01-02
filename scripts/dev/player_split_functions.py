@@ -50,8 +50,6 @@ update_track_bookmark verify_spotify_album_membership
 """.split()
 # Rows the window does not answer yet. Each is named with what will settle it.
 PENDING = {
-    "cache_artwork": "local artwork",
-    "cache_asset_artwork": "local artwork",
     "set_network_share": "network sharing",
 }
 ANY_ROW = re.compile(r"^\| `(\w+)` \| (SAME|ADAPTED|MISSING|UI ONLY|UNUSED)[^|]*\|([^|]*)\|", re.M)
